@@ -1,0 +1,223 @@
+import { preferences } from '@kit.ArkData';
+import { common } from '@kit.AbilityKit';
+
+export interface PairedHostRelayRecord {
+  directorUrl: string;
+  cellUrl: string;
+  relayHostId: string;
+  assignmentEpoch: number;
+  resumeToken?: string;
+  resumeExpiresAt?: number;
+}
+
+export interface PairedHostRecord {
+  id: string;
+  name: string;
+  endpoint: string;
+  publicKeyB64: string;
+  deviceToken: string;
+  deviceId?: string;
+  devicePublicKeyB64?: string;
+  deviceSecretKeyB64?: string;
+  lastKnownMachineName?: string;
+  lastKnownHostPlatform?: string;
+  lastConnected: number;
+  relay?: PairedHostRelayRecord;
+}
+
+export interface DeviceStoreWriteOp {
+  key: string;
+  value: string | null;
+}
+
+const PREFS_HOSTS_NAME = 'orca_hosts_store';
+const PREFS_WEB_KV_NAME = 'orca_web_kv_store';
+const PREFS_DEVICE_STORE_NAME = 'orca_device_store_v1';
+const KEY_HOSTS_JSON = 'hosts_v1';
+const KEY_COLOR_SCHEME = 'color_scheme';
+const KEY_PREFER_NATIVE_UI = 'prefer_native_ui';
+
+export class HostStore {
+  private static instance: HostStore | null = null;
+  private hostPrefs: preferences.Preferences | null = null;
+  private kvPrefs: preferences.Preferences | null = null;
+  private deviceStorePrefs: preferences.Preferences | null = null;
+
+  static getInstance(): HostStore {
+    if (!HostStore.instance) {
+      HostStore.instance = new HostStore();
+    }
+    return HostStore.instance;
+  }
+
+  async init(context: common.Context): Promise<void> {
+    if (!this.hostPrefs) {
+      this.hostPrefs = await preferences.getPreferences(context, PREFS_HOSTS_NAME);
+    }
+    if (!this.kvPrefs) {
+      this.kvPrefs = await preferences.getPreferences(context, PREFS_WEB_KV_NAME);
+    }
+    if (!this.deviceStorePrefs) {
+      this.deviceStorePrefs = await preferences.getPreferences(context, PREFS_DEVICE_STORE_NAME);
+    }
+  }
+
+  private ensureHostPrefs(): preferences.Preferences {
+    if (!this.hostPrefs) {
+      throw new Error('HostStore not initialized');
+    }
+    return this.hostPrefs;
+  }
+
+  private ensureKvPrefs(): preferences.Preferences {
+    if (!this.kvPrefs) {
+      throw new Error('HostStore KV not initialized');
+    }
+    return this.kvPrefs;
+  }
+
+  getHosts(): PairedHostRecord[] {
+    const prefs = this.ensureHostPrefs();
+    const raw = prefs.getSync(KEY_HOSTS_JSON, '[]') as string;
+    try {
+      const parsed = JSON.parse(raw) as PairedHostRecord[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  getHostById(id: string): PairedHostRecord | null {
+    const hosts = this.getHosts();
+    for (let i = 0; i < hosts.length; i++) {
+      if (hosts[i].id === id) {
+        return hosts[i];
+      }
+    }
+    return null;
+  }
+
+  async upsertHost(host: PairedHostRecord): Promise<void> {
+    const hosts = this.getHosts();
+    let found = false;
+    for (let i = 0; i < hosts.length; i++) {
+      if (hosts[i].id === host.id || hosts[i].publicKeyB64 === host.publicKeyB64) {
+        hosts[i] = host;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      hosts.unshift(host);
+    }
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_HOSTS_JSON, JSON.stringify(hosts));
+    await prefs.flush();
+  }
+
+  async removeHost(id: string): Promise<void> {
+    const hosts = this.getHosts().filter((h: PairedHostRecord) => h.id !== id);
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_HOSTS_JSON, JSON.stringify(hosts));
+    await prefs.flush();
+  }
+
+  getColorScheme(): 'dark' | 'light' {
+    const prefs = this.ensureHostPrefs();
+    const v = prefs.getSync(KEY_COLOR_SCHEME, 'dark') as string;
+    return v === 'light' ? 'light' : 'dark';
+  }
+
+  async setColorScheme(scheme: 'dark' | 'light'): Promise<void> {
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_COLOR_SCHEME, scheme);
+    await prefs.flush();
+  }
+
+  getPreferNativeUi(): boolean {
+    const prefs = this.ensureHostPrefs();
+    const v = prefs.getSync(KEY_PREFER_NATIVE_UI, 'native') as string;
+    return v !== 'web';
+  }
+
+  async setPreferNativeUi(preferNative: boolean): Promise<void> {
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_PREFER_NATIVE_UI, preferNative ? 'native' : 'web');
+    await prefs.flush();
+  }
+
+  getWorkspaceSnapshotJson(hostId: string): string | null {
+    if (!this.deviceStorePrefs || hostId.length === 0) {
+      return null;
+    }
+    const key = `ws_snapshot_v1:${hostId}`;
+    if (!this.deviceStorePrefs.hasSync(key)) {
+      return null;
+    }
+    return this.deviceStorePrefs.getSync(key, '') as string;
+  }
+
+  async setWorkspaceSnapshotJson(hostId: string, json: string): Promise<void> {
+    if (!this.deviceStorePrefs || hostId.length === 0) {
+      return;
+    }
+    const key = `ws_snapshot_v1:${hostId}`;
+    this.deviceStorePrefs.putSync(key, json);
+    await this.deviceStorePrefs.flush();
+  }
+
+  // Web Shell KV storage (used by bridge init + native.storage.read + notify storage)
+  getWebStorageValue(key: string): string | null {
+    const prefs = this.ensureKvPrefs();
+    if (!prefs.hasSync(key)) {
+      return null;
+    }
+    const val = prefs.getSync(key, '') as string;
+    return val;
+  }
+
+  async setWebStorageValue(key: string, value: string | null): Promise<void> {
+    const prefs = this.ensureKvPrefs();
+    if (value === null) {
+      prefs.deleteSync(key);
+    } else {
+      prefs.putSync(key, value);
+    }
+    await prefs.flush();
+  }
+
+  // Device Store for native.store.rows (cache / draft tables scoped per host)
+  readDeviceStoreRows(hostId: string, table: string, keys: string[]): Array<string | null> {
+    const out: Array<string | null> = [];
+    if (!this.deviceStorePrefs) {
+      for (let i = 0; i < keys.length; i++) {
+        out.push(null);
+      }
+      return out;
+    }
+    for (let i = 0; i < keys.length; i++) {
+      const storageKey = `${hostId}:${table}:${keys[i]}`;
+      if (this.deviceStorePrefs.hasSync(storageKey)) {
+        out.push(this.deviceStorePrefs.getSync(storageKey, '') as string);
+      } else {
+        out.push(null);
+      }
+    }
+    return out;
+  }
+
+  async writeDeviceStoreRows(hostId: string, table: string, ops: DeviceStoreWriteOp[]): Promise<void> {
+    if (!this.deviceStorePrefs) {
+      return;
+    }
+    for (let i = 0; i < ops.length; i++) {
+      const storageKey = `${hostId}:${table}:${ops[i].key}`;
+      if (ops[i].value === null) {
+        this.deviceStorePrefs.deleteSync(storageKey);
+      } else {
+        this.deviceStorePrefs.putSync(storageKey, ops[i].value as string);
+      }
+    }
+    await this.deviceStorePrefs.flush();
+  }
+}

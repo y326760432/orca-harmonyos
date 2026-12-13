@@ -1,0 +1,11 @@
+.hvigor/
+.idea/
+.sign/
+build/
+entry/build/
+oh_modules/
+entry/oh_modules/
+local.properties
+.DS_Store
+*.hap
+*.app

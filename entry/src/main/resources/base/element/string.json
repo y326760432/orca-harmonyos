@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Orca Mobile Client for HarmonyOS"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Orca"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Orca"
+    }
+  ]
+}
