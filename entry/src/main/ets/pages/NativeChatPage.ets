@@ -32,6 +32,7 @@ import { V2DrawerGroup, V2WorkspaceHelper } from '../services/V2WorkspaceHelper'
 import { VoiceInputService } from '../services/VoiceInputService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
+import { InlineVisualCache } from '../services/InlineVisualCache';
 import { TerminalTranscriptParser } from '../services/TerminalTranscriptParser';
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
@@ -106,6 +107,9 @@ struct NativeChatPage {
 
   // V2 Drawer, Sheets & Modals state
   @State showDrawer: boolean = false;
+  @State drawerMounted: boolean = false;
+  @State drawerProgress: number = 0;
+  @State rootWidthVp: number = 390;
   @State showTaskSettingsSheet: boolean = false;
   @State taskSheetView: 'main' | 'host' | 'group' | 'agent' | 'create-group' = 'main';
   @State showCreateGroupModal: boolean = false;
@@ -142,6 +146,7 @@ struct NativeChatPage {
   @State respondingItemId: string = '';
   @State questionDraftRevision: number = 0;
   @State imageCacheRevision: number = 0;
+  @State visualCacheRevision: number = 0;
   @State fullScreenImageUri: string = '';
   @State fullScreenImageTitle: string = '';
   @State fullScreenImageRawUrl: string = '';
@@ -194,8 +199,11 @@ struct NativeChatPage {
   private v2LastConnectedGeneration: number = -1;
   private v2LiveStatusBySessionId: Map<string, AgentStatusUpdate> = new Map();
   private v2ConvNameBySessionId: Map<string, string> = new Map();
+  private v2LocallyUnreadSessionIds: Set<string> = new Set();
   private v2HostLoadToken: number = 0;
   private v2SuppressRowClickUntil: number = 0;
+  private drawerDragStartProgress: number = 0;
+  private drawerAnimGen: number = 0;
   private pendingDraftSessionId: string = '';
   private pendingDraftSessionHostId: string = '';
   private pendingDraftSessionWorktree: string = '';
@@ -314,7 +322,7 @@ struct NativeChatPage {
     this.v2PendingHostId = '';
     this.v2Hosts = HostStore.getInstance().getHosts();
     this.showHostPickerSheet = false;
-    this.showDrawer = false;
+    this.closeDrawerAnimated(true);
     this.selectAndConnectHost(targetId, false);
     return true;
   }
@@ -333,7 +341,7 @@ struct NativeChatPage {
       if (params.sessionId.length > 0 && params.sessionId === this.sessionId && !this.isDraftSession && params.hostId === this.hostId) {
         return true;
       }
-      this.showDrawer = false;
+      this.closeDrawerAnimated(true);
       this.showTaskSettingsSheet = false;
       this.showHostPickerSheet = false;
       if (params.sessionId.length > 0) {
@@ -408,11 +416,59 @@ struct NativeChatPage {
       this.showAttachMenu = false;
       return true;
     }
-    if (this.showDrawer) {
-      this.showDrawer = false;
+    if (this.showDrawer || this.drawerMounted) {
+      this.closeDrawerAnimated();
       return true;
     }
     return false;
+  }
+
+  private getDrawerWidthVp(): number {
+    const baseW = this.rootWidthVp > 100 ? this.rootWidthVp : 390;
+    return Math.min(355, Math.round(baseW * 0.84));
+  }
+
+  private openDrawerAnimated(): void {
+    this.drawerAnimGen += 1;
+    this.drawerMounted = true;
+    this.showDrawer = true;
+    try {
+      this.getUIContext().animateTo({
+        duration: 240,
+        curve: Curve.FastOutSlowIn
+      }, () => {
+        this.drawerProgress = 1;
+      });
+    } catch {
+      this.drawerProgress = 1;
+    }
+  }
+
+  private closeDrawerAnimated(immediate: boolean = false): void {
+    this.drawerAnimGen += 1;
+    const gen = this.drawerAnimGen;
+    this.showDrawer = false;
+    if (immediate || this.drawerProgress <= 0.001) {
+      this.drawerProgress = 0;
+      this.drawerMounted = false;
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({
+        duration: 220,
+        curve: Curve.FastOutSlowIn,
+        onFinish: () => {
+          if (this.drawerAnimGen === gen && !this.showDrawer && this.drawerProgress <= 0.001) {
+            this.drawerMounted = false;
+          }
+        }
+      }, () => {
+        this.drawerProgress = 0;
+      });
+    } catch {
+      this.drawerProgress = 0;
+      this.drawerMounted = false;
+    }
   }
 
   private setupKeyboardResize(): void {
@@ -660,6 +716,7 @@ struct NativeChatPage {
     this.v2HostStageText = '正在建立 E2EE v2 加密连接...';
     this.v2LiveStatusBySessionId.clear();
     this.v2ConvNameBySessionId.clear();
+    this.v2LocallyUnreadSessionIds.clear();
     V2DrawerStore.getInstance().setLastSelectedHostId(targetHostId);
 
     const hasCached = this.hydrateV2CachedSnapshot(targetHostId);
@@ -751,7 +808,8 @@ struct NativeChatPage {
         const s = g.sessions[j];
         const u = s.sessionId.length > 0 ? this.v2LiveStatusBySessionId.get(s.sessionId) : undefined;
         const liveName = s.sessionId.length > 0 ? (this.v2ConvNameBySessionId.get(s.sessionId) ?? '') : '';
-        if (u || liveName.length > 0) {
+        const localUnread = s.sessionId.length > 0 && this.v2LocallyUnreadSessionIds.has(s.sessionId);
+        if (u || liveName.length > 0 || localUnread) {
           const resolvedTitle = liveName.length > 0
             ? liveName
             : (u && u.title.length > 0 ? u.title : s.title);
@@ -773,7 +831,7 @@ struct NativeChatPage {
             status: u ? u.status : s.status,
             preview: u && u.preview.length > 0 ? u.preview : s.preview,
             updatedAt: u && u.updatedAt > 0 ? u.updatedAt : s.updatedAt,
-            unread: s.unread
+            unread: s.unread || localUnread
           });
         } else {
           nextSessions.push(s);
@@ -907,7 +965,18 @@ struct NativeChatPage {
       return;
     }
     for (let i = 0; i < updates.length; i++) {
-      this.v2LiveStatusBySessionId.set(updates[i].sessionId, updates[i]);
+      const nextUpdate = updates[i];
+      const prevUpdate = this.v2LiveStatusBySessionId.get(nextUpdate.sessionId);
+      const isCurrentlyViewing = !this.isDraftSession && this.sessionId === nextUpdate.sessionId;
+      if (
+        !isCurrentlyViewing &&
+        prevUpdate &&
+        prevUpdate.status === 'working' &&
+        (nextUpdate.status === 'idle' || nextUpdate.status === 'attention' || nextUpdate.status === 'error')
+      ) {
+        this.v2LocallyUnreadSessionIds.add(nextUpdate.sessionId);
+      }
+      this.v2LiveStatusBySessionId.set(nextUpdate.sessionId, nextUpdate);
     }
     this.v2RawWorkspaceGroups = this.mergeLiveStatusIntoV2Groups(this.v2RawWorkspaceGroups);
     this.recomputeV2Projection();
@@ -944,28 +1013,35 @@ struct NativeChatPage {
       const nextSessions: NativeSessionSummary[] = [];
       for (let j = 0; j < g.sessions.length; j++) {
         const s = g.sessions[j];
-        if (s.key === sessionKey && s.unread) {
-          changed = true;
-          nextSessions.push({
-            key: s.key,
-            kind: s.kind,
-            title: s.title,
-            subtitle: s.subtitle,
-            worktreeId: s.worktreeId,
-            worktreeSelector: s.worktreeSelector,
-            worktreeName: s.worktreeName,
-            worktreePath: s.worktreePath,
-            repoName: s.repoName,
-            sessionId: s.sessionId,
-            terminalHandle: s.terminalHandle,
-            tabId: s.tabId,
-            paneKey: s.paneKey,
-            agent: s.agent,
-            status: s.status,
-            preview: s.preview,
-            updatedAt: s.updatedAt,
-            unread: false
-          });
+        if (s.key === sessionKey) {
+          if (s.sessionId.length > 0) {
+            this.v2LocallyUnreadSessionIds.delete(s.sessionId);
+          }
+          if (s.unread) {
+            changed = true;
+            nextSessions.push({
+              key: s.key,
+              kind: s.kind,
+              title: s.title,
+              subtitle: s.subtitle,
+              worktreeId: s.worktreeId,
+              worktreeSelector: s.worktreeSelector,
+              worktreeName: s.worktreeName,
+              worktreePath: s.worktreePath,
+              repoName: s.repoName,
+              sessionId: s.sessionId,
+              terminalHandle: s.terminalHandle,
+              tabId: s.tabId,
+              paneKey: s.paneKey,
+              agent: s.agent,
+              status: s.status,
+              preview: s.preview,
+              updatedAt: s.updatedAt,
+              unread: false
+            });
+          } else {
+            nextSessions.push(s);
+          }
         } else {
           nextSessions.push(s);
         }
@@ -988,7 +1064,7 @@ struct NativeChatPage {
   }
 
   private openSessionInPlace(session: NativeSessionSummary): void {
-    this.showDrawer = false;
+    this.closeDrawerAnimated();
     this.showTaskSettingsSheet = false;
     this.showContextMenu = false;
     this.teardownSubscriptions();
@@ -1047,7 +1123,7 @@ struct NativeChatPage {
   }
 
   private startDraftSession(targetGroupId: string = V2_DEFAULT_GROUP_ID): void {
-    this.showDrawer = false;
+    this.closeDrawerAnimated();
     this.showTaskSettingsSheet = false;
     this.showContextMenu = false;
     this.teardownSubscriptions();
@@ -1414,7 +1490,7 @@ struct NativeChatPage {
     if (this.v2Hosts.length === 0) {
       this.showHostPickerSheet = false;
       this.hostManageMode = false;
-      this.showDrawer = false;
+      this.closeDrawerAnimated(true);
       this.hostId = '';
       this.v2HostName = '未配对主机';
       this.v2RecentSessions = [];
@@ -1931,6 +2007,10 @@ struct NativeChatPage {
     const ctx = getContext(this);
     const pathsToFetch: string[] = [];
     const seenNormalized = new Set<string>();
+    const svgsToFetch: string[] = [];
+    const seenSvgs = new Set<string>();
+    const visualsToFetch: string[] = [];
+    const seenVisuals = new Set<string>();
 
     const queueImagePath = (rawPath: string): void => {
       if (!rawPath || rawPath.length === 0) {
@@ -1950,6 +2030,39 @@ struct NativeChatPage {
       pathsToFetch.push(rawPath);
     };
 
+    const queueSvgPath = (rawPath: string): void => {
+      if (!rawPath || rawPath.length === 0) {
+        return;
+      }
+      const key = InlineVisualCache.svgCacheKey(rawPath, this.worktreePath);
+      if (key.length === 0 || seenSvgs.has(key)) {
+        return;
+      }
+      const existing = InlineVisualCache.getSvg(rawPath, this.worktreePath);
+      if (existing && (existing.state === 'ready' || existing.state === 'empty' || existing.state === 'error' || existing.state === 'loading')) {
+        return;
+      }
+      seenSvgs.add(key);
+      svgsToFetch.push(rawPath);
+    };
+
+    const queueVisualFile = (file: string): void => {
+      const clean = (file || '').trim();
+      if (clean.length === 0) {
+        return;
+      }
+      const key = InlineVisualCache.visualCacheKey(this.sessionId, clean);
+      if (key.length === 0 || seenVisuals.has(key)) {
+        return;
+      }
+      const existing = InlineVisualCache.getVisual(this.sessionId, clean);
+      if (existing && (existing.state === 'ready' || existing.state === 'empty' || existing.state === 'error' || existing.state === 'loading')) {
+        return;
+      }
+      seenVisuals.add(key);
+      visualsToFetch.push(clean);
+    };
+
     for (let i = 0; i < items.length; i++) {
       const m = items[i];
       for (let j = 0; j < m.attachments.length; j++) {
@@ -1962,6 +2075,14 @@ struct NativeChatPage {
         const inlineImgs = MarkdownParser.extractInlineImageRefs(m.text);
         for (let k = 0; k < inlineImgs.length; k++) {
           queueImagePath(inlineImgs[k].url);
+        }
+        const svgRefs = MarkdownParser.extractSvgRefs(m.text);
+        for (let k = 0; k < svgRefs.length; k++) {
+          queueSvgPath(svgRefs[k].url);
+        }
+        const visualRefs = MarkdownParser.extractVisualRefs(m.text);
+        for (let k = 0; k < visualRefs.length; k++) {
+          queueVisualFile(visualRefs[k].file);
         }
       }
     }
@@ -1979,6 +2100,60 @@ struct NativeChatPage {
           this.imageCacheRevision += 1;
         });
     }
+
+    for (let i = 0; i < svgsToFetch.length; i++) {
+      const svgTarget = svgsToFetch[i];
+      InlineVisualCache.fetchSvg(rpc, this.worktreeSelector, this.worktreePath, this.sessionId, svgTarget)
+        .then(() => {
+          this.visualCacheRevision += 1;
+        })
+        .catch(() => {
+          this.visualCacheRevision += 1;
+        });
+    }
+
+    for (let i = 0; i < visualsToFetch.length; i++) {
+      const visualFile = visualsToFetch[i];
+      InlineVisualCache.fetchVisual(rpc, this.worktreeSelector, this.worktreePath, this.sessionId, visualFile)
+        .then(() => {
+          this.visualCacheRevision += 1;
+        })
+        .catch(() => {
+          this.visualCacheRevision += 1;
+        });
+    }
+  }
+
+  private retryRemoteSvg(rawUrl: string): void {
+    if (!this.rpcClient || !rawUrl || rawUrl.length === 0) {
+      return;
+    }
+    const key = InlineVisualCache.svgCacheKey(rawUrl, this.worktreePath);
+    InlineVisualCache.clearEntry(key);
+    this.visualCacheRevision += 1;
+    InlineVisualCache.fetchSvg(this.rpcClient, this.worktreeSelector, this.worktreePath, this.sessionId, rawUrl, true)
+      .then(() => {
+        this.visualCacheRevision += 1;
+      })
+      .catch(() => {
+        this.visualCacheRevision += 1;
+      });
+  }
+
+  private retryRemoteVisual(file: string): void {
+    if (!this.rpcClient || !file || file.length === 0) {
+      return;
+    }
+    const key = InlineVisualCache.visualCacheKey(this.sessionId, file);
+    InlineVisualCache.clearEntry(key);
+    this.visualCacheRevision += 1;
+    InlineVisualCache.fetchVisual(this.rpcClient, this.worktreeSelector, this.worktreePath, this.sessionId, file, true)
+      .then(() => {
+        this.visualCacheRevision += 1;
+      })
+      .catch(() => {
+        this.visualCacheRevision += 1;
+      });
   }
 
   private retryRemoteImage(rawUrl: string): void {
@@ -2100,6 +2275,9 @@ struct NativeChatPage {
   private stepDotColor(step: ChatActivityStep): string {
     if (step.kind === 'reasoning') {
       return this.theme().purpleSoftText;
+    }
+    if (step.kind === 'diff') {
+      return this.theme().accentSoftText;
     }
     if (step.state === 'running') {
       return '#D29922';
@@ -3519,9 +3697,9 @@ struct NativeChatPage {
 
   @Builder
   private buildActivityGroupRow(item: NativeChatItem, group: ChatActivityGroupPayload) {
-    Column({ space: 6 }) {
-      // Compact Antigravity-style single-row summary bar (collapsed by default)
-      Row({ space: 8 }) {
+    if (!this.isCardExpanded(item.id)) {
+      // PC-style lightweight single-line collapsed trigger ("工作了 7m 53s ›")
+      Row({ space: 6 }) {
         if (this.isActivityGroupRunning(item, group)) {
           LoadingProgress()
             .width(14)
@@ -3530,50 +3708,86 @@ struct NativeChatPage {
         } else if (group.failedCount > 0) {
           Circle({ width: 7, height: 7 })
             .fill('#F85149')
-        } else {
-          Text('✓')
-            .fontSize(11)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.theme().greenSoftText)
         }
 
         Text(this.activityGroupHeaderTitle(item, group))
-          .fontSize(12)
+          .fontSize(13)
           .fontWeight(this.isActivityGroupRunning(item, group) ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.isActivityGroupRunning(item, group) ? this.theme().textPrimary : this.theme().textMuted)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
+          .constraintSize({ maxWidth: '82%' })
 
         if (group.failedCount > 0) {
           Text(`${group.failedCount} 失败`)
-            .fontSize(10)
+            .fontSize(10.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.theme().dangerSoftText)
             .backgroundColor(this.theme().dangerSoftBg)
             .borderRadius(8)
-            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-        } else if (group.steps.length > 1) {
-          Text(`${group.steps.length} 步`)
-            .fontSize(11)
-            .fontColor(this.theme().textMuted)
+            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
         }
 
         if (this.canExpandActivityGroup(group)) {
-          Text(this.isCardExpanded(item.id) ? '▴' : '▾')
-            .fontSize(12)
+          Text('›')
+            .fontSize(15)
             .fontColor(this.theme().textMuted)
+            .opacity(0.75)
         }
       }
-      .width('100%')
+      .padding({ left: 4, right: 8, top: 3, bottom: 3 })
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
         if (this.canExpandActivityGroup(group)) {
           this.toggleCardExpanded(item.id);
         }
       })
+    } else {
+      // Expanded process card showing thinking, tool calls, and file diffs in order
+      Column({ space: 6 }) {
+        Row({ space: 8 }) {
+          if (this.isActivityGroupRunning(item, group)) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+              .color(this.theme().accent)
+          } else if (group.failedCount > 0) {
+            Circle({ width: 7, height: 7 })
+              .fill('#F85149')
+          }
 
-      if (this.isCardExpanded(item.id) && this.canExpandActivityGroup(group)) {
+          Text(this.activityGroupHeaderTitle(item, group))
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (group.failedCount > 0) {
+            Text(`${group.failedCount} 失败`)
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().dangerSoftText)
+              .backgroundColor(this.theme().dangerSoftBg)
+              .borderRadius(8)
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          } else if (group.steps.length > 1) {
+            Text(`${group.steps.length} 步`)
+              .fontSize(11)
+              .fontColor(this.theme().textMuted)
+          }
+
+          Text('▾')
+            .fontSize(12)
+            .fontColor(this.theme().textMuted)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.toggleCardExpanded(item.id);
+        })
+
         Row()
           .width('100%')
           .height(1)
@@ -3596,7 +3810,7 @@ struct NativeChatPage {
                     .fontColor(step.kind === 'reasoning' ? this.theme().textMuted : this.theme().textSecondary)
 
                   if (step.targetPreview.length > 0) {
-                    if (step.kind === 'tool') {
+                    if (step.kind === 'tool' || step.kind === 'diff') {
                       Text(step.targetPreview)
                         .fontSize(11)
                         .fontColor(this.theme().textMuted)
@@ -3616,7 +3830,15 @@ struct NativeChatPage {
                     Blank()
                   }
 
-                  if (step.state === 'running') {
+                  if (step.kind === 'diff') {
+                    Text('Diff')
+                      .fontSize(10)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().accentSoftText)
+                      .backgroundColor(this.theme().accentSoftBg)
+                      .borderRadius(6)
+                      .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  } else if (step.state === 'running') {
                     Text('执行中')
                       .fontSize(10)
                       .fontColor('#D29922')
@@ -3671,14 +3893,14 @@ struct NativeChatPage {
           .alignItems(HorizontalAlign.Start)
         }
       }
+      .width('94%')
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+      .borderRadius(14)
+      .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+      .alignItems(HorizontalAlign.Start)
     }
-    .width('94%')
-    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-    .borderRadius(14)
-    .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-    .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -3976,7 +4198,9 @@ struct NativeChatPage {
               content: item.text,
               baseFontSize: 15,
               worktreePath: this.worktreePath,
+              sessionId: this.sessionId,
               imageCacheRevision: this.imageCacheRevision,
+              visualCacheRevision: this.visualCacheRevision,
               onLinkClick: (url: string, label: string) => {
                 this.openFilePreview(url, label);
               },
@@ -3985,6 +4209,12 @@ struct NativeChatPage {
               },
               onImageRetry: (rawUrl: string) => {
                 this.retryRemoteImage(rawUrl);
+              },
+              onSvgRetry: (rawUrl: string) => {
+                this.retryRemoteSvg(rawUrl);
+              },
+              onVisualRetry: (file: string) => {
+                this.retryRemoteVisual(file);
               }
             })
           }
@@ -4352,6 +4582,63 @@ struct NativeChatPage {
     })
   }
 
+  private resolveHostBadgeState(includeWorking: boolean): 'online' | 'working' | 'connecting' | 'offline' {
+    if (this.hostId.length === 0 || this.connectionState === 'disconnected' || this.connectionState === 'auth-failed') {
+      return 'offline';
+    }
+    if (
+      this.connectionState === 'connecting' ||
+      this.connectionState === 'handshaking' ||
+      this.connectionState === 'reconnecting'
+    ) {
+      return 'connecting';
+    }
+    if (includeWorking && this.isWorking) {
+      return 'working';
+    }
+    return 'online';
+  }
+
+  private hostBadgeColor(state: 'online' | 'working' | 'connecting' | 'offline'): string {
+    if (state === 'offline') {
+      return '#F85149';
+    }
+    if (state === 'connecting') {
+      return '#E5A93C';
+    }
+    if (state === 'working') {
+      return '#3FB950';
+    }
+    return '#2FD180';
+  }
+
+  @Builder
+  private buildHostStatusIcon(
+    state: 'online' | 'working' | 'connecting' | 'offline',
+    sizeVp: number,
+    iconColor: string
+  ) {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Image($r('app.media.ic_host_monitor_notched'))
+        .width(sizeVp)
+        .height(sizeVp)
+        .objectFit(ImageFit.Contain)
+        .fillColor(iconColor)
+
+      if (state === 'working') {
+        Circle({ width: sizeVp * 0.44, height: sizeVp * 0.44 })
+          .fill('#473FB950')
+          .margin({ top: sizeVp * 0.01, right: sizeVp * 0.01 })
+      }
+
+      Circle({ width: sizeVp * 0.3, height: sizeVp * 0.3 })
+        .fill(this.hostBadgeColor(state))
+        .margin({ top: sizeVp * 0.08, right: sizeVp * 0.08 })
+    }
+    .width(sizeVp)
+    .height(sizeVp)
+  }
+
   @Builder
   private buildV2Header() {
     Row({ space: 10 }) {
@@ -4366,71 +4653,61 @@ struct NativeChatPage {
       .backgroundColor(Color.Transparent)
       .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
       .onClick(() => {
-        this.showDrawer = true;
+        this.openDrawerAnimated();
       })
 
       // In-scope Navigation Title Bar floating glass capsule (Real HarmonyOS 7.0 ImmersiveMaterial!)
-      Column({ space: 2 }) {
-        Row({ space: 6 }) {
-          Text(
-            this.v2HomeState === 'chat'
-              ? this.title
-              : (this.v2HomeState === 'empty-hosts' ? 'Orca' : this.v2HostName)
-          )
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.theme().textPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-
-          if (this.v2HomeState === 'chat' && (this.connectionState !== 'connected' || this.isWorking)) {
-            Circle({ width: 6, height: 6 })
-              .fill(this.connectionState !== 'connected' ? '#F85149' : '#3FB950')
-          }
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
+      Column({ space: 1.5 }) {
+        Text(
+          this.v2HomeState === 'chat'
+            ? this.title
+            : (this.v2HomeState === 'empty-hosts' ? 'Orca' : this.v2HostName)
+        )
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.theme().textPrimary)
+          .lineHeight(19)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
 
         if (this.v2HomeState === 'chat') {
-          Row({ space: 5 }) {
-            Row({ space: 3 }) {
-              SymbolGlyph($r('sys.symbol.pc'))
-                .fontSize(11)
-                .fontColor([this.theme().textMuted])
+          Row({ space: 7 }) {
+            Row({ space: 4 }) {
+              this.buildHostStatusIcon(this.resolveHostBadgeState(true), 15, this.theme().textMuted)
               Text(this.v2HostName)
-                .fontSize(11.5)
+                .fontSize(12)
                 .fontColor(this.theme().textSecondary)
+                .lineHeight(15)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 102 })
+                .constraintSize({ maxWidth: 112 })
             }
             .alignItems(VerticalAlign.Center)
 
-            Row({ space: 3 }) {
-              SymbolGlyph($r('sys.symbol.folder'))
-                .fontSize(11)
-                .fontColor([this.theme().textMuted])
-              Text(this.resolveCurrentHeaderGroupName())
-                .fontSize(11.5)
-                .fontColor(this.theme().textSecondary)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 118 })
-            }
-            .alignItems(VerticalAlign.Center)
+            Row()
+              .width(1.2)
+              .height(11)
+              .borderRadius(0.6)
+              .backgroundColor(this.theme().textMuted)
+              .opacity(0.65)
 
-            SymbolGlyph($r('sys.symbol.chevron_down'))
-              .fontSize(10.5)
-              .fontColor([this.theme().textMuted])
+            Text(this.resolveCurrentHeaderGroupName())
+              .fontSize(12)
+              .fontColor(this.theme().textSecondary)
+              .lineHeight(15)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
           }
           .width('100%')
           .alignItems(VerticalAlign.Center)
         }
       }
       .alignItems(HorizontalAlign.Start)
+      .justifyContent(FlexAlign.Center)
       .layoutWeight(1)
-      .padding({ left: 14, right: 12, top: 6, bottom: 6 })
+      .padding({ left: 14, right: 12, top: 5, bottom: 5 })
       .borderRadius(22)
       .backgroundColor(Color.Transparent)
       .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
@@ -4644,24 +4921,92 @@ struct NativeChatPage {
     }
   }
 
+  private isDrawerSessionDoneUnread(sess: NativeSessionSummary): boolean {
+    return sess.status !== 'working' && sess.status !== 'attention' && sess.status !== 'error' && sess.unread;
+  }
+
+  private hasDrawerSessionStatusBadge(sess: NativeSessionSummary): boolean {
+    return (
+      sess.status === 'working' ||
+      sess.status === 'attention' ||
+      sess.status === 'error' ||
+      sess.unread
+    );
+  }
+
+  @Builder
+  private buildDrawerSessionStatusBadge(sess: NativeSessionSummary) {
+    if (sess.status === 'working') {
+      Stack({ alignContent: Alignment.Center }) {
+        LoadingProgress()
+          .width(16)
+          .height(16)
+          .color('#3FB950')
+      }
+      .width(14)
+      .height(14)
+      .clip(true)
+    } else if (sess.status === 'attention') {
+      Stack({ alignContent: Alignment.Center }) {
+        Text('!')
+          .fontSize(10.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#E5A93C')
+      }
+      .width(14)
+      .height(14)
+      .borderRadius(7)
+      .backgroundColor('#33E5A93C')
+    } else if (sess.status === 'error') {
+      Stack({ alignContent: Alignment.Center }) {
+        Text('!')
+          .fontSize(10.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.theme().dangerSoftText)
+      }
+      .width(14)
+      .height(14)
+      .borderRadius(7)
+      .backgroundColor(this.theme().dangerSoftBg)
+    } else if (sess.unread) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(9.5)
+          .fontColor([this.theme().greenSoftText])
+      }
+      .width(14)
+      .height(14)
+      .borderRadius(7)
+      .backgroundColor(this.theme().greenSoftBg)
+    }
+  }
+
   @Builder
   private buildDrawerSessionRow(sess: NativeSessionSummary) {
     Row({ space: 8 }) {
-      Text(sess.title)
-        .fontSize(13.5)
-        .fontWeight(
-          !this.isDraftSession && this.activeSessionKey === sess.key
-            ? FontWeight.Medium
-            : FontWeight.Normal
-        )
-        .fontColor(
-          !this.isDraftSession && this.activeSessionKey === sess.key
-            ? this.theme().accentSoftText
-            : this.theme().textPrimary
-        )
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
+      Row({ space: 4 }) {
+        if (this.hasDrawerSessionStatusBadge(sess)) {
+          this.buildDrawerSessionStatusBadge(sess)
+        }
+
+        Text(sess.title)
+          .fontSize(13.5)
+          .fontWeight(
+            (!this.isDraftSession && this.activeSessionKey === sess.key) || this.isDrawerSessionDoneUnread(sess)
+              ? FontWeight.Medium
+              : FontWeight.Normal
+          )
+          .fontColor(
+            !this.isDraftSession && this.activeSessionKey === sess.key
+              ? this.theme().accentSoftText
+              : this.theme().textPrimary
+          )
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
 
       if (sess.kind === 'agent-chat') {
         this.buildAgentBrandIcon(sess.agent, 16)
@@ -4670,10 +5015,6 @@ struct NativeChatPage {
         SymbolGlyph($r('sys.symbol.pin'))
           .fontSize(13)
           .fontColor([this.theme().textMuted])
-      }
-      if (sess.unread) {
-        Circle({ width: 6, height: 6 })
-          .fill(this.theme().accent)
       }
     }
     .width('100%')
@@ -4704,37 +5045,42 @@ struct NativeChatPage {
   @Builder
   private buildV2DrawerOverlay() {
     Stack({ alignContent: Alignment.TopStart }) {
-      // Scrim backdrop
+      // Right-side scrim covering ONLY the pushed-right chat home page (moves in lockstep with Navigation)
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor(this.theme().scrimBg)
+        .backgroundColor(this.theme().isDark ? '#B3000000' : '#730F172A')
+        .opacity(this.drawerProgress)
+        .translate({ x: this.getDrawerWidthVp() * this.drawerProgress })
         .onClick(() => {
-          this.showDrawer = false;
+          this.closeDrawerAnimated();
         })
+        .gesture(
+          PanGesture({ direction: PanDirection.Left, distance: 8 })
+            .onActionStart(() => {
+              this.drawerAnimGen += 1;
+              this.drawerDragStartProgress = this.drawerProgress;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              const w = this.getDrawerWidthVp();
+              this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + event.offsetX / w));
+            })
+            .onActionEnd((event: GestureEvent) => {
+              if (this.drawerProgress < 0.72 || event.velocityX < -420) {
+                this.closeDrawerAnimated();
+              } else {
+                this.openDrawerAnimated();
+              }
+            })
+        )
 
-      // Edge-to-edge full-height slide-over drawer matching V2 prototype + HarmonyOS calm frosted glass
+      // Edge-to-edge full-height push drawer matching V2 prototype + HarmonyOS calm frosted glass
       Column({ space: 0 }) {
         // Fixed Drawer Top: Host Trigger + Settings button + New Session CTA
         Column({ space: 8 }) {
           Row({ space: 8 }) {
             Row({ space: 9 }) {
-              Stack({ alignContent: Alignment.TopEnd }) {
-                Stack({ alignContent: Alignment.Center }) {
-                  SymbolGlyph($r('sys.symbol.pc'))
-                    .fontSize(19)
-                    .fontColor([this.theme().accentSoftText])
-                }
-                .width(24)
-                .height(24)
-
-                Circle({ width: 7, height: 7 })
-                  .fill(this.connectionState === 'connected' && this.hostId.length > 0 ? '#46BC68' : this.theme().textMuted)
-                  .stroke(this.theme().pageBg)
-                  .strokeWidth(1)
-              }
-              .width(24)
-              .height(24)
+              this.buildHostStatusIcon(this.resolveHostBadgeState(false), 24, this.theme().accentSoftText)
 
               Column({ space: 2 }) {
                 Text(this.v2HostName)
@@ -4778,7 +5124,7 @@ struct NativeChatPage {
             .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
             .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
             .onClick(() => {
-              this.showDrawer = false;
+              this.closeDrawerAnimated(true);
               router.pushUrl({ url: 'pages/SettingsPage' }).catch(() => {});
             })
           }
@@ -4828,7 +5174,7 @@ struct NativeChatPage {
                   .borderRadius(10)
                   .padding({ left: 18, right: 18 })
                   .onClick(() => {
-                    this.showDrawer = false;
+                    this.closeDrawerAnimated(true);
                     router.pushUrl({ url: 'pages/PairPage' }).catch(() => {});
                   })
               }
@@ -4879,7 +5225,7 @@ struct NativeChatPage {
                   } else {
                     ForEach(this.getDisplayedRecentSessions(), (sess: NativeSessionSummary) => {
                       this.buildDrawerSessionRow(sess)
-                    }, (sess: NativeSessionSummary) => `rec_${sess.key}_${sess.title}_${sess.unread ? '1' : '0'}_${this.activeSessionKey === sess.key && !this.isDraftSession ? '1' : '0'}_${this.v2PinnedRevision}_${this.colorScheme}`)
+                    }, (sess: NativeSessionSummary) => `rec_${sess.key}_${sess.title}_${sess.status}_${sess.unread ? '1' : '0'}_${this.activeSessionKey === sess.key && !this.isDraftSession ? '1' : '0'}_${this.v2PinnedRevision}_${this.colorScheme}`)
 
                     if (this.v2RecentSessions.length > 5) {
                       Row() {
@@ -5009,7 +5355,7 @@ struct NativeChatPage {
                             } else {
                               ForEach(grp.sessions, (sess: NativeSessionSummary) => {
                                 this.buildDrawerSessionRow(sess)
-                              }, (sess: NativeSessionSummary) => `grp_${grp.id}_${sess.key}_${sess.title}_${sess.unread ? '1' : '0'}_${this.activeSessionKey === sess.key && !this.isDraftSession ? '1' : '0'}_${this.v2PinnedRevision}_${this.colorScheme}`)
+                              }, (sess: NativeSessionSummary) => `grp_${grp.id}_${sess.key}_${sess.title}_${sess.status}_${sess.unread ? '1' : '0'}_${this.activeSessionKey === sess.key && !this.isDraftSession ? '1' : '0'}_${this.v2PinnedRevision}_${this.colorScheme}`)
                             }
                           }
                           .width('100%')
@@ -5036,8 +5382,7 @@ struct NativeChatPage {
         .scrollBar(BarState.Off)
         .width('100%')
       }
-      .width('84%')
-      .constraintSize({ maxWidth: 355 })
+      .width(this.getDrawerWidthVp())
       .height('100%')
       .padding({ top: this.statusBarHeightVp + 8 })
       .backgroundEffect(ImmersiveMaterialHelper.drawerGlassEffect(this.theme().isDark))
@@ -5048,11 +5393,22 @@ struct NativeChatPage {
         offsetX: 12,
         offsetY: 0
       })
+      .translate({ x: -this.getDrawerWidthVp() * (1 - this.drawerProgress) })
       .gesture(
-        PanGesture({ direction: PanDirection.Left, distance: 16 })
+        PanGesture({ direction: PanDirection.Left, distance: 12 })
+          .onActionStart(() => {
+            this.drawerAnimGen += 1;
+            this.drawerDragStartProgress = this.drawerProgress;
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            const w = this.getDrawerWidthVp();
+            this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + event.offsetX / w));
+          })
           .onActionEnd((event: GestureEvent) => {
-            if (event.offsetX < -44) {
-              this.showDrawer = false;
+            if (this.drawerProgress < 0.72 || event.velocityX < -420) {
+              this.closeDrawerAnimated();
+            } else {
+              this.openDrawerAnimated();
             }
           })
       )
@@ -5670,7 +6026,7 @@ struct NativeChatPage {
             .onClick(() => {
               this.showHostPickerSheet = false;
               this.hostManageMode = false;
-              this.showDrawer = false;
+              this.closeDrawerAnimated(true);
               router.pushUrl({ url: 'pages/PairPage' }).catch(() => {});
             })
 
@@ -7075,19 +7431,31 @@ struct NativeChatPage {
       .width('100%')
       .height('100%')
       .backgroundColor(Color.Transparent)
+      .translate({ x: this.getDrawerWidthVp() * this.drawerProgress })
 
-      // Left-edge right-swipe detector to open V2 drawer smoothly
+      // Left-edge right-swipe detector to pull open V2 push-drawer smoothly under the finger
       if (!this.showDrawer) {
         Column()
-          .width(16)
+          .width(20)
           .height('78%')
           .position({ x: 0, y: this.statusBarHeightVp + 74 })
           .backgroundColor(Color.Transparent)
           .gesture(
-            PanGesture({ direction: PanDirection.Right, distance: 12 })
+            PanGesture({ direction: PanDirection.Right, distance: 8 })
+              .onActionStart(() => {
+                this.drawerAnimGen += 1;
+                this.drawerMounted = true;
+                this.drawerDragStartProgress = this.drawerProgress;
+              })
+              .onActionUpdate((event: GestureEvent) => {
+                const w = this.getDrawerWidthVp();
+                this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + event.offsetX / w));
+              })
               .onActionEnd((event: GestureEvent) => {
-                if (event.offsetX > 44) {
-                  this.showDrawer = true;
+                if (this.drawerProgress > 0.28 || event.velocityX > 420) {
+                  this.openDrawerAnimated();
+                } else {
+                  this.closeDrawerAnimated();
                 }
               })
           )
@@ -7167,8 +7535,8 @@ struct NativeChatPage {
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
         })
 
-      // V2 Slide-Over Drawer
-      if (this.showDrawer) {
+      // V2 Push-Drawer Overlay (mounted during open, drag, and close animation)
+      if (this.drawerMounted) {
         this.buildV2DrawerOverlay()
       }
 
@@ -7354,5 +7722,12 @@ struct NativeChatPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.theme().pageBg)
+    .clip(true)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const w = Number(newArea.width);
+      if (Number.isFinite(w) && w > 100 && Math.abs(w - this.rootWidthVp) > 1) {
+        this.rootWidthVp = w;
+      }
+    })
   }
 }

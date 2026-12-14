@@ -45,6 +45,8 @@ let voiceSeq = 0;
 let modelSheetBusy = false;
 let pair = newPair();
 let previewState = { source: false, wrap: true };
+const initialSvgState = ['loading', 'error', 'empty'].includes(params.get('svg')) ? params.get('svg') : 'ready';
+const inlineSvgStates = { visual: initialSvgState, svg: initialSvgState };
 let route = routeFromLocation();
 let depth = 0;
 
@@ -565,7 +567,11 @@ function details(key) {
 
 function renderConversation(chat, terminal) {
   let initial = '';
-  if (route.sessionId === 'codex') {
+  if (route.sessionId === 'svg-demo') {
+    initial = `${userMessage({ text: '设计一个鹈鹕骑车的svg动画', time: '21:44' })}
+      ${svgProcessCard()}
+      ${assistant(svgDemoMessage(), '21:52')}`;
+  } else if (route.sessionId === 'codex') {
     initial = `${chat.older ? button(chat.older === 'loading' ? '正在加载...' : '加载更早消息', 'older', 'sm blue-soft history', chat.older === 'loading' ? 'disabled' : '') : ''}
       ${chat.olderLoaded ? assistant('<p>我会先检查项目中的文档和源文件。</p>', '09:36') : ''}
       ${userMessage({ text: '帮我检查当前文件预览的交互。', time: '09:38' })}
@@ -626,6 +632,85 @@ function assistant(content, time) {
     <footer class="row spread msg-meta"><time>${time}</time><button class="text-btn" type="button" data-action="copy-message">复制</button></footer></article>`;
 }
 
+function svgProcessCard() {
+  return `<details class="process" ${details('svg-process')}>
+    <summary><span>工作了 7m 53s</span><span class="work-chevron" aria-hidden="true">›</span></summary>
+    <div>
+      <details class="step" ${details('svg-step-think')}><summary class="row"><i class="dot tiny state-idle"></i><span class="step-name">思考</span><span class="grow ellipsis">设计二连杆逆运动学踩踏与多层海滨视差</span><span class="toggle"></span></summary>
+        <div class="step-content"><p>先用 Python 脚本生成二连杆 IK 轨迹，再分别导出交互 HTML 画布与零依赖 SMIL SVG。</p></div></details>
+      <details class="step" ${details('svg-step-edit')}><summary class="row"><i class="dot tiny state-working"></i><span class="step-name">修改</span><span class="grow ellipsis mono">build_pelican_svg.py</span><span class="toggle"></span></summary>
+        <div class="step-content"><pre>写入 build_pelican_svg.py（248 行）</pre></div></details>
+      <details class="step" ${details('svg-step-diff')}><summary class="row"><i class="dot tiny state-working"></i><span class="step-name">变更</span><span class="grow ellipsis mono">pelican-bicycle.svg</span><span class="step-diff-badge">Diff</span><span class="toggle"></span></summary>
+        <div class="step-content"><pre>+ &lt;svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 220"&gt;
++   &lt;animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="1.1s" repeatCount="indefinite"/&gt;
++ &lt;/svg&gt;</pre></div></details>
+      <details class="step" ${details('svg-step-exec')}><summary class="row"><i class="dot tiny state-working"></i><span class="step-name">执行</span><span class="grow ellipsis mono">python build_pelican_svg.py</span><span class="toggle"></span></summary>
+        <div class="step-content"><pre>Generated pelican-bicycle.svg &amp; pelican-bicycle-a7f2.html</pre></div></details>
+    </div></details>`;
+}
+
+function renderInlineVisualDemo() {
+  const state = inlineSvgStates.visual;
+  if (state === 'loading') {
+    return `<section class="inline-visual-card" aria-label="交互画布加载中">
+      <div class="inline-svg-state" role="status">${spinner()}<span>正在加载交互画布...</span></div></section>`;
+  }
+  if (state === 'error') {
+    return `<section class="inline-visual-card" aria-label="交互画布加载失败">
+      <button type="button" class="inline-svg-error" data-action="retry-inline-svg" data-value="visual">
+        <span class="icon-box" aria-hidden="true">!</span>
+        <span class="grow"><strong>海滨鹈鹕骑车 SVG 动画</strong><small>交互画布加载失败 · 点击重试</small></span>
+      </button></section>`;
+  }
+  if (state === 'empty') {
+    return `<section class="inline-visual-card" aria-label="交互画布为空">
+      <button type="button" class="inline-svg-error is-empty" data-action="open-file" data-value="emptySvg">
+        <span class="icon-box" aria-hidden="true">◇</span>
+        <span class="grow"><strong>画布内容为空</strong><small>无法渲染画布 · 点击查看源码</small></span>
+      </button></section>`;
+  }
+  return `<section class="inline-visual-card" aria-label="交互画布 海滨鹈鹕骑车 SVG 动画">
+    <div class="inline-visual-float-bar"><button type="button" class="inline-visual-float-btn" data-action="open-file" data-value="pelicanVisual">全屏</button></div>
+    <iframe class="inline-visual-frame" title="海滨鹈鹕骑车 SVG 动画" sandbox="allow-scripts" srcdoc="${escapeHtml(pelicanVisualHtml)}"></iframe></section>`;
+}
+
+function renderInlineSvgDemo() {
+  const state = inlineSvgStates.svg;
+  if (state === 'loading') {
+    return `<div class="inline-svg-card" role="status"><div class="inline-svg-state">${spinner()}<span>正在加载 SVG...</span></div></div>`;
+  }
+  if (state === 'error') {
+    return `<div class="inline-svg-card">
+      <button type="button" class="inline-svg-error" data-action="retry-inline-svg" data-value="svg">
+        <span class="icon-box" aria-hidden="true">!</span>
+        <span class="grow"><strong>pelican-bicycle.svg</strong><small>SVG 加载失败 · 点击重试</small></span>
+      </button></div>`;
+  }
+  if (state === 'empty') {
+    return `<div class="inline-svg-card">
+      <button type="button" class="inline-svg-error is-empty" data-action="open-file" data-value="emptySvg">
+        <span class="icon-box" aria-hidden="true">◇</span>
+        <span class="grow"><strong>empty-diagram.svg</strong><small>SVG 内容为空或无法渲染 · 点击查看源码</small></span>
+      </button></div>`;
+  }
+  return `<div class="inline-svg-card">
+    <button type="button" class="inline-svg-trigger" data-action="open-file" data-value="pelicanSvg" aria-label="全屏查看 SVG：pelican-bicycle.svg">
+      <span class="inline-svg-stage">${pelicanSvgSource}</span>
+      <span class="inline-svg-foot"><strong class="ellipsis">pelican-bicycle.svg</strong><span>SVG · 点击全屏</span></span>
+    </button></div>`;
+}
+
+function svgDemoMessage() {
+  return `<p>为你设计了一个<strong>海滨鹈鹕骑复古自行车</strong>的 SVG 动画，包含完整的交互预览与可直接独立使用的纯 SVG 动画文件：</p>
+    ${renderInlineVisualDemo()}
+    <h3>独立 SVG 文件</h3>
+    <ul><li>已导出零依赖纯 SVG 动画文件：${linkToFile('pelicanSvg', 'pelican-bicycle.svg')}（内置原生 SMIL 关键帧动画，直接在消息内自动循环播放）。</li></ul>
+    ${renderInlineSvgDemo()}
+    <h3>动画设计亮点</h3>
+    <ul><li>支持上方交互画布实时暂停/继续与晴朗海风/落日余晖切换。</li>
+      <li>点击任意 SVG 卡片或画布右上角「全屏」按钮，可进入全屏预览与源码切换。</li></ul>`;
+}
+
 function fileReviewMessage() {
   const sampleSnippet = [
     '// 文件预览支持语法高亮与行号定位',
@@ -648,13 +733,13 @@ function outputCard(id, content) {
 }
 
 function processCard(running) {
-  const title = running ? '正在检查工作区…' : '已完成文件检查';
+  const title = running ? '正在检查 · NativeChatPage.ets' : '工作了 18s';
   const stepState = running ? 'state-attention' : 'state-working';
-  return `<details class="process collapse" ${details('process')}><summary class="row">
-      ${running ? spinner(true) : '<strong class="success-mark">✓</strong>'}<span class="grow ellipsis">${title}</span><span>3 步</span><span class="toggle"></span></summary>
+  return `<details class="process${running ? ' is-running' : ''}" ${details('process')}><summary>
+      ${running ? spinner(true) : ''}<span>${title}</span><span class="work-chevron" aria-hidden="true">›</span></summary>
     <div><details class="step" ${details('process-plan')}><summary class="row"><i class="dot tiny state-idle"></i><span class="step-name">思考</span><span class="grow ellipsis">梳理需要检查的界面</span><span class="toggle"></span></summary>
       <div class="step-content"><p>先查看页面结构，再核对各类文件链接的交互。</p></div></details>
-    <details class="step" ${details('process-read')}><summary class="row"><i class="dot tiny state-working"></i><span class="step-name">读取文件</span><span class="grow ellipsis mono">README.md</span><span class="toggle"></span></summary>
+    <details class="step" ${details('process-read')}><summary class="row"><i class="dot tiny state-working"></i><span class="step-name">读取</span><span class="grow ellipsis mono">README.md</span><span class="toggle"></span></summary>
       <div class="step-content"><pre>README.md
 已读取文件内容</pre></div></details>
     <details class="step" ${details('process-check')}><summary class="row"><i class="dot tiny ${stepState}"></i><span class="step-name">检查</span><span class="grow ellipsis mono">NativeChatPage.ets</span>${running ? '<span>执行中</span>' : ''}<span class="toggle"></span></summary>
@@ -1027,11 +1112,11 @@ function renderFilePreview() {
   const file = demoFiles[route.fileId];
   const failed = file.kind === 'error';
   const ready = !failed && !previewState.loading;
-  const switchable = ['markdown', 'html'].includes(file.kind);
+  const switchable = ['markdown', 'html', 'svg'].includes(file.kind);
   const isCode = file.kind === 'code' || previewState.source;
   const path = file.lines ? `${file.path} · L${file.lines.join('–L')}` : file.path;
   const header = `<header class="topbar compact-bar preview-bar">${backButton()}<div class="grow"><h1 class="ellipsis">${escapeHtml(file.name)}</h1><p class="ellipsis" title="${escapeHtml(path)}">${escapeHtml(path)}</p></div>
-    ${ready && switchable ? button(previewState.source ? file.kind === 'html' ? '预览' : '渲染' : '源码', 'preview-source', 'sm blue-soft') : ''}
+    ${ready && switchable ? button(previewState.source ? file.kind === 'markdown' ? '渲染' : '预览' : '源码', 'preview-source', 'sm blue-soft') : ''}
     ${ready && isCode ? button(previewState.wrap ? '横滚' : '换行', 'preview-wrap', 'sm') : ''}${ready ? button('复制', 'preview-copy', 'sm') : ''}</header>`;
   if (previewState.loading) return `${header}${loading('正在读取文件内容...')}`;
   if (failed) return `${header}<div class="center-state"><h2>无法打开文件预览</h2><p class="error">${escapeHtml(file.error || `找不到文件 ${file.path}`)}</p><div class="row">
@@ -1049,7 +1134,11 @@ function renderFilePreview() {
       ${file.lines ? button(`定位 L${file.lines.join('–L')}`, 'preview-line', 'sm blue-soft') : ''}</div>
       <section class="scroll code-view${previewState.wrap ? '' : ' no-wrap'}" data-scroll aria-label="文件源码"><div class="code-lines">${lines}</div></section>`;
   }
-  if (file.kind === 'html') return `${header}<iframe class="scroll html-preview" title="HTML 文件预览" sandbox srcdoc="${escapeHtml(file.source)}"></iframe>`;
+  if (file.kind === 'html') return `${header}<iframe class="scroll html-preview" title="HTML 文件预览" sandbox="allow-scripts" srcdoc="${escapeHtml(file.source)}"></iframe>`;
+  if (file.kind === 'svg') {
+    const svgDoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:16px;min-height:100vh;box-sizing:border-box;display:flex;align-items:center;justify-content:center;background:#fff}svg{max-width:100%;height:auto}</style></head><body>${file.source}</body></html>`;
+    return `${header}<iframe class="scroll html-preview" title="SVG 文件预览" sandbox srcdoc="${escapeHtml(svgDoc)}"></iframe>`;
+  }
   return `${header}<article class="scroll preview-render markdown" data-scroll><h2>Orca HarmonyOS Client</h2><p>这是 Orca 的 HarmonyOS 客户端。</p><h3>界面与交互</h3>
     <ul><li>在主机列表配对桌面主机。</li><li>在工作区搜索、筛选和打开会话。</li><li>从会话打开文件预览。</li></ul>
     <h3>文件预览</h3><p>查看 ${linkToFile('html', '示例页面')} 或 ${linkToFile('code', 'NativeChatPage.ets:18–22')}。</p>
@@ -1737,6 +1826,15 @@ const actions = {
   },
   'open-attachment': openAttachment,
   'open-file': fileId => navigate({ page: 'preview', hostId: route.hostId, sessionId: route.sessionId, fileId }),
+  'retry-inline-svg': key => {
+    if (!Object.hasOwn(inlineSvgStates, key)) return;
+    inlineSvgStates[key] = 'loading';
+    render({ keep: true });
+    setTimeout(() => {
+      inlineSvgStates[key] = 'ready';
+      if (route.page === 'chat' && route.sessionId === 'svg-demo') render({ keep: true });
+    }, 520);
+  },
   'preview-source': () => { previewState.source = !previewState.source; render(); },
   'preview-wrap': () => { previewState.wrap = !previewState.wrap; render({ keep: true }); },
   'preview-line': scrollToLine,

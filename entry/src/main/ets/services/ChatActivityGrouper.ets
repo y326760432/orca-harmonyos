@@ -60,7 +60,12 @@ export class ChatActivityGrouper {
       lower.endsWith(' turn finished') ||
       lower === 'turn started' ||
       lower.endsWith(' turn started') ||
-      lower === 'completed'
+      lower === 'completed' ||
+      lower === 'working...' ||
+      lower.endsWith(' is working...') ||
+      lower.endsWith(' is working') ||
+      lower.endsWith(' is thinking...') ||
+      lower.endsWith(' is thinking')
     );
   }
 
@@ -213,15 +218,20 @@ export class ChatActivityGrouper {
       return '';
     }
     const seconds = Math.round((endedAt - startedAt) / 1000);
-    if (seconds < 2 || seconds > 3600) {
+    if (seconds < 2 || seconds > 86400) {
       return '';
     }
     if (seconds < 60) {
       return `${seconds}s`;
     }
-    const mins = Math.floor(seconds / 60);
-    const rem = seconds % 60;
-    return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+    if (seconds < 3600) {
+      const mins = Math.floor(seconds / 60);
+      const rem = seconds % 60;
+      return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+    }
+    const hours = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
   }
 
   private static toActivityStep(item: NativeChatItem): ChatActivityStep {
@@ -237,6 +247,23 @@ export class ChatActivityGrouper {
         fullInput: '',
         fullOutput: '',
         reasoningText: text,
+        timestamp: item.timestamp
+      };
+    }
+
+    if (item.kind === 'diff') {
+      const diffPath = item.diff ? item.diff.path : item.text;
+      const patchHead = item.diff ? item.diff.patchHead : '';
+      return {
+        id: item.id,
+        kind: 'diff',
+        state: 'completed',
+        category: 'edit',
+        actionLabel: '变更',
+        targetPreview: ChatActivityGrouper.shortenPathDisplay(diffPath),
+        fullInput: diffPath,
+        fullOutput: patchHead,
+        reasoningText: '',
         timestamp: item.timestamp
       };
     }
@@ -268,6 +295,7 @@ export class ChatActivityGrouper {
     steps: ChatActivityStep[],
     toolCount: number,
     reasoningCount: number,
+    diffCount: number,
     readCount: number,
     editCount: number,
     executeCount: number,
@@ -276,11 +304,18 @@ export class ChatActivityGrouper {
     startedAt: number,
     endedAt: number
   ): string {
+    const dur = ChatActivityGrouper.formatDurationHint(startedAt, endedAt);
+    if (dur.length > 0) {
+      return `工作了 ${dur}`;
+    }
+
     if (steps.length === 1) {
       const only = steps[0];
       if (only.kind === 'reasoning') {
-        const dur = ChatActivityGrouper.formatDurationHint(startedAt, endedAt);
-        return dur.length > 0 ? `已思考 (${dur})` : '已思考';
+        return '已思考';
+      }
+      if (only.kind === 'diff') {
+        return only.targetPreview.length > 0 ? `变更 ${only.targetPreview}` : '已变更文件';
       }
       if (only.targetPreview.length > 0) {
         return `${only.actionLabel} ${only.targetPreview}`;
@@ -288,12 +323,13 @@ export class ChatActivityGrouper {
       return `已${only.actionLabel}`;
     }
 
-    if (toolCount === 0 && reasoningCount > 0) {
-      const dur = ChatActivityGrouper.formatDurationHint(startedAt, endedAt);
-      if (dur.length > 0) {
-        return `已思考 ${reasoningCount} 次 (${dur})`;
-      }
+    if (toolCount === 0 && diffCount === 0 && reasoningCount > 0) {
       return `已思考 ${reasoningCount} 次`;
+    }
+
+    const totalActions = toolCount + diffCount;
+    if (totalActions > 0 || steps.length > 1) {
+      return `已完成 · ${steps.length} 步`;
     }
 
     const clauses: string[] = [];
@@ -303,8 +339,8 @@ export class ChatActivityGrouper {
     if (searchCount > 0) {
       clauses.push(`搜索 ${searchCount} 次`);
     }
-    if (editCount > 0) {
-      clauses.push(`修改 ${editCount} 个文件`);
+    if (editCount > 0 || diffCount > 0) {
+      clauses.push(`修改 ${Math.max(editCount, diffCount)} 个文件`);
     }
     if (executeCount > 0) {
       clauses.push(`执行 ${executeCount} 条命令`);
@@ -313,13 +349,7 @@ export class ChatActivityGrouper {
       clauses.push(`调用 ${otherToolCount} 次工具`);
     }
 
-    if (clauses.length === 0) {
-      return `已完成 ${steps.length} 项操作`;
-    }
-    if (reasoningCount > 0 && clauses.length <= 2) {
-      return `已思考 · ${clauses.join(' · ')}`;
-    }
-    return clauses.join(' · ');
+    return clauses.length > 0 ? clauses.join(' · ') : `已完成 ${steps.length} 项操作`;
   }
 
   private static buildRunningTitle(steps: ChatActivityStep[], toolCount: number): string {
@@ -346,13 +376,14 @@ export class ChatActivityGrouper {
     return toolCount > 0 ? `处理中 · 已执行 ${toolCount} 项操作` : 'Agent 正在处理...';
   }
 
-  private static buildGroupItem(rawBuffer: NativeChatItem[]): NativeChatItem {
+  private static buildGroupItem(rawBuffer: NativeChatItem[], turnEndTimestampHint: number = 0): NativeChatItem {
     const first = rawBuffer[0];
     const last = rawBuffer[rawBuffer.length - 1];
     const steps: ChatActivityStep[] = [];
 
     let toolCount = 0;
     let reasoningCount = 0;
+    let diffCount = 0;
     let runningCount = 0;
     let failedCount = 0;
     let readCount = 0;
@@ -381,6 +412,8 @@ export class ChatActivityGrouper {
 
       if (step.kind === 'reasoning') {
         reasoningCount += 1;
+      } else if (step.kind === 'diff') {
+        diffCount += 1;
       } else {
         toolCount += 1;
         if (step.state === 'running') {
@@ -402,10 +435,19 @@ export class ChatActivityGrouper {
       }
     }
 
+    if (
+      turnEndTimestampHint > endedAt &&
+      startedAt > 0 &&
+      turnEndTimestampHint - startedAt < 86400 * 1000
+    ) {
+      endedAt = turnEndTimestampHint;
+    }
+
     const collapsedTitle = ChatActivityGrouper.buildCollapsedTitle(
       steps,
       toolCount,
       reasoningCount,
+      diffCount,
       readCount,
       editCount,
       executeCount,
@@ -420,6 +462,7 @@ export class ChatActivityGrouper {
       steps,
       toolCount,
       reasoningCount,
+      diffCount,
       runningCount,
       failedCount,
       readCount,
@@ -451,17 +494,17 @@ export class ChatActivityGrouper {
   }
 
   /**
-   * Groups consecutive tool & reasoning items into compact Antigravity-style
-   * collapsible activity groups, while keeping user/assistant/diff/approval/question
+   * Groups consecutive tool, reasoning, and file diff items into a single compact PC-style
+   * collapsible activity row ("工作了 Xm Ys ›"), while keeping user/assistant/approval/question
    * items directly visible in exact chronological order.
    */
   static groupActivityItems(items: NativeChatItem[]): NativeChatItem[] {
     const out: NativeChatItem[] = [];
     let buffer: NativeChatItem[] = [];
 
-    const flushBuffer = (): void => {
+    const flushBuffer = (endTimestampHint: number = 0): void => {
       if (buffer.length > 0) {
-        out.push(ChatActivityGrouper.buildGroupItem(buffer));
+        out.push(ChatActivityGrouper.buildGroupItem(buffer, endTimestampHint));
         buffer = [];
       }
     };
@@ -471,14 +514,15 @@ export class ChatActivityGrouper {
       if (item.kind === 'system' && ChatActivityGrouper.isRoutineLifecycleStatus(item.text)) {
         continue;
       }
-      if (item.kind === 'tool' || item.kind === 'reasoning') {
+      if (item.kind === 'tool' || item.kind === 'reasoning' || item.kind === 'diff') {
         buffer.push(item);
         continue;
       }
-      flushBuffer();
+      const endHint = item.kind === 'assistant' ? item.timestamp : 0;
+      flushBuffer(endHint);
       out.push(item);
     }
-    flushBuffer();
+    flushBuffer(0);
     return out;
   }
 }

@@ -1,4 +1,5 @@
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
+import { InlineVisualCache } from '../services/InlineVisualCache';
 
 export type InlineSpanKind = 'text' | 'bold' | 'italic' | 'bold-italic' | 'code' | 'strike' | 'link';
 
@@ -16,7 +17,9 @@ export type MarkdownBlockKind =
   | 'list-item'
   | 'hr'
   | 'table'
-  | 'image';
+  | 'image'
+  | 'svg'
+  | 'visual';
 
 export interface MarkdownBlock {
   kind: MarkdownBlockKind;
@@ -30,11 +33,18 @@ export interface MarkdownBlock {
   tableRows: string[][];
   imageUrl: string;
   imageAlt: string;
+  visualFile: string;
+  visualTitle: string;
 }
 
 export interface ExtractedImageRef {
   url: string;
   alt: string;
+}
+
+export interface ExtractedVisualRef {
+  file: string;
+  title: string;
 }
 
 interface ParsedImageMatch {
@@ -152,6 +162,22 @@ function findInlineImageMatches(text: string): ParsedImageMatch[] {
   return matches;
 }
 
+function parseVisualDirective(rawDirective: string): ExtractedVisualRef | null {
+  const m = /^::orca-visual\{([\s\S]*?)\}\s*$/i.exec(rawDirective.trim());
+  if (!m) {
+    return null;
+  }
+  const attrs = m[1];
+  const fileMatch = /\bfile\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s}]+))/i.exec(attrs);
+  const file = fileMatch ? (fileMatch[1] || fileMatch[2] || fileMatch[3] || '').trim() : '';
+  if (file.length === 0) {
+    return null;
+  }
+  const titleMatch = /\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const title = titleMatch ? (titleMatch[1] || titleMatch[2] || '').trim() : '';
+  return { file, title };
+}
+
 function makeEmptyBlock(kind: MarkdownBlockKind): MarkdownBlock {
   return {
     kind,
@@ -164,7 +190,9 @@ function makeEmptyBlock(kind: MarkdownBlockKind): MarkdownBlock {
     tableHeaders: [],
     tableRows: [],
     imageUrl: '',
-    imageAlt: ''
+    imageAlt: '',
+    visualFile: '',
+    visualTitle: ''
   };
 }
 
@@ -373,6 +401,49 @@ export class MarkdownParser {
     return out;
   }
 
+  /**
+   * Extracts all `::orca-visual{file="..." title="..."}` directives in a markdown message.
+   */
+  static extractVisualRefs(markdown: string): ExtractedVisualRef[] {
+    const out: ExtractedVisualRef[] = [];
+    if (!markdown || markdown.length === 0) {
+      return out;
+    }
+    const seen = new Set<string>();
+    const blocks = MarkdownParser.parseBlocks(markdown);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === 'visual' && b.visualFile.length > 0 && !seen.has(b.visualFile)) {
+        seen.add(b.visualFile);
+        out.push({ file: b.visualFile, title: b.visualTitle });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Extracts all inline & linked `.svg` references emitted as `svg` blocks in a markdown message.
+   */
+  static extractSvgRefs(markdown: string): ExtractedImageRef[] {
+    const out: ExtractedImageRef[] = [];
+    if (!markdown || markdown.length === 0) {
+      return out;
+    }
+    const seen = new Set<string>();
+    const blocks = MarkdownParser.parseBlocks(markdown);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === 'svg' && b.imageUrl.length > 0) {
+        const norm = ImagePreviewCache.normalizeImageTarget(b.imageUrl);
+        if (norm.length > 0 && !seen.has(norm)) {
+          seen.add(norm);
+          out.push({ url: b.imageUrl, alt: b.imageAlt });
+        }
+      }
+    }
+    return out;
+  }
+
   private static parseTableRow(line: string): string[] {
     let trimmed = line.trim();
     if (trimmed.startsWith('|')) {
@@ -397,13 +468,37 @@ export class MarkdownParser {
     return /^\|?[\s:\-|]+\|?$/.test(trimmed);
   }
 
-  private static pushParagraphWithImages(blocks: MarkdownBlock[], paraText: string): void {
+  private static appendLinkedSvgBlocks(
+    blocks: MarkdownBlock[],
+    spans: MarkdownInlineSpan[],
+    indentLevel: number,
+    seenSvgKeys: Set<string>
+  ): void {
+    for (let j = 0; j < spans.length; j++) {
+      const sp = spans[j];
+      if (sp.kind === 'link' && sp.url.length > 0 && InlineVisualCache.isSvgUrlOrPath(sp.url)) {
+        const norm = ImagePreviewCache.normalizeImageTarget(sp.url);
+        if (norm.length > 0 && !seenSvgKeys.has(norm)) {
+          seenSvgKeys.add(norm);
+          const sb = makeEmptyBlock('svg');
+          sb.level = indentLevel;
+          sb.rawText = sp.url;
+          sb.imageUrl = sp.url;
+          sb.imageAlt = sp.text;
+          blocks.push(sb);
+        }
+      }
+    }
+  }
+
+  private static pushParagraphWithImages(blocks: MarkdownBlock[], paraText: string, seenSvgKeys: Set<string>): void {
     const imgMatches = findInlineImageMatches(paraText);
     if (imgMatches.length === 0) {
       const b = makeEmptyBlock('paragraph');
       b.rawText = paraText;
       b.spans = MarkdownParser.parseInline(paraText);
       blocks.push(b);
+      MarkdownParser.appendLinkedSvgBlocks(blocks, b.spans, 0, seenSvgKeys);
       return;
     }
 
@@ -416,8 +511,16 @@ export class MarkdownParser {
         pb.rawText = before;
         pb.spans = MarkdownParser.parseInline(before);
         blocks.push(pb);
+        MarkdownParser.appendLinkedSvgBlocks(blocks, pb.spans, 0, seenSvgKeys);
       }
-      const ib = makeEmptyBlock('image');
+      const isSvg = InlineVisualCache.isSvgUrlOrPath(hit.url);
+      if (isSvg) {
+        const norm = ImagePreviewCache.normalizeImageTarget(hit.url);
+        if (norm.length > 0) {
+          seenSvgKeys.add(norm);
+        }
+      }
+      const ib = makeEmptyBlock(isSvg ? 'svg' : 'image');
       ib.rawText = hit.url;
       ib.imageUrl = hit.url;
       ib.imageAlt = hit.alt;
@@ -430,6 +533,7 @@ export class MarkdownParser {
       pb.rawText = tail;
       pb.spans = MarkdownParser.parseInline(tail);
       blocks.push(pb);
+      MarkdownParser.appendLinkedSvgBlocks(blocks, pb.spans, 0, seenSvgKeys);
     }
   }
 
@@ -438,7 +542,8 @@ export class MarkdownParser {
     indentLevel: number,
     ordered: boolean,
     marker: string,
-    itemText: string
+    itemText: string,
+    seenSvgKeys: Set<string>
   ): void {
     const imgMatches = findInlineImageMatches(itemText);
     if (imgMatches.length === 0) {
@@ -449,6 +554,7 @@ export class MarkdownParser {
       b.rawText = itemText;
       b.spans = MarkdownParser.parseInline(itemText);
       blocks.push(b);
+      MarkdownParser.appendLinkedSvgBlocks(blocks, b.spans, indentLevel, seenSvgKeys);
       return;
     }
 
@@ -469,9 +575,17 @@ export class MarkdownParser {
       b.rawText = cleaned;
       b.spans = MarkdownParser.parseInline(cleaned);
       blocks.push(b);
+      MarkdownParser.appendLinkedSvgBlocks(blocks, b.spans, indentLevel, seenSvgKeys);
     }
     for (let m = 0; m < imgMatches.length; m++) {
-      const ib = makeEmptyBlock('image');
+      const isSvg = InlineVisualCache.isSvgUrlOrPath(imgMatches[m].url);
+      if (isSvg) {
+        const norm = ImagePreviewCache.normalizeImageTarget(imgMatches[m].url);
+        if (norm.length > 0) {
+          seenSvgKeys.add(norm);
+        }
+      }
+      const ib = makeEmptyBlock(isSvg ? 'svg' : 'image');
       ib.level = indentLevel;
       ib.rawText = imgMatches[m].url;
       ib.imageUrl = imgMatches[m].url;
@@ -490,6 +604,7 @@ export class MarkdownParser {
     }
 
     const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+    const seenSvgKeys = new Set<string>();
     let i = 0;
     const total = lines.length;
 
@@ -501,6 +616,26 @@ export class MarkdownParser {
       if (trimmed.length === 0) {
         i += 1;
         continue;
+      }
+
+      // 0. Orca inline visual directive: ::orca-visual{file="..." title="..."} (single or multi-line)
+      if (trimmed.toLowerCase().startsWith('::orca-visual{')) {
+        let combined = trimmed;
+        let endIdx = i;
+        while (!combined.includes('}') && endIdx + 1 < total && endIdx - i < 4) {
+          endIdx += 1;
+          combined += ' ' + lines[endIdx].trim();
+        }
+        const parsedVisual = parseVisualDirective(combined);
+        if (parsedVisual) {
+          const vb = makeEmptyBlock('visual');
+          vb.rawText = combined;
+          vb.visualFile = parsedVisual.file;
+          vb.visualTitle = parsedVisual.title;
+          blocks.push(vb);
+          i = endIdx + 1;
+          continue;
+        }
       }
 
       // 1. Fenced code block (```lang ... ```)
@@ -585,7 +720,7 @@ export class MarkdownParser {
         const indentLevel = Math.min(3, Math.floor(leadingSpaces / 2));
         const itemText = ulMatch[3].trim();
         const bullet = indentLevel === 0 ? '•' : (indentLevel === 1 ? '◦' : '▪');
-        MarkdownParser.pushListItemWithImages(blocks, indentLevel, false, bullet, itemText);
+        MarkdownParser.pushListItemWithImages(blocks, indentLevel, false, bullet, itemText, seenSvgKeys);
         i += 1;
         continue;
       }
@@ -597,7 +732,7 @@ export class MarkdownParser {
         const indentLevel = Math.min(3, Math.floor(leadingSpaces / 2));
         const marker = olMatch[2];
         const itemText = olMatch[3].trim();
-        MarkdownParser.pushListItemWithImages(blocks, indentLevel, true, marker, itemText);
+        MarkdownParser.pushListItemWithImages(blocks, indentLevel, true, marker, itemText, seenSvgKeys);
         i += 1;
         continue;
       }
@@ -612,6 +747,7 @@ export class MarkdownParser {
           nextTrim.length === 0 ||
           nextTrim.startsWith('```') ||
           nextTrim.startsWith('>') ||
+          nextTrim.toLowerCase().startsWith('::orca-visual{') ||
           /^(#{1,6})\s+/.test(nextTrim) ||
           /^(\s*)([-*+•])\s+/.test(nextLine) ||
           /^(\s*)(\d+[.)])\s+/.test(nextLine) ||
@@ -624,7 +760,7 @@ export class MarkdownParser {
         i += 1;
       }
       const paraText = paraLines.join('\n');
-      MarkdownParser.pushParagraphWithImages(blocks, paraText);
+      MarkdownParser.pushParagraphWithImages(blocks, paraText, seenSvgKeys);
     }
 
     return blocks;

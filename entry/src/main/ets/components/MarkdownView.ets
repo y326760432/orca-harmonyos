@@ -3,6 +3,8 @@ import { promptAction } from '@kit.ArkUI';
 import { MarkdownBlock, MarkdownInlineSpan, MarkdownParser } from './MarkdownParser';
 import { CodeSyntaxHighlighter, SyntaxToken } from './CodeSyntaxHighlighter';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
+import { CachedInlineVisual, InlineVisualCache } from '../services/InlineVisualCache';
+import { InlineWebVisualCard } from './InlineWebVisualCard';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 
@@ -12,10 +14,14 @@ export struct MarkdownView {
   @Prop @Watch('onContentChange') content: string = '';
   @Prop baseFontSize: number = 15;
   @Prop worktreePath: string = '';
+  @Prop sessionId: string = '';
   @Prop imageCacheRevision: number = 0;
+  @Prop visualCacheRevision: number = 0;
   onLinkClick: (url: string, label: string) => void = () => {};
   onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => void = () => {};
   onImageRetry: (rawUrl: string) => void = () => {};
+  onSvgRetry: (rawUrl: string) => void = () => {};
+  onVisualRetry: (file: string) => void = () => {};
   @State private blocks: MarkdownBlock[] = [];
 
   private theme(): ThemePalette {
@@ -220,11 +226,266 @@ export struct MarkdownView {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private resolveInlineSvg(rawUrl: string): CachedInlineVisual | undefined {
+    // Reference visualCacheRevision so ArkUI tracks state updates when cache populates
+    const rev = this.visualCacheRevision;
+    if (rev < 0) {
+      return undefined;
+    }
+    return InlineVisualCache.getSvg(rawUrl, this.worktreePath);
+  }
+
+  private resolveInlineVisual(file: string): CachedInlineVisual | undefined {
+    const rev = this.visualCacheRevision;
+    if (rev < 0) {
+      return undefined;
+    }
+    return InlineVisualCache.getVisual(this.sessionId, file);
+  }
+
+  private blockVisualStateSignature(block: MarkdownBlock, visualRev: number): string {
+    if (block.kind === 'svg') {
+      const entry = InlineVisualCache.getSvg(block.imageUrl, this.worktreePath);
+      return entry ? `${entry.state}_${entry.content.length}` : `loading_0_${visualRev >= 0 ? 'v' : ''}`;
+    }
+    if (block.kind === 'visual') {
+      const entry = InlineVisualCache.getVisual(this.sessionId, block.visualFile);
+      return entry ? `${entry.state}_${entry.content.length}` : `loading_0_${visualRev >= 0 ? 'v' : ''}`;
+    }
+    return '0';
+  }
+
+  @Builder
+  private buildInlineSvgBlock(block: MarkdownBlock) {
+    Column({ space: 4 }) {
+      if (this.resolveInlineSvg(block.imageUrl)?.state === 'ready') {
+        InlineWebVisualCard({
+          mode: 'svg',
+          title: this.displayImageCaption(block) || 'SVG 图像',
+          htmlDocument: InlineVisualCache.wrapSvgForInlineWeb(
+            this.resolveInlineSvg(block.imageUrl)!.content,
+            this.theme().isDark
+          ),
+          contentAspectRatio: this.resolveInlineSvg(block.imageUrl)!.aspectRatio,
+          interactive: false,
+          onOpenFullscreen: () => {
+            this.onLinkClick(block.imageUrl, this.displayImageCaption(block));
+          }
+        })
+      } else if (this.resolveInlineSvg(block.imageUrl)?.state === 'empty') {
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text('◇')
+              .fontSize(14)
+              .fontColor(this.theme().textMuted)
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(9)
+          .backgroundColor(this.theme().cardBg)
+          .border({ width: 1, color: this.theme().border })
+
+          Column({ space: 2 }) {
+            Text(this.displayImageCaption(block) || 'SVG 图像')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('SVG 内容为空或无法渲染 · 点击查看源码')
+              .fontSize(11)
+              .fontColor(this.theme().accentSoftText)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+        .onClick(() => {
+          this.onLinkClick(block.imageUrl, this.displayImageCaption(block));
+        })
+      } else if (this.resolveInlineSvg(block.imageUrl)?.state === 'error') {
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text('!')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().dangerSoftText)
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(9)
+          .backgroundColor(this.theme().dangerSoftBg)
+
+          Column({ space: 2 }) {
+            Text(this.displayImageCaption(block) || 'SVG 图像')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('SVG 加载失败 · 点击重试')
+              .fontSize(11)
+              .fontColor(this.theme().accentSoftText)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+        .onClick(() => {
+          this.onSvgRetry(block.imageUrl);
+        })
+      } else {
+        Column({ space: 8 }) {
+          LoadingProgress()
+            .width(24)
+            .height(24)
+            .color(this.theme().accent)
+          Text('正在加载 SVG...')
+            .fontSize(11.5)
+            .fontColor(this.theme().textMuted)
+        }
+        .width('100%')
+        .height(136)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+      }
+    }
+    .width('100%')
+    .padding({ left: block.level * 14, top: 2, bottom: 2 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private buildInlineVisualBlock(block: MarkdownBlock) {
+    Column({ space: 4 }) {
+      if (this.resolveInlineVisual(block.visualFile)?.state === 'ready') {
+        InlineWebVisualCard({
+          mode: 'visual',
+          title: block.visualTitle.length > 0 ? block.visualTitle : block.visualFile,
+          htmlDocument: InlineVisualCache.prepareVisualHtmlForInlineWeb(
+            this.resolveInlineVisual(block.visualFile)!.content,
+            this.theme().isDark
+          ),
+          contentAspectRatio: 16 / 9,
+          interactive: true,
+          onOpenFullscreen: () => {
+            this.onLinkClick(block.visualFile, block.visualTitle.length > 0 ? block.visualTitle : block.visualFile);
+          }
+        })
+      } else if (this.resolveInlineVisual(block.visualFile)?.state === 'empty') {
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text('◇')
+              .fontSize(14)
+              .fontColor(this.theme().textMuted)
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(9)
+          .backgroundColor(this.theme().cardBg)
+          .border({ width: 1, color: this.theme().border })
+
+          Column({ space: 2 }) {
+            Text(block.visualTitle.length > 0 ? block.visualTitle : block.visualFile)
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('画布内容为空 · 点击查看源码')
+              .fontSize(11)
+              .fontColor(this.theme().accentSoftText)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+        .onClick(() => {
+          this.onLinkClick(block.visualFile, block.visualTitle.length > 0 ? block.visualTitle : block.visualFile);
+        })
+      } else if (this.resolveInlineVisual(block.visualFile)?.state === 'error') {
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Text('!')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().dangerSoftText)
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(9)
+          .backgroundColor(this.theme().dangerSoftBg)
+
+          Column({ space: 2 }) {
+            Text(block.visualTitle.length > 0 ? block.visualTitle : block.visualFile)
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('交互画布加载失败 · 点击重试')
+              .fontSize(11)
+              .fontColor(this.theme().accentSoftText)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+        .onClick(() => {
+          this.onVisualRetry(block.visualFile);
+        })
+      } else {
+        Column({ space: 8 }) {
+          LoadingProgress()
+            .width(24)
+            .height(24)
+            .color(this.theme().accent)
+          Text('正在加载交互画布...')
+            .fontSize(11.5)
+            .fontColor(this.theme().textMuted)
+        }
+        .width('100%')
+        .height(148)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+      }
+    }
+    .width('100%')
+    .padding({ top: 2, bottom: 2 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
   build() {
     Column({ space: 8 }) {
       ForEach(this.blocks, (block: MarkdownBlock, bIdx: number) => {
         if (block.kind === 'image') {
           this.buildInlineImageBlock(block)
+        } else if (block.kind === 'svg') {
+          this.buildInlineSvgBlock(block)
+        } else if (block.kind === 'visual') {
+          this.buildInlineVisualBlock(block)
         } else if (block.kind === 'heading') {
           Column() {
             this.buildRichSpans(block.spans, this.headingFontSize(block.level), this.theme().textPrimary, true)
@@ -367,7 +628,7 @@ export struct MarkdownView {
           // Normal paragraph
           this.buildRichSpans(block.spans, this.baseFontSize, this.theme().textPrimary, false)
         }
-      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.rawText.length}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.colorScheme}`)
+      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.rawText.length}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.blockVisualStateSignature(block, this.visualCacheRevision)}_${this.colorScheme}`)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

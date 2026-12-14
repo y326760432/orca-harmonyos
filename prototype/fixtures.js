@@ -64,6 +64,7 @@ const demoHosts = [
 ];
 
 const demoSessions = {
+  'svg-demo': { title: '鹈鹕骑车SVG动画设计', agent: 'Antigravity', status: 'idle', unread: true, updated: '刚刚', preview: '已生成海滨鹈鹕骑车交互画布与独立 SVG 动画文件。' },
   codex: { title: '核对文件预览交互', agent: 'Codex', status: 'idle', updated: '刚刚', preview: '已检查 Markdown、HTML 预览和带行号的代码链接。' },
   review: { title: '确认原型审核范围', agent: 'Antigravity', status: 'attention', unread: true, updated: '6 分钟前', preview: '需要确认要审核的页面与状态。' },
   terminal: { title: 'Terminal 1', agent: 'Terminal', kind: 'terminal', status: 'idle', updated: '12 分钟前', preview: '构建任务执行完成，等待下一条指令。' },
@@ -72,7 +73,7 @@ const demoSessions = {
 };
 
 const demoGroups = [
-  { id: 'harmony', name: 'orca-harmonyos', branch: 'master', sessions: ['codex', 'review', 'terminal'] },
+  { id: 'harmony', name: 'orca-harmonyos', branch: 'master', sessions: ['svg-demo', 'codex', 'review', 'terminal'] },
   { id: 'workspace', name: 'orca-workspace', branch: 'main', sessions: ['running', 'failed'] },
   { id: 'notes', name: 'notes', branch: 'main', sessions: [], collapsed: true }
 ];
@@ -125,9 +126,91 @@ const codeSource = [
   ''
 ].join('\n');
 
+const pelicanSvgSource = [
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 220" width="420" height="220">',
+  '  <defs>',
+  '    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">',
+  '      <stop offset="0%" stop-color="#6CC4FF"/>',
+  '      <stop offset="68%" stop-color="#CFEFFF"/>',
+  '      <stop offset="100%" stop-color="#FFF2D6"/>',
+  '    </linearGradient>',
+  '    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">',
+  '      <stop offset="0%" stop-color="#2D9CDB"/>',
+  '      <stop offset="100%" stop-color="#1E6FA8"/>',
+  '    </linearGradient>',
+  '  </defs>',
+  '  <rect width="420" height="220" rx="14" fill="url(#sky)"/>',
+  '  <circle cx="352" cy="48" r="22" fill="#FFE082"/>',
+  '  <g opacity="0.85" fill="#FFFFFF">',
+  '    <ellipse cx="90" cy="44" rx="28" ry="10">',
+  '      <animate attributeName="cx" values="90;450;-30;90" dur="14s" repeatCount="indefinite"/>',
+  '    </ellipse>',
+  '    <ellipse cx="240" cy="34" rx="22" ry="8">',
+  '      <animate attributeName="cx" values="240;460;-40;240" dur="18s" repeatCount="indefinite"/>',
+  '    </ellipse>',
+  '  </g>',
+  '  <rect y="128" width="420" height="44" fill="url(#sea)"/>',
+  '  <rect y="168" width="420" height="52" fill="#E8DCC8"/>',
+  '  <line x1="0" y1="194" x2="420" y2="194" stroke="#FFF8EB" stroke-width="3" stroke-dasharray="22 18">',
+  '    <animate attributeName="stroke-dashoffset" from="0" to="40" dur="0.7s" repeatCount="indefinite"/>',
+  '  </line>',
+  '  <g transform="translate(155, 78)">',
+  '    <animateTransform attributeName="transform" type="translate" values="155 78;155 75;155 78" dur="0.9s" repeatCount="indefinite"/>',
+  '    <!-- Rear & front wheels -->',
+  '    <g transform="translate(24, 96)">',
+  '      <circle r="24" fill="none" stroke="#2D3748" stroke-width="5"/>',
+  '      <circle r="19" fill="none" stroke="#F8FAFC" stroke-width="2"/>',
+  '      <g stroke="#64748B" stroke-width="1.6">',
+  '        <line x1="-18" y1="0" x2="18" y2="0"/><line x1="0" y1="-18" x2="0" y2="18"/>',
+  '        <line x1="-13" y1="-13" x2="13" y2="13"/><line x1="-13" y1="13" x2="13" y2="-13"/>',
+  '        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="1.1s" repeatCount="indefinite"/>',
+  '      </g>',
+  '    </g>',
+  '    <g transform="translate(106, 96)">',
+  '      <circle r="24" fill="none" stroke="#2D3748" stroke-width="5"/>',
+  '      <circle r="19" fill="none" stroke="#F8FAFC" stroke-width="2"/>',
+  '      <g stroke="#64748B" stroke-width="1.6">',
+  '        <line x1="-18" y1="0" x2="18" y2="0"/><line x1="0" y1="-18" x2="0" y2="18"/>',
+  '        <line x1="-13" y1="-13" x2="13" y2="13"/><line x1="-13" y1="13" x2="13" y2="-13"/>',
+  '        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="1.1s" repeatCount="indefinite"/>',
+  '      </g>',
+  '    </g>',
+  '    <!-- Vintage frame -->',
+  '    <path d="M24 96 L58 96 L88 58 L46 58 Z M88 58 L106 96 M46 58 L40 44 M88 58 L94 42 L106 40" fill="none" stroke="#D9534F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>',
+  '    <!-- Pelican body & scarf -->',
+  '    <ellipse cx="48" cy="40" rx="22" ry="15" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>',
+  '    <path d="M56 32 Q68 18 72 16" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>',
+  '    <circle cx="72" cy="14" r="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>',
+  '    <path d="M80 12 L114 17 Q99 30 78 21 Z" fill="#F59E0B"/>',
+  '    <circle cx="74" cy="12" r="2.2" fill="#1E293B"/>',
+  '    <path d="M58 28 Q34 22 18 30" fill="none" stroke="#FF6B6B" stroke-width="4.5" stroke-linecap="round">',
+  '      <animate attributeName="d" values="M58 28 Q34 22 18 30;M58 28 Q34 32 16 24;M58 28 Q34 22 18 30" dur="0.8s" repeatCount="indefinite"/>',
+  '    </path>',
+  '  </g>',
+  '</svg>'
+].join('\n');
+
+const pelicanVisualHtml = [
+  '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+  '<style>*{box-sizing:border-box}body{margin:0;padding:8px;background:#fff;color:#1e293b;font:12px/1.4 system-ui,-apple-system,sans-serif;display:grid;gap:8px}',
+  '.stage{border-radius:10px;overflow:hidden;background:#e0f2fe;transition:filter .3s}.stage.sunset{filter:sepia(.32) saturate(1.45) hue-rotate(-18deg) brightness(.94)}',
+  '.stage svg{display:block;width:100%;height:auto}.bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border:1px solid #e2e8f0;border-radius:10px;background:#f8fafc}',
+  'button{border:1px solid #cbd5e1;background:#fff;color:#1e293b;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:500;cursor:pointer}',
+  'button.active{background:#111827;border-color:#111827;color:#fff}.note{margin-left:auto;color:#64748b;font-size:11px}</style></head><body>',
+  `<div class="stage" id="stage">${pelicanSvgSource}</div>`,
+  '<div class="bar"><button id="toggle" class="active" type="button">❚❚ 暂停</button><button id="day" class="active" type="button">晴朗海风</button><button id="sunset" type="button">落日余晖</button><span class="note" id="note">1.0x</span></div>',
+  '<script>const svg=document.querySelector("svg"),stage=document.getElementById("stage"),toggle=document.getElementById("toggle"),note=document.getElementById("note"),day=document.getElementById("day"),sunset=document.getElementById("sunset");let paused=false;',
+  'toggle.onclick=()=>{paused=!paused;if(paused){svg.pauseAnimations?.();toggle.textContent="▶ 继续";note.textContent="已暂停";}else{svg.unpauseAnimations?.();toggle.textContent="❚❚ 暂停";note.textContent="1.0x";}};',
+  'day.onclick=()=>{stage.classList.remove("sunset");day.classList.add("active");sunset.classList.remove("active");};',
+  'sunset.onclick=()=>{stage.classList.add("sunset");sunset.classList.add("active");day.classList.remove("active");};</script></body></html>'
+].join('');
+
 const demoFiles = {
   readme: { name: 'README.md', path: 'README.md', kind: 'markdown', source: readmeSource },
   html: { name: 'preview.html', path: 'preview.html', kind: 'html', source: htmlSource },
+  pelicanSvg: { name: 'pelican-bicycle.svg', path: 'pelican-bicycle.svg', kind: 'svg', source: pelicanSvgSource },
+  pelicanVisual: { name: 'pelican-bicycle-a7f2.html', path: 'pelican-bicycle-a7f2.html', kind: 'html', source: pelicanVisualHtml },
+  emptySvg: { name: 'empty-diagram.svg', path: 'docs/empty-diagram.svg', kind: 'svg', source: '<!-- empty svg placeholder -->' },
   code: { name: 'NativeChatPage.ets', path: 'entry/src/main/ets/pages/NativeChatPage.ets', kind: 'code', source: codeSource, lines: [18, 22] },
   missing: { name: 'missing.md', path: 'docs/missing.md', kind: 'error' }
 };

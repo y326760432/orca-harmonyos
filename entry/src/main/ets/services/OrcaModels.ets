@@ -125,7 +125,7 @@ export type ChatActivityStepCategory = 'read' | 'edit' | 'execute' | 'search' | 
 
 export interface ChatActivityStep {
   id: string;
-  kind: 'tool' | 'reasoning';
+  kind: 'tool' | 'reasoning' | 'diff';
   state: 'running' | 'completed' | 'failed';
   category: ChatActivityStepCategory;
   actionLabel: string;
@@ -140,6 +140,7 @@ export interface ChatActivityGroupPayload {
   steps: ChatActivityStep[];
   toolCount: number;
   reasoningCount: number;
+  diffCount: number;
   runningCount: number;
   failedCount: number;
   readCount: number;

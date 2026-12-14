@@ -24,6 +24,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   const symbols = {
     menu: '<path d="M4 7h16M4 12h12M4 17h8"/>',
     monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+    monitorNotched: '<path d="M13 4.5H6a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-2"/><path d="M12 16.5v2.8M8.5 19.5h7"/>',
     chevron: '<path d="m5 8.5 7 7 7-7"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     newChat: `<path d="M6 3.25h12a3.5 3.5 0 0 1 3.5 3.5v8.5a3.5 3.5 0 0 1-3.5 3.5h-6.5l-5 2.75v-2.75H6a3.5 3.5 0 0 1-3.5-3.5v-8.5A3.5 3.5 0 0 1 6 3.25Z"/>
@@ -32,12 +33,35 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       <circle cx="12" cy="12" r="3"/>`,
     pin: '<path d="m10 4 10 10m-8-8-4 4-4 2 8 8 2-4 4-4m-8 4-6 6"/>',
     edit: '<path d="m5 17-.8 3.8L8 20 20 8l-3-3zM15 7l3 3"/>',
-    trash: '<path d="M4 7h16m-13 0 1 13h8l1-13M9 7V4h6v3m-5 4v5m4-5v5"/>'
+    trash: '<path d="M4 7h16m-13 0 1 13h8l1-13M9 7V4h6v3m-5 4v5m4-5v5"/>',
+    check: '<path d="m7.5 12.5 3 3 6-6.5"/>',
+    alert: '<path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r="0.9" fill="currentColor" stroke="none"/>'
   };
 
   function icon(name) {
     if (name === 'folder') return glyph(name);
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${symbols[name]}</svg>`;
+  }
+
+  function hostStatusMeta(state) {
+    if (state === 'offline') return { label: '主机已断开 / 离线', cls: 'is-offline' };
+    if (state === 'connecting') return { label: '主机连接中 / 重连中', cls: 'is-connecting' };
+    if (state === 'working') return { label: '主机在线 · Agent 运行中', cls: 'is-working' };
+    return { label: '主机在线', cls: 'is-online' };
+  }
+
+  function hostStatusIcon(state, sizeClass = '') {
+    const meta = hostStatusMeta(state);
+    const ring = state === 'working'
+      ? '<circle class="v2-host-badge-ring" cx="18.8" cy="5.8" r="4.6"/>'
+      : '';
+    return `<span class="v2-host-status-icon ${meta.cls} ${sizeClass}" role="img" aria-label="${meta.label}" title="${meta.label}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        ${symbols.monitorNotched}
+        ${ring}
+        <circle class="v2-host-badge-dot" cx="18.8" cy="5.8" r="3.1" stroke="none"/>
+      </svg>
+    </span>`;
   }
 
   function workspaceFor(id = hostId) {
@@ -51,18 +75,18 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     }
     if (id === 'mac') {
       const examples = [
-        { id: 'v2-build', title: '整理构建产物', group: 'harmony', agent: 'Codex', preview: '已整理本次构建的输出文件。' },
-        { id: 'v2-layout', title: '校对工作区布局', group: 'workspace', agent: 'Antigravity', preview: '已记录窄屏布局的核对结果。' }
+        { id: 'v2-build', title: '整理构建产物', group: 'harmony', agent: 'Codex', unread: true, preview: '已整理本次构建的输出文件。' },
+        { id: 'v2-layout', title: '校对工作区布局', group: 'workspace', agent: 'Antigravity', unread: false, preview: '已记录窄屏布局的核对结果。' }
       ];
       for (const example of examples) {
-        const { id: sessionId, title, group, agent, preview } = example;
-        workspace.sessions[sessionId] = { title, agent, preview, kind: 'chat', status: 'idle', updated: '昨天', activityAt: ++activity };
+        const { id: sessionId, title, group, agent, unread, preview } = example;
+        workspace.sessions[sessionId] = { title, agent, preview, kind: 'chat', status: 'idle', unread, updated: '昨天', activityAt: ++activity };
         workspace.groups.find(item => item.id === group).sessions.push(sessionId);
         getConversation({ hostId: id, sessionId }).messages.push({ type: 'assistant', text: preview, time: '16:02' });
       }
     }
-    const order = id === 'windows' ? ['failed', 'review', 'codex', 'terminal', 'running']
-      : ['failed', 'terminal', 'review', 'running', 'codex'];
+    const order = id === 'windows' ? ['failed', 'review', 'codex', 'terminal', 'running', 'svg-demo']
+      : ['terminal', 'failed', 'review', 'v2-build', 'running', 'codex', 'svg-demo'];
     for (const sessionId of order) {
       const session = workspace.sessions[sessionId];
       if (session) session.activityAt = ++activity;
@@ -112,18 +136,29 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const group = sessionGroup(workspaceFor(route.hostId), route.sessionId);
     const hostName = escapeHtml(activeHost().name);
     const groupName = escapeHtml(group?.drawerName || group?.name || defaultGroupName);
-    const status = chat.phase === 'error' ? '连接断开 · 重连中' : chat.working ? 'Agent 思考中...' : '';
+    const scenario = params.get('scenario');
+    let hostState = 'online';
+    if (chat.phase === 'error' || workspacePhase === 'error') {
+      hostState = 'offline';
+    } else if (scenario === 'reconnecting' || chat.phase === 'loading' || workspacePhase === 'loading') {
+      hostState = 'connecting';
+    } else if (chat.working) {
+      hostState = 'working';
+    }
+    const meta = hostStatusMeta(hostState);
     return `<header class="topbar compact-bar v2-chat-header">
-      ${drawerButton()}<h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
+      ${drawerButton()}
+      <div class="v2-chat-title-group">
+        <h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
+        <button class="row v2-chat-context" type="button" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），分组 ${groupName}" aria-haspopup="dialog">
+          <span class="v2-chat-location" title="${hostName} · ${meta.label}">${hostStatusIcon(hostState)}<span class="ellipsis">${hostName}</span></span>
+          <span class="v2-chat-divider" aria-hidden="true"></span>
+          <span class="v2-chat-group ellipsis" title="分组 ${groupName}">${groupName}</span>
+        </button>
+      </div>
       <div class="row v2-chat-actions">${terminalControl}
         <button class="btn icon round v2-chat-new" type="button" data-action="v2-new-in-current-group" aria-label="在当前分组新建会话" title="新建会话" ${workspacePhase === 'ready' ? '' : 'disabled'}>${icon('newChat')}</button>
       </div>
-      <button class="row v2-chat-context" type="button" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}，分组 ${groupName}" aria-haspopup="dialog">
-        <span class="v2-chat-location" title="主机 ${hostName}">${icon('monitor')}<span class="ellipsis">${hostName}</span></span>
-        <span class="v2-chat-location" title="分组 ${groupName}">${icon('folder')}<span class="ellipsis">${groupName}</span></span>
-        ${glyph('chevron', 'v2-context-chevron')}
-      </button>
-      ${status ? `<p class="row v2-chat-status"><i class="dot tiny ${chat.phase === 'error' ? 'state-error' : ''}"></i>${status}</p>` : ''}
     </header>`;
   }
 
@@ -138,10 +173,29 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     return `${header}<div class="center-state"><h2>暂无会话</h2>${button('新建会话', 'v2-new-session', 'blue lg')}</div>`;
   }
 
+  function renderSessionStatusBadge(session) {
+    if (session.status === 'working') {
+      return '<span class="v2-sess-status is-working" role="img" aria-label="进行中" title="进行中"><i class="v2-sess-spinner"></i></span>';
+    }
+    if (session.status === 'attention') {
+      return `<span class="v2-sess-status is-attention" role="img" aria-label="待确认" title="待确认">${icon('alert')}</span>`;
+    }
+    if (session.status === 'error') {
+      return `<span class="v2-sess-status is-error" role="img" aria-label="异常" title="异常">${icon('alert')}</span>`;
+    }
+    if (session.unread) {
+      return `<span class="v2-sess-status is-done-unread" role="img" aria-label="已完成（未读）" title="已完成（未读）">${icon('check')}</span>`;
+    }
+    return '';
+  }
+
   function sessionRow(id, session) {
-    return `<button class="v2-entry" type="button" data-action="open-session" data-kind="session" ${valueAttribute(id)} aria-current="${route.page === 'chat' && route.sessionId === id}" aria-keyshortcuts="Shift+F10">
-      <span class="grow ellipsis">${escapeHtml(session.title)}</span>${renderSessionAgent(session.agent)}
-      ${session.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : ''}${session.unread ? '<i class="v2-unread" aria-label="未读"></i>' : ''}</button>`;
+    const isCurrent = route.page === 'chat' && route.sessionId === id;
+    const isDoneUnread = session.status !== 'working' && session.status !== 'attention' && session.status !== 'error' && Boolean(session.unread);
+    const statusBadge = renderSessionStatusBadge(session);
+    return `<button class="v2-entry${isDoneUnread ? ' is-unread' : ''}" type="button" data-action="open-session" data-kind="session" ${valueAttribute(id)} aria-current="${isCurrent}" aria-keyshortcuts="Shift+F10">
+      ${statusBadge}<span class="grow ellipsis">${escapeHtml(session.title)}</span>${renderSessionAgent(session.agent)}
+      ${session.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : ''}</button>`;
   }
 
   function groupRow(group, workspace) {
@@ -166,10 +220,17 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const groups = online ? workspace.groups.filter(group => !group.drawerHidden && (group.id !== defaultGroupId || group.sessions.length))
       .sort((a, b) => (b.drawerPinned || 0) - (a.drawerPinned || 0)) : [];
     const state = drawerPreferences();
+    const drawerHostState = !host
+      ? 'offline'
+      : workspace?.phase === 'loading'
+        ? 'connecting'
+        : online
+          ? 'online'
+          : 'offline';
     drawer.innerHTML = `<header class="v2-drawer-top"><div class="row">
       <button class="v2-host-trigger" type="button" data-action="v2-host-picker" aria-label="选择主机" aria-haspopup="dialog">
-        <span class="v2-host-mark${online ? '' : ' offline'}">${icon('monitor')}</span><span class="grow"><strong class="ellipsis">${escapeHtml(host?.name || '选择主机')}</strong>
-        <span class="v2-host-caption">${host ? online ? (host.relay ? 'Cloud Relay · 在线' : '局域网 · 在线') : '离线' : '未配对'}</span></span>${icon('chevron')}</button>
+        ${hostStatusIcon(drawerHostState, 'is-lg')}<span class="grow"><strong class="ellipsis">${escapeHtml(host?.name || '选择主机')}</strong>
+        <span class="v2-host-caption">${host ? online ? (host.relay ? 'Cloud Relay · 在线' : '局域网 · 在线') : workspace?.phase === 'loading' ? '连接中…' : '离线' : '未配对'}</span></span>${icon('chevron')}</button>
       <button class="v2-mini" type="button" data-action="settings" aria-label="设置">${icon('settings')}</button>
       </div><button class="v2-new" type="button" data-action="v2-new-session" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button></header>
       <div class="v2-drawer-scroll scroll">${workspace ? online ? `
