@@ -10,6 +10,7 @@ import {
   NativeWorktreeInfo
 } from '../services/OrcaModels';
 import { AgentStatusUpdate, OrcaNativeService, ServerDirEntry } from '../services/OrcaNativeService';
+import { LocalNotificationService } from '../services/LocalNotificationService';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 
 interface NativeHostParams {
@@ -36,6 +37,7 @@ struct NativeHostPage {
   @StorageProp('colorScheme') colorScheme: string = 'dark';
   @StorageProp('statusBarHeightVp') statusBarHeightVp: number = 36;
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
+  @StorageLink('pendingNotificationChatJson') @Watch('onPendingNotifyChat') pendingNotificationChatJson: string = '';
   @State hostId: string = '';
 
   private theme(): ThemePalette {
@@ -87,9 +89,26 @@ struct NativeHostPage {
   @State isBrowsingDir: boolean = false;
   @State browseError: string = '';
 
+  // Session action sheet / rename / delete modals
+  @State showSessionActionSheet: boolean = false;
+  @State activeActionSession: NativeSessionSummary | null = null;
+  @State showRenameModal: boolean = false;
+  @State renameInputText: string = '';
+  @State showDeleteConfirmModal: boolean = false;
+  @State isMutatingSession: boolean = false;
+
   private rpcClient: OrcaRpcClient | null = null;
   private statusSubId: string = '';
+  private tabsSubId: string = '';
+  private tabsRefreshTimer: number = -1;
   private connListener: ConnectionListener | null = null;
+  private lastConnectedGeneration: number = -1;
+  private refreshInFlight: boolean = false;
+  private pendingRefreshAfterReconnect: boolean = false;
+  private liveStatusBySessionId: Map<string, AgentStatusUpdate> = new Map();
+  private conversationNameBySessionId: Map<string, string> = new Map();
+  private localTerminalUnreadKeys: Set<string> = new Set();
+  private suppressSessionClickUntil: number = 0;
 
   aboutToAppear(): void {
     const params = router.getParams() as NativeHostParams | undefined;
@@ -127,9 +146,35 @@ struct NativeHostPage {
   }
 
   onPageShow(): void {
+    LocalNotificationService.getInstance().consumePendingNotificationNavigation('');
+    const activeRpc = this.hostId.length > 0 ? HostSessionManager.getInstance().getActiveRpc(this.hostId) : null;
+    if (activeRpc !== null && activeRpc !== this.rpcClient && this.phase === 'ready') {
+      this.connectAndLoad();
+      return;
+    }
     if (this.rpcClient && this.phase === 'ready') {
+      const snap = this.rpcClient.getSnapshot();
+      this.connectionState = snap.state;
+      this.activePath = snap.activePath;
       this.rpcClient.probeOrReconnect();
-      this.refreshSessions(true);
+      if (snap.state === 'connected') {
+        if (snap.generation !== this.lastConnectedGeneration) {
+          this.lastConnectedGeneration = snap.generation;
+          this.startStatusSubscription();
+        }
+        this.refreshSessions(true);
+      } else {
+        // Keep cached session list visible while reconnecting; onStateChange('connected') will refresh automatically
+        this.pendingRefreshAfterReconnect = true;
+      }
+    } else if (!this.rpcClient && this.hostId.length > 0 && this.phase === 'ready') {
+      this.connectAndLoad();
+    }
+  }
+
+  onPendingNotifyChat(): void {
+    if (this.pendingNotificationChatJson.length > 0) {
+      LocalNotificationService.getInstance().consumePendingNotificationNavigation('');
     }
   }
 
@@ -139,11 +184,57 @@ struct NativeHostPage {
     this.detachListeners();
   }
 
+  onBackPress(): boolean {
+    if (this.showDeleteConfirmModal) {
+      if (!this.isMutatingSession) {
+        this.showDeleteConfirmModal = false;
+      }
+      return true;
+    }
+    if (this.showRenameModal) {
+      if (!this.isMutatingSession) {
+        this.showRenameModal = false;
+      }
+      return true;
+    }
+    if (this.showSessionActionSheet) {
+      if (!this.isMutatingSession) {
+        this.showSessionActionSheet = false;
+      }
+      return true;
+    }
+    if (this.showDirBrowser) {
+      this.showDirBrowser = false;
+      return true;
+    }
+    if (this.showAddProjectSheet) {
+      if (!this.isSubmittingProject) {
+        this.showAddProjectSheet = false;
+      }
+      return true;
+    }
+    if (this.showCreateSheet) {
+      if (!this.isCreating) {
+        this.showCreateSheet = false;
+      }
+      return true;
+    }
+    return false;
+  }
+
   private detachListeners(): void {
+    if (this.tabsRefreshTimer >= 0) {
+      clearTimeout(this.tabsRefreshTimer);
+      this.tabsRefreshTimer = -1;
+    }
     if (this.rpcClient) {
       if (this.statusSubId.length > 0) {
         this.rpcClient.unsubscribe(this.statusSubId);
         this.statusSubId = '';
+      }
+      if (this.tabsSubId.length > 0) {
+        this.rpcClient.unsubscribe(this.tabsSubId);
+        this.tabsSubId = '';
       }
       if (this.connListener) {
         this.rpcClient.removeListener(this.connListener);
@@ -184,11 +275,24 @@ struct NativeHostPage {
       const snap = bundle.rpc.getSnapshot();
       this.connectionState = snap.state;
       this.activePath = snap.activePath;
+      this.lastConnectedGeneration = snap.generation;
 
       const listener: ConnectionListener = {
         onStateChange: (s: RpcConnectionSnapshot) => {
+          const prevState = this.connectionState;
           this.connectionState = s.state;
           this.activePath = s.activePath;
+          if (s.state === 'connected' && this.rpcClient === bundle.rpc) {
+            const reconnected = prevState !== 'connected' || s.generation !== this.lastConnectedGeneration;
+            if (reconnected) {
+              this.lastConnectedGeneration = s.generation;
+              this.startStatusSubscription();
+            }
+            if (reconnected || this.pendingRefreshAfterReconnect) {
+              this.pendingRefreshAfterReconnect = false;
+              this.refreshSessions(true);
+            }
+          }
         },
         onLog: (line: string) => {
           this.appendLog(line);
@@ -219,16 +323,128 @@ struct NativeHostPage {
     }
   }
 
+  private persistWorkspaceSnapshot(groups: NativeWorkspaceGroup[], worktrees: NativeWorktreeInfo[], total: number): void {
+    const snapshot: CachedWorkspaceSnapshot = {
+      groups,
+      worktrees,
+      totalSessions: total
+    };
+    HostStore.getInstance().setWorkspaceSnapshotJson(this.hostId, JSON.stringify(snapshot)).catch(() => {});
+  }
+
+  private sortWorkspaceGroups(groups: NativeWorkspaceGroup[]): NativeWorkspaceGroup[] {
+    const out: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const sortedSessions = g.sessions.slice().sort(
+        (a: NativeSessionSummary, b: NativeSessionSummary) => b.updatedAt - a.updatedAt
+      );
+      out.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: sortedSessions,
+        expanded: g.expanded
+      });
+    }
+    out.sort((a: NativeWorkspaceGroup, b: NativeWorkspaceGroup) => {
+      if (a.sessions.length > 0 && b.sessions.length === 0) {
+        return -1;
+      }
+      if (a.sessions.length === 0 && b.sessions.length > 0) {
+        return 1;
+      }
+      const aTs = a.sessions.length > 0 ? a.sessions[0].updatedAt : 0;
+      const bTs = b.sessions.length > 0 ? b.sessions[0].updatedAt : 0;
+      return bTs - aTs;
+    });
+    return out;
+  }
+
+  private mergeLiveStatusIntoGroups(groups: NativeWorkspaceGroup[]): NativeWorkspaceGroup[] {
+    const merged: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        const u = s.sessionId.length > 0 ? this.liveStatusBySessionId.get(s.sessionId) : undefined;
+        const liveName = s.sessionId.length > 0 ? (this.conversationNameBySessionId.get(s.sessionId) ?? '') : '';
+        const mergedUnread = s.kind === 'terminal'
+          ? (s.unread || this.localTerminalUnreadKeys.has(s.key))
+          : s.unread;
+        if (u || liveName.length > 0 || mergedUnread !== s.unread) {
+          const resolvedTitle = liveName.length > 0
+            ? liveName
+            : (u && u.title.length > 0 ? u.title : s.title);
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: resolvedTitle,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: u && u.agent.length > 0 ? u.agent : s.agent,
+            status: u ? u.status : s.status,
+            preview: u && u.preview.length > 0 ? u.preview : s.preview,
+            updatedAt: u && u.updatedAt > 0 ? u.updatedAt : s.updatedAt,
+            unread: mergedUnread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      merged.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    return this.sortWorkspaceGroups(merged);
+  }
+
   private async refreshSessions(silent: boolean): Promise<void> {
     if (!this.rpcClient) {
       return;
     }
+    if (this.rpcClient.getSnapshot().state !== 'connected') {
+      this.pendingRefreshAfterReconnect = true;
+      this.isRefreshing = false;
+      return;
+    }
+    if (this.refreshInFlight) {
+      this.pendingRefreshAfterReconnect = true;
+      return;
+    }
+    this.refreshInFlight = true;
+    const reqGeneration = this.rpcClient.getSnapshot().generation;
     if (!silent) {
       this.isRefreshing = true;
     }
     try {
       const data = await OrcaNativeService.loadWorkspacesAndSessions(this.rpcClient);
-      // Preserve user collapse state
+      // Ignore stale result if connection rotated or dropped mid-request
+      const currentSnap = this.rpcClient.getSnapshot();
+      if (currentSnap.state !== 'connected' || currentSnap.generation !== reqGeneration) {
+        this.pendingRefreshAfterReconnect = true;
+        return;
+      }
+      // Preserve user collapse state and previously known live status timestamps
       const expandedById: Map<string, boolean> = new Map();
       for (let i = 0; i < this.groups.length; i++) {
         expandedById.set(this.groups[i].worktreeId, this.groups[i].expanded);
@@ -240,20 +456,38 @@ struct NativeHostPage {
           g.expanded = prev;
         }
       }
+      const mergedGroups = this.mergeLiveStatusIntoGroups(data.groups);
+      HostSessionManager.getInstance().rememberSessionMetas(data.sessions);
       this.worktrees = data.worktrees;
-      this.groups = data.groups;
+      this.groups = mergedGroups;
       this.totalSessions = data.sessions.length;
-      const snapshot: CachedWorkspaceSnapshot = {
-        groups: data.groups,
-        worktrees: data.worktrees,
-        totalSessions: data.sessions.length
-      };
-      HostStore.getInstance().setWorkspaceSnapshotJson(this.hostId, JSON.stringify(snapshot)).catch(() => {});
+      this.pendingRefreshAfterReconnect = false;
+      this.persistWorkspaceSnapshot(mergedGroups, data.worktrees, data.sessions.length);
     } catch (e) {
       this.appendLog(`Refresh sessions failed: ${(e as Error).message}`);
+      if (this.rpcClient && this.rpcClient.getSnapshot().state !== 'connected') {
+        this.pendingRefreshAfterReconnect = true;
+      }
     } finally {
+      this.refreshInFlight = false;
       this.isRefreshing = false;
+      if (this.pendingRefreshAfterReconnect && this.rpcClient && this.rpcClient.getSnapshot().state === 'connected') {
+        this.pendingRefreshAfterReconnect = false;
+        this.refreshSessions(true);
+      }
     }
+  }
+
+  private scheduleSilentRefreshFromTabs(): void {
+    if (this.tabsRefreshTimer >= 0) {
+      clearTimeout(this.tabsRefreshTimer);
+    }
+    this.tabsRefreshTimer = setTimeout(() => {
+      this.tabsRefreshTimer = -1;
+      if (this.rpcClient && this.phase === 'ready') {
+        this.refreshSessions(true);
+      }
+    }, 450);
   }
 
   private startStatusSubscription(): void {
@@ -262,6 +496,11 @@ struct NativeHostPage {
     }
     if (this.statusSubId.length > 0) {
       this.rpcClient.unsubscribe(this.statusSubId);
+      this.statusSubId = '';
+    }
+    if (this.tabsSubId.length > 0) {
+      this.rpcClient.unsubscribe(this.tabsSubId);
+      this.tabsSubId = '';
     }
     this.statusSubId = OrcaNativeService.subscribeAgentSessionStatus(this.rpcClient, {
       onSnapshot: (updates: AgentStatusUpdate[]) => {
@@ -272,8 +511,74 @@ struct NativeHostPage {
       },
       onRemoved: (sessionIds: string[]) => {
         this.removeSessionsByIds(sessionIds);
+      },
+      onConversationNames: (namesBySessionId: Map<string, string>) => {
+        this.applyConversationNames(namesBySessionId);
       }
     });
+    this.tabsSubId = OrcaNativeService.subscribeAllSessionTabs(this.rpcClient, () => {
+      this.scheduleSilentRefreshFromTabs();
+    });
+  }
+
+  private applyConversationNames(namesBySessionId: Map<string, string>): void {
+    if (namesBySessionId.size === 0) {
+      return;
+    }
+    namesBySessionId.forEach((name: string, sid: string) => {
+      if (sid.length > 0 && name.length > 0) {
+        this.conversationNameBySessionId.set(sid, name);
+      }
+    });
+    let changed = false;
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        const nextTitle = s.sessionId.length > 0 ? namesBySessionId.get(s.sessionId) : undefined;
+        if (nextTitle && nextTitle.length > 0 && nextTitle !== s.title) {
+          changed = true;
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: nextTitle,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: s.agent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread: s.unread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    if (changed) {
+      this.groups = nextGroups;
+      this.persistWorkspaceSnapshot(nextGroups, this.worktrees, this.totalSessions);
+    }
   }
 
   private applyStatusUpdates(updates: AgentStatusUpdate[]): void {
@@ -282,7 +587,9 @@ struct NativeHostPage {
     }
     const updateById: Map<string, AgentStatusUpdate> = new Map();
     for (let i = 0; i < updates.length; i++) {
-      updateById.set(updates[i].sessionId, updates[i]);
+      const u = updates[i];
+      updateById.set(u.sessionId, u);
+      this.liveStatusBySessionId.set(u.sessionId, u);
     }
     let changed = false;
     const nextGroups: NativeWorkspaceGroup[] = [];
@@ -294,10 +601,12 @@ struct NativeHostPage {
         const u = s.sessionId.length > 0 ? updateById.get(s.sessionId) : undefined;
         if (u) {
           changed = true;
+          const liveName = this.conversationNameBySessionId.get(s.sessionId) ?? '';
+          const nextTitle = liveName.length > 0 ? liveName : (u.title.length > 0 ? u.title : s.title);
           nextSessions.push({
             key: s.key,
             kind: s.kind,
-            title: u.title.length > 0 ? u.title : s.title,
+            title: nextTitle,
             subtitle: s.subtitle,
             worktreeId: s.worktreeId,
             worktreeSelector: s.worktreeSelector,
@@ -307,6 +616,7 @@ struct NativeHostPage {
             sessionId: s.sessionId,
             terminalHandle: s.terminalHandle,
             tabId: s.tabId,
+            paneKey: s.paneKey,
             agent: u.agent.length > 0 ? u.agent : s.agent,
             status: u.status,
             preview: u.preview.length > 0 ? u.preview : s.preview,
@@ -329,7 +639,9 @@ struct NativeHostPage {
       });
     }
     if (changed) {
-      this.groups = nextGroups;
+      const sorted = this.sortWorkspaceGroups(nextGroups);
+      this.groups = sorted;
+      this.persistWorkspaceSnapshot(sorted, this.worktrees, this.totalSessions);
     }
   }
 
@@ -380,10 +692,12 @@ struct NativeHostPage {
           continue;
         }
         if (q.length > 0 && !groupMatched) {
+          const agentTitle = this.resolveSessionAgentTitle(s.agent).toLowerCase();
           const hit =
             s.title.toLowerCase().includes(q) ||
             s.preview.toLowerCase().includes(q) ||
-            s.agent.toLowerCase().includes(q);
+            s.agent.toLowerCase().includes(q) ||
+            (agentTitle.length > 0 && agentTitle.includes(q));
           if (!hit) {
             continue;
           }
@@ -427,7 +741,283 @@ struct NativeHostPage {
     this.groups = next;
   }
 
+  private showToast(message: string, duration: number = 2200): void {
+    try {
+      promptAction.showToast({ message, duration });
+    } catch {
+      // ignore
+    }
+  }
+
+  private countUnreadSessions(): number {
+    let count = 0;
+    for (let i = 0; i < this.groups.length; i++) {
+      const sessions = this.groups[i].sessions;
+      for (let j = 0; j < sessions.length; j++) {
+        if (sessions[j].unread) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }
+
+  private updateSessionLocally(
+    targetKey: string,
+    nextTitle: string | null,
+    nextUnread: boolean | null
+  ): void {
+    let changed = false;
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        if (s.key === targetKey) {
+          changed = true;
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: nextTitle !== null ? nextTitle : s.title,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: s.agent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread: nextUnread !== null ? nextUnread : s.unread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    if (changed) {
+      this.groups = nextGroups;
+      this.persistWorkspaceSnapshot(nextGroups, this.worktrees, this.totalSessions);
+    }
+  }
+
+  private removeSessionByKey(targetKey: string): void {
+    this.localTerminalUnreadKeys.delete(targetKey);
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    let count = 0;
+    for (let i = 0; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      const kept = g.sessions.filter((s: NativeSessionSummary) => s.key !== targetKey);
+      count += kept.length;
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: kept,
+        expanded: g.expanded
+      });
+    }
+    this.groups = nextGroups;
+    this.totalSessions = count;
+    this.persistWorkspaceSnapshot(nextGroups, this.worktrees, count);
+  }
+
+  private openSessionActions(session: NativeSessionSummary): void {
+    this.activeActionSession = session;
+    this.showSessionActionSheet = true;
+  }
+
+  private openRenameDialogForActiveSession(): void {
+    if (!this.activeActionSession) {
+      return;
+    }
+    this.renameInputText = this.activeActionSession.title;
+    this.showSessionActionSheet = false;
+    this.showRenameModal = true;
+  }
+
+  private openDeleteConfirmForActiveSession(): void {
+    if (!this.activeActionSession) {
+      return;
+    }
+    this.showSessionActionSheet = false;
+    this.showDeleteConfirmModal = true;
+  }
+
+  private async handleConfirmRename(): Promise<void> {
+    if (!this.rpcClient || !this.activeActionSession || this.isMutatingSession) {
+      return;
+    }
+    const target = this.activeActionSession;
+    const newName = this.renameInputText.trim();
+    if (newName.length === 0) {
+      this.showToast('请输入新的会话名称');
+      return;
+    }
+    this.isMutatingSession = true;
+    try {
+      await OrcaNativeService.renameSession(this.rpcClient, target, newName);
+      if (target.sessionId.length > 0) {
+        this.conversationNameBySessionId.set(target.sessionId, newName);
+      }
+      this.updateSessionLocally(target.key, newName, null);
+      this.showRenameModal = false;
+      this.activeActionSession = null;
+      this.showToast('已重命名会话');
+    } catch (e) {
+      this.showToast(`重命名失败：${(e as Error).message}`, 2800);
+    } finally {
+      this.isMutatingSession = false;
+    }
+  }
+
+  private async handleMarkActiveSessionUnread(): Promise<void> {
+    if (!this.rpcClient || !this.activeActionSession || this.isMutatingSession) {
+      return;
+    }
+    const target = this.activeActionSession;
+    const paneKey = target.paneKey || (target.sessionId.length > 0 ? `agent-session:${target.sessionId}` : (target.tabId || target.terminalHandle));
+    this.showSessionActionSheet = false;
+    this.activeActionSession = null;
+    if (target.kind === 'terminal') {
+      this.localTerminalUnreadKeys.add(target.key);
+    }
+    this.updateSessionLocally(target.key, null, true);
+    try {
+      const ok = await OrcaNativeService.setSessionsRead(
+        this.rpcClient,
+        [paneKey],
+        false
+      );
+      this.showToast(ok ? '已标为未读' : '同步未读状态失败');
+    } catch (e) {
+      this.showToast(`同步未读状态失败：${(e as Error).message}`);
+    }
+  }
+
+  private async handleMarkAllRead(): Promise<void> {
+    if (!this.rpcClient || this.isMutatingSession) {
+      return;
+    }
+    const paneKeys: string[] = [];
+    let unreadCount = 0;
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.groups.length; i++) {
+      const g = this.groups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        if (s.unread) {
+          unreadCount += 1;
+          const pk = s.paneKey || (s.sessionId.length > 0 ? `agent-session:${s.sessionId}` : (s.tabId || s.terminalHandle));
+          if (pk.length > 0) {
+            paneKeys.push(pk);
+          }
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: s.title,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: s.agent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread: false
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    if (unreadCount === 0) {
+      return;
+    }
+    this.localTerminalUnreadKeys.clear();
+    this.groups = nextGroups;
+    this.persistWorkspaceSnapshot(nextGroups, this.worktrees, this.totalSessions);
+    try {
+      const ok = paneKeys.length > 0
+        ? await OrcaNativeService.setSessionsRead(this.rpcClient, paneKeys, true, Date.now())
+        : true;
+      this.showToast(ok ? '已全部标为已读' : '同步已读状态失败');
+    } catch (e) {
+      this.showToast(`同步已读失败：${(e as Error).message}`);
+    }
+  }
+
+  private async handleConfirmDeleteSession(): Promise<void> {
+    if (!this.rpcClient || !this.activeActionSession || this.isMutatingSession) {
+      return;
+    }
+    const target = this.activeActionSession;
+    this.isMutatingSession = true;
+    try {
+      await OrcaNativeService.deleteAgentSession(this.rpcClient, target);
+      if (target.sessionId.length > 0) {
+        this.liveStatusBySessionId.delete(target.sessionId);
+        this.conversationNameBySessionId.delete(target.sessionId);
+      }
+      this.showDeleteConfirmModal = false;
+      this.activeActionSession = null;
+      this.removeSessionByKey(target.key);
+      this.showToast('已删除会话');
+      this.refreshSessions(true);
+    } catch (e) {
+      this.showToast(`删除失败：${(e as Error).message}`, 2800);
+    } finally {
+      this.isMutatingSession = false;
+    }
+  }
+
   private openSession(session: NativeSessionSummary): void {
+    this.localTerminalUnreadKeys.delete(session.key);
+    if (session.unread) {
+      this.updateSessionLocally(session.key, null, false);
+    }
+    if (this.rpcClient) {
+      const pk = session.paneKey || (session.sessionId.length > 0 ? `agent-session:${session.sessionId}` : (session.tabId || session.terminalHandle));
+      if (pk.length > 0) {
+        OrcaNativeService.setSessionsRead(this.rpcClient, [pk], true, Date.now()).catch(() => {});
+      }
+    }
     const params: NativeChatRouteParams = {
       hostId: this.hostId,
       kind: session.kind,
@@ -448,14 +1038,46 @@ struct NativeHostPage {
     });
   }
 
-  private formatAgentDisplayName(agent: string): string {
-    if (agent === 'antigravity') {
+  private sessionAgentKey(agent: string): string {
+    const normalized = agent.trim().toLowerCase();
+    if (normalized === 'antigravity' || normalized === 'ant' || normalized === 'agy') {
+      return 'antigravity';
+    }
+    if (normalized === 'codex') {
+      return 'codex';
+    }
+    return '';
+  }
+
+  private resolveSessionAgentTitle(agent: string): string {
+    const key = this.sessionAgentKey(agent);
+    if (key === 'antigravity') {
       return 'Antigravity';
     }
-    if (agent === 'codex') {
+    if (key === 'codex') {
       return 'Codex';
     }
+    return '';
+  }
+
+  private formatAgentDisplayName(agent: string): string {
+    const brandTitle = this.resolveSessionAgentTitle(agent);
+    if (brandTitle.length > 0) {
+      return brandTitle;
+    }
     return agent;
+  }
+
+  private formatActionSessionSubtitle(session: NativeSessionSummary): string {
+    const parts: string[] = [];
+    if (session.subtitle.trim().length > 0) {
+      parts.push(session.subtitle.trim());
+    }
+    const agentLabel = this.formatAgentDisplayName(session.agent).trim();
+    if (agentLabel.length > 0) {
+      parts.push(agentLabel);
+    }
+    return parts.join(' · ');
   }
 
   private openCreateSheetForGroup(group: NativeWorkspaceGroup): void {
@@ -826,6 +1448,15 @@ struct NativeHostPage {
       return this.isSubmittingProject ? '正在克隆...' : '克隆并添加';
     }
     return this.isSubmittingProject ? '正在添加...' : '添加项目';
+  }
+
+  private workspaceGroupRenderKey(group: NativeWorkspaceGroup): string {
+    let key = `${group.worktreeId}_${group.sessions.length}_${group.expanded}_${this.colorScheme}`;
+    for (let i = 0; i < group.sessions.length; i++) {
+      const s = group.sessions[i];
+      key += `|${s.key}:${s.agent}:${s.status}:${s.updatedAt}:${s.unread ? '1' : '0'}:${s.title}:${s.preview.length}`;
+    }
+    return key;
   }
 
   private formatRelativeTime(ts: number): string {
@@ -1515,15 +2146,32 @@ struct NativeHostPage {
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 10 })
 
-          // Filter pills
-          Row({ space: 8 }) {
-            this.buildFilterPill(`全部 (${this.totalSessions})`, 'all')
-            this.buildFilterPill('对话', 'chat')
-            this.buildFilterPill('终端', 'terminal')
-            this.buildFilterPill('进行中', 'active')
+          // Filter pills + Mark All Read shortcut
+          Scroll() {
+            Row({ space: 8 }) {
+              this.buildFilterPill(`全部 (${this.totalSessions})`, 'all')
+              this.buildFilterPill('对话', 'chat')
+              this.buildFilterPill('终端', 'terminal')
+              this.buildFilterPill('进行中', 'active')
+              if (this.countUnreadSessions() > 0) {
+                Text(`全部已读 (${this.countUnreadSessions()})`)
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().accentSoftText)
+                  .backgroundColor(this.theme().accentSoftBg)
+                  .borderRadius(16)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .onClick(() => {
+                    this.handleMarkAllRead();
+                  })
+              }
+            }
+            .padding({ left: 16, right: 16 })
           }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
           .width('100%')
-          .padding({ left: 16, right: 16, bottom: 12 })
+          .padding({ bottom: 12 })
 
           // Workspace & Sessions List
           if (this.getFilteredGroups().length === 0) {
@@ -1635,17 +2283,30 @@ struct NativeHostPage {
 
                                 Text(sess.title)
                                   .fontSize(15)
-                                  .fontWeight(FontWeight.Medium)
+                                  .fontWeight(sess.unread ? FontWeight.Bold : FontWeight.Medium)
                                   .fontColor(this.theme().textPrimary)
                                   .maxLines(1)
                                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                                   .layoutWeight(1)
 
-                                Text(this.formatRelativeTime(sess.updatedAt))
-                                  .fontSize(11)
-                                  .fontColor(this.theme().textMuted)
+                                if (sess.unread) {
+                                  Text('未读')
+                                    .fontSize(10)
+                                    .fontWeight(FontWeight.Medium)
+                                    .fontColor('#FFFFFF')
+                                    .backgroundColor(this.theme().accent)
+                                    .borderRadius(8)
+                                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                                }
+
+                                if (sess.updatedAt > 0) {
+                                  Text(this.formatRelativeTime(sess.updatedAt))
+                                    .fontSize(11)
+                                    .fontColor(this.theme().textMuted)
+                                }
                               }
                               .width('100%')
+                              .alignItems(VerticalAlign.Center)
 
                               if (sess.preview.length > 0) {
                                 Text(sess.preview)
@@ -1665,25 +2326,40 @@ struct NativeHostPage {
                                   .borderRadius(5)
                                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
 
-                                Text(sess.agent)
-                                  .fontSize(10)
-                                  .fontColor(this.theme().textSecondary)
-                                  .backgroundColor(this.theme().buttonSecondaryBg)
+                                if (this.sessionAgentKey(sess.agent) === 'antigravity') {
+                                  Stack({ alignContent: Alignment.Center }) {
+                                    Image($r('app.media.ic_agent_antigravity'))
+                                      .width(16)
+                                      .height(16)
+                                      .objectFit(ImageFit.Contain)
+                                  }
+                                  .width(22)
+                                  .height(18)
                                   .borderRadius(5)
-                                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                                  .backgroundColor(this.theme().buttonSecondaryBg)
+                                  .accessibilityText('Antigravity')
+                                } else if (this.sessionAgentKey(sess.agent) === 'codex') {
+                                  Stack({ alignContent: Alignment.Center }) {
+                                    Image($r('app.media.ic_agent_codex'))
+                                      .width(16)
+                                      .height(16)
+                                      .objectFit(ImageFit.Contain)
+                                      .fillColor(this.theme().textPrimary)
+                                  }
+                                  .width(22)
+                                  .height(18)
+                                  .borderRadius(5)
+                                  .backgroundColor(this.theme().buttonSecondaryBg)
+                                  .accessibilityText('Codex')
+                                }
 
                                 Text(this.statusLabel(sess.status))
                                   .fontSize(10)
                                   .fontColor(this.statusDotColor(sess.status))
-                                  .padding({ left: 4 })
-
-                                Blank()
-
-                                Text('进入对话 ›')
-                                  .fontSize(11)
-                                  .fontColor(this.theme().accentSoftText)
+                                  .padding({ left: 2 })
                               }
                               .width('100%')
+                              .alignItems(VerticalAlign.Center)
                             }
                             .width('100%')
                             .padding(12)
@@ -1691,9 +2367,19 @@ struct NativeHostPage {
                             .borderRadius(12)
                             .border({ width: 1, color: this.theme().border })
                             .onClick(() => {
+                              if (this.showSessionActionSheet || Date.now() < this.suppressSessionClickUntil) {
+                                return;
+                              }
                               this.openSession(sess);
                             })
-                          }, (sess: NativeSessionSummary) => `${sess.key}_${sess.status}_${sess.updatedAt}_${this.colorScheme}`)
+                            .gesture(
+                              LongPressGesture({ repeat: false, duration: 500 })
+                                .onAction(() => {
+                                  this.suppressSessionClickUntil = Date.now() + 500;
+                                  this.openSessionActions(sess);
+                                })
+                            )
+                          }, (sess: NativeSessionSummary) => `${sess.key}_${sess.agent}_${sess.status}_${sess.updatedAt}_${sess.unread ? '1' : '0'}_${sess.title}_${this.colorScheme}`)
                         }
                         .width('100%')
                         .padding({ left: 10, right: 10, bottom: 10 })
@@ -1705,7 +2391,7 @@ struct NativeHostPage {
                   .borderRadius(14)
                   .border({ width: 1, color: this.theme().border })
                 }
-              }, (group: NativeWorkspaceGroup) => `${group.worktreeId}_${group.sessions.length}_${group.expanded}_${this.colorScheme}`)
+              }, (group: NativeWorkspaceGroup) => this.workspaceGroupRenderKey(group))
             }
             .width('100%')
             .layoutWeight(1)
@@ -2113,6 +2799,242 @@ struct NativeHostPage {
           .backgroundColor(this.theme().sheetBg)
           .borderRadius({ topLeft: 24, topRight: 24 })
           .border({ width: { top: 1 }, color: this.theme().border })
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      // Session Action Bottom Sheet (Rename / Delete / Mark Unread)
+      if (this.showSessionActionSheet && this.activeActionSession !== null) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.theme().scrimBg)
+            .onClick(() => {
+              if (!this.isMutatingSession) {
+                this.showSessionActionSheet = false;
+              }
+            })
+
+          Column({ space: 10 }) {
+            Row()
+              .width(38)
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor(this.theme().border)
+              .alignSelf(ItemAlign.Center)
+
+            Column({ space: 3 }) {
+              Text(this.activeActionSession.title)
+                .fontSize(16)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.theme().textPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+              Text(this.formatActionSessionSubtitle(this.activeActionSession))
+                .fontSize(12)
+                .fontColor(this.theme().textMuted)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            .padding({ bottom: 4 })
+
+            Button('重命名')
+              .width('100%')
+              .height(46)
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .backgroundColor(this.theme().subCardBg)
+              .borderRadius(12)
+              .border({ width: 1, color: this.theme().border })
+              .enabled(!this.isMutatingSession)
+              .onClick(() => {
+                this.openRenameDialogForActiveSession();
+              })
+
+            if (this.activeActionSession.kind === 'agent-chat' && this.activeActionSession.sessionId.length > 0) {
+              Button('删除会话')
+                .width('100%')
+                .height(46)
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().dangerSoftText)
+                .backgroundColor(this.theme().dangerSoftBg)
+                .borderRadius(12)
+                .enabled(!this.isMutatingSession)
+                .onClick(() => {
+                  this.openDeleteConfirmForActiveSession();
+                })
+            }
+
+            Button('标记未读')
+              .width('100%')
+              .height(46)
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .backgroundColor(this.theme().subCardBg)
+              .borderRadius(12)
+              .border({ width: 1, color: this.theme().border })
+              .enabled(!this.isMutatingSession)
+              .onClick(() => {
+                this.handleMarkActiveSessionUnread();
+              })
+          }
+          .width('100%')
+          .padding({ left: 17, right: 17, top: 12, bottom: Math.max(28, this.navBarHeightVp + 16) })
+          .backgroundColor(this.theme().sheetBg)
+          .borderRadius({ topLeft: 24, topRight: 24 })
+          .border({ width: { top: 1 }, color: this.theme().border })
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      // Rename Session Modal
+      if (this.showRenameModal && this.activeActionSession !== null) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.theme().scrimBg)
+            .onClick(() => {
+              if (!this.isMutatingSession) {
+                this.showRenameModal = false;
+              }
+            })
+
+          Column({ space: 14 }) {
+            Text('重命名会话')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .width('100%')
+
+            TextInput({ placeholder: '输入新的会话名称...', text: this.renameInputText })
+              .placeholderColor(this.theme().textMuted)
+              .fontColor(this.theme().textPrimary)
+              .fontSize(15)
+              .backgroundColor(this.theme().inputBg)
+              .borderRadius(10)
+              .border({ width: 1, color: this.theme().border })
+              .height(44)
+              .width('100%')
+              .padding({ left: 12, right: 12 })
+              .onChange((val: string) => {
+                this.renameInputText = val;
+              })
+              .onSubmit(() => {
+                this.handleConfirmRename();
+              })
+
+            Row({ space: 10 }) {
+              Button('取消')
+                .layoutWeight(1)
+                .height(42)
+                .fontSize(14)
+                .fontColor(this.theme().textSecondary)
+                .backgroundColor(this.theme().buttonSecondaryBg)
+                .borderRadius(10)
+                .enabled(!this.isMutatingSession)
+                .onClick(() => {
+                  this.showRenameModal = false;
+                })
+
+              Button(this.isMutatingSession ? '保存中...' : '保存')
+                .layoutWeight(1)
+                .height(42)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .backgroundColor(
+                  this.renameInputText.trim().length > 0 && !this.isMutatingSession
+                    ? this.theme().accent
+                    : (this.theme().isDark ? '#253041' : '#B8C4D4')
+                )
+                .borderRadius(10)
+                .enabled(this.renameInputText.trim().length > 0 && !this.isMutatingSession)
+                .onClick(() => {
+                  this.handleConfirmRename();
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .padding(18)
+          .backgroundColor(this.theme().sheetBg)
+          .borderRadius(18)
+          .border({ width: 1, color: this.theme().border })
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      // Delete Session Confirmation Modal
+      if (this.showDeleteConfirmModal && this.activeActionSession !== null) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor(this.theme().scrimBg)
+            .onClick(() => {
+              if (!this.isMutatingSession) {
+                this.showDeleteConfirmModal = false;
+              }
+            })
+
+          Column({ space: 14 }) {
+            Text('删除会话记录')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .width('100%')
+
+            Text(`确定要永久删除会话「${this.activeActionSession.title}」吗？该操作无法撤销。`)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .lineHeight(21)
+              .width('100%')
+
+            Row({ space: 10 }) {
+              Button('取消')
+                .layoutWeight(1)
+                .height(42)
+                .fontSize(14)
+                .fontColor(this.theme().textSecondary)
+                .backgroundColor(this.theme().buttonSecondaryBg)
+                .borderRadius(10)
+                .enabled(!this.isMutatingSession)
+                .onClick(() => {
+                  this.showDeleteConfirmModal = false;
+                })
+
+              Button(this.isMutatingSession ? '删除中...' : '确认删除')
+                .layoutWeight(1)
+                .height(42)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .backgroundColor('#DA3633')
+                .borderRadius(10)
+                .enabled(!this.isMutatingSession)
+                .onClick(() => {
+                  this.handleConfirmDeleteSession();
+                })
+            }
+            .width('100%')
+          }
+          .width('86%')
+          .padding(18)
+          .backgroundColor(this.theme().sheetBg)
+          .borderRadius(18)
+          .border({ width: 1, color: this.theme().border })
         }
         .width('100%')
         .height('100%')

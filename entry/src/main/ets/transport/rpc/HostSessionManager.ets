@@ -1,4 +1,11 @@
 import { HostStore, PairedHostRecord } from '../../storage/HostStore';
+import { LocalNotificationService } from '../../services/LocalNotificationService';
+import { NativeSessionStatus, NativeSessionSummary } from '../../services/OrcaModels';
+import {
+  AgentStatusUpdate,
+  OrcaNativeService,
+  OrcaRemoteNotificationEvent
+} from '../../services/OrcaNativeService';
 import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from './OrcaRpcClient';
 
 export interface HostConnectionBundle {
@@ -8,10 +15,20 @@ export interface HostConnectionBundle {
   capabilities: string[];
 }
 
+interface TrackedSessionMeta {
+  title: string;
+  agent: string;
+  worktreeId: string;
+  worktreeSelector: string;
+  worktreeName: string;
+  worktreePath: string;
+  repoName: string;
+}
+
 /**
- * Keeps one live E2EE v2 OrcaRpcClient alive while the app is in the foreground across
- * Index <-> NativeHostPage <-> NativeChatPage transitions, deduplicates concurrent connects
- * (so Index pre-warming seamlessly hands off to NativeHostPage), and pauses timers in background.
+ * Keeps one live E2EE v2 OrcaRpcClient alive across Index <-> NativeHostPage <-> NativeChatPage,
+ * deduplicates concurrent connects, monitors global agent status/notifications to trigger local
+ * HarmonyOS notifications, and manages on-demand background keep-alive when tasks are running.
  */
 export class HostSessionManager {
   private static instance: HostSessionManager | null = null;
@@ -25,6 +42,17 @@ export class HostSessionManager {
   // In-flight handshake deduplication
   private inFlightHostId: string = '';
   private inFlightPromise: Promise<HostConnectionBundle> | null = null;
+
+  // Global notification & background keep-alive tracking
+  private monitorStatusSubId: string = '';
+  private monitorNotifySubId: string = '';
+  private monitorConnListener: ConnectionListener | null = null;
+  private lastMonitorGeneration: number = -1;
+  private prevStatusBySession: Map<string, NativeSessionStatus> = new Map();
+  private prevAttentionKeyBySession: Map<string, string> = new Map();
+  private sessionMetaById: Map<string, TrackedSessionMeta> = new Map();
+  private workingSessionIds: Set<string> = new Set();
+  private pauseAfterIdleTimerId: number = -1;
 
   static getInstance(): HostSessionManager {
     if (!HostSessionManager.instance) {
@@ -61,18 +89,347 @@ export class HostSessionManager {
     return {};
   }
 
+  hasActiveWorkingSessions(): boolean {
+    return this.workingSessionIds.size > 0;
+  }
+
+  /**
+   * Called by NativeHostPage / NativeChatPage to cache rich session metadata so notification taps
+   * can jump straight into the exact NativeChatPage with full worktree context.
+   */
+  rememberSessionMetas(sessions: NativeSessionSummary[]): void {
+    for (let i = 0; i < sessions.length; i++) {
+      const s = sessions[i];
+      if (s.sessionId.length === 0) {
+        continue;
+      }
+      this.sessionMetaById.set(s.sessionId, {
+        title: s.title,
+        agent: s.agent,
+        worktreeId: s.worktreeId,
+        worktreeSelector: s.worktreeSelector,
+        worktreeName: s.worktreeName,
+        worktreePath: s.worktreePath,
+        repoName: s.repoName
+      });
+      if (s.status === 'working') {
+        this.workingSessionIds.add(s.sessionId);
+      }
+    }
+  }
+
+  markSessionWorking(sessionId: string): void {
+    if (sessionId.length > 0) {
+      this.workingSessionIds.add(sessionId);
+      this.prevStatusBySession.set(sessionId, 'working');
+    }
+  }
+
+  private clearPauseAfterIdleTimer(): void {
+    if (this.pauseAfterIdleTimerId >= 0) {
+      clearTimeout(this.pauseAfterIdleTimerId);
+      this.pauseAfterIdleTimerId = -1;
+    }
+  }
+
   onAppBackground(): void {
     this.isAppBackgrounded = true;
-    if (this.activeRpc !== null) {
-      this.activeRpc.setAppBackgrounded(true);
+    this.clearPauseAfterIdleTimer();
+    const shouldKeepAlive =
+      this.activeRpc !== null &&
+      this.hasActiveWorkingSessions() &&
+      HostStore.getInstance().getNotificationsEnabled() &&
+      HostStore.getInstance().getBackgroundKeepAliveEnabled();
+
+    if (shouldKeepAlive && this.activeRpc !== null) {
+      const rpcRef = this.activeRpc;
+      rpcRef.setAppBackgrounded(true, true);
+      LocalNotificationService.getInstance().startBackgroundKeepAlive()
+        .then((started: boolean) => {
+          if (!started && this.isAppBackgrounded && this.activeRpc === rpcRef) {
+            rpcRef.setAppBackgrounded(true, false);
+          }
+        })
+        .catch(() => {});
+    } else if (this.activeRpc !== null) {
+      this.activeRpc.setAppBackgrounded(true, false);
     }
   }
 
   onAppForeground(): void {
     this.isAppBackgrounded = false;
+    this.clearPauseAfterIdleTimer();
+    LocalNotificationService.getInstance().stopBackgroundKeepAlive().catch(() => {});
     if (this.activeRpc !== null) {
-      this.activeRpc.setAppBackgrounded(false);
+      this.activeRpc.setAppBackgrounded(false, false);
     }
+  }
+
+  private detachMonitorConnListener(): void {
+    if (this.activeRpc !== null && this.monitorConnListener !== null) {
+      this.activeRpc.removeListener(this.monitorConnListener);
+    }
+    this.monitorConnListener = null;
+    this.lastMonitorGeneration = -1;
+  }
+
+  private attachMonitorConnListener(rpc: OrcaRpcClient, hostId: string): void {
+    this.detachMonitorConnListener();
+    this.lastMonitorGeneration = rpc.getSnapshot().generation;
+    const listener: ConnectionListener = {
+      onStateChange: (snap: RpcConnectionSnapshot) => {
+        if (this.activeRpc !== rpc) {
+          return;
+        }
+        if (snap.state === 'connected' && snap.generation !== this.lastMonitorGeneration) {
+          this.lastMonitorGeneration = snap.generation;
+          this.startGlobalNotificationMonitor(rpc, hostId);
+        }
+      }
+    };
+    this.monitorConnListener = listener;
+    rpc.addListener(listener);
+  }
+
+  private stopGlobalNotificationMonitor(): void {
+    this.clearPauseAfterIdleTimer();
+    if (this.activeRpc !== null) {
+      if (this.monitorStatusSubId.length > 0) {
+        this.activeRpc.unsubscribe(this.monitorStatusSubId);
+      }
+      if (this.monitorNotifySubId.length > 0) {
+        this.activeRpc.unsubscribe(this.monitorNotifySubId);
+      }
+    }
+    this.monitorStatusSubId = '';
+    this.monitorNotifySubId = '';
+    this.prevStatusBySession.clear();
+    this.prevAttentionKeyBySession.clear();
+    this.workingSessionIds.clear();
+  }
+
+  private startGlobalNotificationMonitor(rpc: OrcaRpcClient, hostId: string): void {
+    this.stopGlobalNotificationMonitor();
+
+    // Gently prompt notification permission once when connected if notifications are enabled
+    if (HostStore.getInstance().getNotificationsEnabled()) {
+      LocalNotificationService.getInstance().requestNotificationPermission(false).catch(() => {});
+    }
+
+    this.monitorStatusSubId = OrcaNativeService.subscribeAgentSessionStatus(rpc, {
+      onSnapshot: (updates: AgentStatusUpdate[]) => {
+        if (this.activeRpc !== rpc) {
+          return;
+        }
+        this.prevStatusBySession.clear();
+        this.prevAttentionKeyBySession.clear();
+        this.workingSessionIds.clear();
+        for (let i = 0; i < updates.length; i++) {
+          const u = updates[i];
+          this.prevStatusBySession.set(u.sessionId, u.status);
+          if (u.attentionKey && u.attentionKey.length > 0) {
+            this.prevAttentionKeyBySession.set(u.sessionId, u.attentionKey);
+          }
+          if (u.status === 'working') {
+            this.workingSessionIds.add(u.sessionId);
+          }
+          this.upsertMetaFromStatus(u);
+        }
+      },
+      onStatus: (update: AgentStatusUpdate) => {
+        if (this.activeRpc !== rpc) {
+          return;
+        }
+        this.handleLiveStatusForNotification(hostId, update);
+      },
+      onRemoved: (sessionIds: string[]) => {
+        for (let i = 0; i < sessionIds.length; i++) {
+          this.prevStatusBySession.delete(sessionIds[i]);
+          this.prevAttentionKeyBySession.delete(sessionIds[i]);
+          this.workingSessionIds.delete(sessionIds[i]);
+        }
+      },
+      onConversationNames: (namesBySessionId: Map<string, string>) => {
+        namesBySessionId.forEach((name: string, sid: string) => {
+          const existing = this.sessionMetaById.get(sid);
+          if (existing) {
+            existing.title = name;
+          } else {
+            this.sessionMetaById.set(sid, {
+              title: name,
+              agent: 'Agent',
+              worktreeId: '',
+              worktreeSelector: '',
+              worktreeName: '',
+              worktreePath: '',
+              repoName: ''
+            });
+          }
+        });
+      }
+    });
+
+    this.monitorNotifySubId = OrcaNativeService.subscribeNotifications(rpc, (evt: OrcaRemoteNotificationEvent) => {
+      if (this.activeRpc !== rpc) {
+        return;
+      }
+      this.handleRemoteNotificationEvent(hostId, evt);
+    });
+  }
+
+  private upsertMetaFromStatus(u: AgentStatusUpdate): void {
+    const existing = this.sessionMetaById.get(u.sessionId);
+    if (existing) {
+      if (u.title.length > 0) {
+        existing.title = u.title;
+      }
+      if (u.agent.length > 0) {
+        existing.agent = u.agent;
+      }
+      if (u.workspaceId.length > 0 && existing.worktreeId.length === 0) {
+        existing.worktreeId = u.workspaceId;
+      }
+      return;
+    }
+    this.sessionMetaById.set(u.sessionId, {
+      title: u.title.length > 0 ? u.title : `${u.agent} 对话`,
+      agent: u.agent,
+      worktreeId: u.workspaceId,
+      worktreeSelector: u.workspaceId.length > 0 ? `id:${u.workspaceId}` : '',
+      worktreeName: '',
+      worktreePath: '',
+      repoName: ''
+    });
+  }
+
+  private handleLiveStatusForNotification(hostId: string, u: AgentStatusUpdate): void {
+    const prevStatus = this.prevStatusBySession.get(u.sessionId);
+    const prevAttnKey = this.prevAttentionKeyBySession.get(u.sessionId) ?? '';
+    const nextAttnKey = u.attentionKey ?? '';
+
+    this.upsertMetaFromStatus(u);
+    this.prevStatusBySession.set(u.sessionId, u.status);
+    if (nextAttnKey.length > 0) {
+      this.prevAttentionKeyBySession.set(u.sessionId, nextAttnKey);
+    } else if (u.status !== 'attention') {
+      this.prevAttentionKeyBySession.delete(u.sessionId);
+    }
+
+    if (u.status === 'working') {
+      this.workingSessionIds.add(u.sessionId);
+      this.clearPauseAfterIdleTimer();
+      return;
+    }
+    this.workingSessionIds.delete(u.sessionId);
+
+    const meta = this.sessionMetaById.get(u.sessionId);
+    const sessionTitle = (meta && meta.title.length > 0) ? meta.title : (u.title || `${u.agent} 对话`);
+    const notifySvc = LocalNotificationService.getInstance();
+
+    // 1. Attention needed (Approval or Ask-Question)
+    const isNewAttention = u.status === 'attention' &&
+      (prevStatus !== 'attention' || (nextAttnKey.length > 0 && nextAttnKey !== prevAttnKey));
+    if (isNewAttention) {
+      const body = (u.attentionReason && u.attentionReason.length > 0)
+        ? u.attentionReason
+        : (u.preview.length > 0 ? u.preview : 'Agent 正在等待你的手动确认');
+      notifySvc.publishAgentNotification({
+        eventKind: 'attention',
+        dedupeKey: `attn:${u.sessionId}:${nextAttnKey || 'prompt'}`,
+        title: `需要确认 · ${sessionTitle}`,
+        body,
+        hostId,
+        sessionId: u.sessionId,
+        sessionTitle,
+        agent: meta ? meta.agent : u.agent,
+        worktreeId: meta ? meta.worktreeId : u.workspaceId,
+        worktreeSelector: meta ? meta.worktreeSelector : '',
+        worktreeName: meta ? meta.worktreeName : '',
+        worktreePath: meta ? meta.worktreePath : '',
+        repoName: meta ? meta.repoName : ''
+      }).catch(() => {});
+    } else if (prevStatus === 'working' && u.status === 'idle' && u.turnOutcome !== 'cancelled') {
+      // 2. Task completed (working -> idle)
+      const body = u.preview.length > 0 ? u.preview : 'Agent 已完成任务，点击查看回复';
+      notifySvc.publishAgentNotification({
+        eventKind: 'completed',
+        dedupeKey: `done:${u.sessionId}`,
+        title: `任务已完成 · ${sessionTitle}`,
+        body,
+        hostId,
+        sessionId: u.sessionId,
+        sessionTitle,
+        agent: meta ? meta.agent : u.agent,
+        worktreeId: meta ? meta.worktreeId : u.workspaceId,
+        worktreeSelector: meta ? meta.worktreeSelector : '',
+        worktreeName: meta ? meta.worktreeName : '',
+        worktreePath: meta ? meta.worktreePath : '',
+        repoName: meta ? meta.repoName : ''
+      }).catch(() => {});
+    } else if (prevStatus === 'working' && u.status === 'error') {
+      // 3. Task failed / error
+      const body = u.preview.length > 0 ? u.preview : '任务执行出现异常，点击查看详情';
+      notifySvc.publishAgentNotification({
+        eventKind: 'error',
+        dedupeKey: `err:${u.sessionId}`,
+        title: `任务异常 · ${sessionTitle}`,
+        body,
+        hostId,
+        sessionId: u.sessionId,
+        sessionTitle,
+        agent: meta ? meta.agent : u.agent,
+        worktreeId: meta ? meta.worktreeId : u.workspaceId,
+        worktreeSelector: meta ? meta.worktreeSelector : '',
+        worktreeName: meta ? meta.worktreeName : '',
+        worktreePath: meta ? meta.worktreePath : '',
+        repoName: meta ? meta.repoName : ''
+      }).catch(() => {});
+    }
+
+    // If app is in background and all working tasks finished, release continuous task after a short grace window
+    if (this.isAppBackgrounded && !this.hasActiveWorkingSessions() && notifySvc.isBackgroundKeepAliveActive()) {
+      notifySvc.scheduleStopBackgroundKeepAlive(4000);
+      this.clearPauseAfterIdleTimer();
+      this.pauseAfterIdleTimerId = setTimeout(() => {
+        this.pauseAfterIdleTimerId = -1;
+        if (this.isAppBackgrounded && !this.hasActiveWorkingSessions() && this.activeRpc !== null) {
+          this.activeRpc.setAppBackgrounded(true, false);
+        }
+      }, 4500);
+    }
+  }
+
+  private handleRemoteNotificationEvent(hostId: string, evt: OrcaRemoteNotificationEvent): void {
+    // Only act on completion / needs-input / attention / bell events
+    const state = evt.agentState.toLowerCase();
+    const isAttention = state === 'attention' || state === 'waiting' || state === 'permission' ||
+      state === 'approval' || state === 'question' || state === 'needs-input';
+    const isCompleted = state === 'done' || state === 'completed' || state === 'idle' ||
+      evt.source === 'agent-task-complete' || evt.source === 'terminal-bell';
+    if (!isAttention && !isCompleted) {
+      return;
+    }
+    const meta = evt.sessionId.length > 0 ? this.sessionMetaById.get(evt.sessionId) : undefined;
+    const sessionTitle = (meta && meta.title.length > 0) ? meta.title : evt.title;
+    const dedupeKey = evt.sessionId.length > 0
+      ? (isAttention ? `attn:${evt.sessionId}:prompt` : `done:${evt.sessionId}`)
+      : `remote:${evt.notificationId}:${evt.title}`;
+
+    LocalNotificationService.getInstance().publishAgentNotification({
+      eventKind: isAttention ? 'attention' : 'completed',
+      dedupeKey,
+      title: evt.title.length > 0 ? evt.title : (isAttention ? `需要确认 · ${sessionTitle}` : `任务已完成 · ${sessionTitle}`),
+      body: evt.body.length > 0 ? evt.body : (isAttention ? 'Agent 正在等待你的确认' : 'Agent 已完成任务'),
+      hostId,
+      sessionId: evt.sessionId,
+      sessionTitle,
+      agent: meta ? meta.agent : 'Agent',
+      worktreeId: meta ? meta.worktreeId : evt.worktreeId,
+      worktreeSelector: meta ? meta.worktreeSelector : '',
+      worktreeName: meta ? meta.worktreeName : '',
+      worktreePath: meta ? meta.worktreePath : '',
+      repoName: meta ? meta.repoName : ''
+    }).catch(() => {});
   }
 
   /**
@@ -134,6 +491,8 @@ export class HostSessionManager {
     if (this.activeHostId !== hostId) {
       this.disconnectActive();
     } else if (this.activeRpc !== null) {
+      this.detachMonitorConnListener();
+      this.stopGlobalNotificationMonitor();
       this.activeRpc.disconnect();
       this.activeRpc = null;
     }
@@ -163,7 +522,7 @@ export class HostSessionManager {
     const rpc = new OrcaRpcClient(host);
     rpc.setAutoReconnect(true);
     if (this.isAppBackgrounded) {
-      rpc.setAppBackgrounded(true);
+      rpc.setAppBackgrounded(true, LocalNotificationService.getInstance().isBackgroundKeepAliveActive());
     }
     const bootListener: ConnectionListener = {
       onLog: (line: string) => {
@@ -180,6 +539,10 @@ export class HostSessionManager {
       this.activeHostId = host.id;
       this.activeRpc = rpc;
       this.activeHostRecord = host;
+
+      // Start global notification & background keep-alive monitor (and re-attach on auto-reconnect)
+      this.startGlobalNotificationMonitor(rpc, host.id);
+      this.attachMonitorConnListener(rpc, host.id);
 
       // Run status.get + relay refresh + lastConnected persistence in background so workspace list loads immediately
       this.refreshHostMetadataInBackground(rpc, host);
@@ -232,6 +595,9 @@ export class HostSessionManager {
   }
 
   disconnectActive(): void {
+    this.detachMonitorConnListener();
+    this.stopGlobalNotificationMonitor();
+    LocalNotificationService.getInstance().stopBackgroundKeepAlive().catch(() => {});
     if (this.activeRpc !== null) {
       this.activeRpc.disconnect();
       this.activeRpc = null;

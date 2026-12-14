@@ -2,6 +2,10 @@
 
 1:1 HarmonyOS NEXT (Stage 模型 / ArkTS) 复刻版 Orca 手机客户端，采用 **ArkTS 原生壳 + ArkWeb 承载官方 Mobile Web Shell** 架构，完整对齐 `stablyai/orca` 协议。
 
+## UI 原型与审核
+
+在浏览器打开 [静态交互原型](prototype/index.html)，或参考 [原型审核入口与操作说明](prototype/README.md)。涉及 UI 或交互的改动，先更新原型并审核，审核通过后再实现 ArkTS。详见 [仓库协作规则](AGENTS.md)。
+
 ## 已实现的核心能力
 
 - **配对与深链 (`orca://pair`)**：支持华为 Scan Kit 扫码（真机）、剪贴板一键粘贴、自定义 Endpoint（模拟器联调）、Ed25519 设备密钥注册（`pairing.registerDeviceKey`）与 Ticket 交换降级（`pairing.exchangeTicket`）。

@@ -134,12 +134,39 @@ export class MarkdownParser {
           const closeParen = input.indexOf(')', closeBracket + 2);
           if (closeParen > closeBracket + 2) {
             const label = input.slice(i + 1, closeBracket);
-            const url = input.slice(closeBracket + 2, closeParen).trim();
+            let url = input.slice(closeBracket + 2, closeParen).trim();
+            if (url.startsWith('<') && url.endsWith('>') && url.length > 2) {
+              url = url.slice(1, url.length - 1).trim();
+            }
             flushPlain();
             out.push({ kind: 'link', text: label, url });
             i = closeParen + 1;
             continue;
           }
+        }
+      }
+
+      // Bare file:// URL (e.g. file:///C:/path/to/report.html)
+      if (ch === 'f' && input.slice(i, i + 7).toLowerCase() === 'file://') {
+        let end = i + 7;
+        while (end < len) {
+          const c = input.charAt(end);
+          if (' \t\r\n)]}>"\'，。；、！？）'.indexOf(c) >= 0) {
+            break;
+          }
+          end += 1;
+        }
+        if (end > i + 7) {
+          const rawFileUrl = input.slice(i, end);
+          const cleanPart = rawFileUrl.split('#')[0].split('?')[0];
+          const slashIdx = Math.max(cleanPart.lastIndexOf('/'), cleanPart.lastIndexOf('\\'));
+          const shortLabel = slashIdx >= 0 && slashIdx + 1 < cleanPart.length
+            ? cleanPart.slice(slashIdx + 1)
+            : rawFileUrl;
+          flushPlain();
+          out.push({ kind: 'link', text: shortLabel, url: rawFileUrl });
+          i = end;
+          continue;
         }
       }
 

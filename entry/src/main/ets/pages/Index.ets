@@ -1,6 +1,7 @@
 import { router } from '@kit.ArkUI';
 import { HostStore, PairedHostRecord } from '../storage/HostStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
+import { LocalNotificationService } from '../services/LocalNotificationService';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 
 @Entry
@@ -11,6 +12,7 @@ struct Index {
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
   @State hosts: PairedHostRecord[] = [];
   @StorageLink('pendingPairUri') @Watch('onPendingPairUri') pendingPairUri: string = '';
+  @StorageLink('pendingNotificationChatJson') @Watch('onPendingNotifyChat') pendingNotificationChatJson: string = '';
   private listScroller: ListScroller = new ListScroller();
 
   private theme(): ThemePalette {
@@ -20,7 +22,14 @@ struct Index {
   onPageShow(): void {
     this.reloadHosts();
     this.checkPendingPairUri();
+    LocalNotificationService.getInstance().consumePendingNotificationNavigation('');
     this.prewarmMostRecentHost();
+  }
+
+  onPendingNotifyChat(): void {
+    if (this.pendingNotificationChatJson.length > 0) {
+      LocalNotificationService.getInstance().consumePendingNotificationNavigation('');
+    }
   }
 
   private prewarmMostRecentHost(): void {

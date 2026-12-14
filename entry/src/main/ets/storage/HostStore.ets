@@ -36,6 +36,8 @@ const PREFS_DEVICE_STORE_NAME = 'orca_device_store_v1';
 const KEY_HOSTS_JSON = 'hosts_v1';
 const KEY_COLOR_SCHEME = 'color_scheme';
 const KEY_PREFER_NATIVE_UI = 'prefer_native_ui';
+const KEY_NOTIFICATIONS_ENABLED = 'notifications_enabled';
+const KEY_BG_KEEP_ALIVE_ENABLED = 'bg_keep_alive_enabled';
 
 export class HostStore {
   private static instance: HostStore | null = null;
@@ -143,6 +145,34 @@ export class HostStore {
   async setPreferNativeUi(preferNative: boolean): Promise<void> {
     const prefs = this.ensureHostPrefs();
     prefs.putSync(KEY_PREFER_NATIVE_UI, preferNative ? 'native' : 'web');
+    await prefs.flush();
+  }
+
+  getNotificationsEnabled(): boolean {
+    if (!this.hostPrefs) {
+      return true;
+    }
+    const v = this.hostPrefs.getSync(KEY_NOTIFICATIONS_ENABLED, '1') as string;
+    return v !== '0';
+  }
+
+  async setNotificationsEnabled(enabled: boolean): Promise<void> {
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_NOTIFICATIONS_ENABLED, enabled ? '1' : '0');
+    await prefs.flush();
+  }
+
+  getBackgroundKeepAliveEnabled(): boolean {
+    if (!this.hostPrefs) {
+      return true;
+    }
+    const v = this.hostPrefs.getSync(KEY_BG_KEEP_ALIVE_ENABLED, '1') as string;
+    return v !== '0';
+  }
+
+  async setBackgroundKeepAliveEnabled(enabled: boolean): Promise<void> {
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_BG_KEEP_ALIVE_ENABLED, enabled ? '1' : '0');
     await prefs.flush();
   }
 

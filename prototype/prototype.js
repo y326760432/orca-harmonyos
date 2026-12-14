@@ -1,0 +1,1537 @@
+'use strict';
+
+const app = document.getElementById('app');
+const overlay = document.getElementById('overlay');
+const toastRegion = document.getElementById('toast');
+const notificationBanner = document.getElementById('notification-banner');
+const params = new URLSearchParams(location.search);
+const notificationPreview = params.get('notify');
+const notificationStorageKey = 'orca-ui-notification-settings';
+const notificationSettings = loadNotificationSettings();
+const hosts = params.get('scenario') === 'empty' ? [] : demoHosts.slice();
+const workspaceStates = new Map();
+const conversations = new Map();
+const viewPositions = new Map();
+const attachmentsById = new Map();
+const openDetails = new Set();
+const terminalScroll = new Map();
+const statuses = { working: '进行中', attention: '待确认', idle: '空闲', sleeping: '休眠', error: '异常' };
+const filters = { all: '全部', chat: '对话', terminal: '终端', active: '进行中' };
+const sessionOperationLabels = {
+  rename: { success: '已重命名会话', failure: '重命名失败' },
+  delete: { success: '已删除会话', failure: '删除失败' }
+};
+let sequence = 0;
+let toastTimer;
+let sheet = '';
+let sheetTrigger;
+let projectForm;
+let directoryBrowser;
+let createSession;
+let sessionAction;
+let sessionPress;
+let suppressLongPressClick = false;
+let cacheStatus = '';
+let notificationHint = '';
+let pendingNotificationPermission;
+let notificationBannerTimer;
+let swipeOpen = '';
+let swipeStart;
+let ignoreHostClickUntil = 0;
+let pair = newPair();
+let previewState = { source: false, wrap: true };
+let route = routeFromLocation();
+let depth = 0;
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>'"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]);
+}
+
+function button(label, action, classes = '', attributes = '') {
+  const binding = action ? `type="button" data-action="${action}"` : 'type="submit"';
+  return `<button ${binding} class="btn ${classes}" ${attributes}>${escapeHtml(label)}</button>`;
+}
+
+function valueAttribute(value) {
+  return `data-value="${escapeHtml(value)}"`;
+}
+
+function backButton(text = '‹') {
+  return button(text, 'back', text === '‹' ? 'icon round back' : '', 'aria-label="返回"');
+}
+
+function spinner(small = false) {
+  return `<span class="spinner${small ? ' small' : ''}" aria-hidden="true"></span>`;
+}
+
+function loading(text) {
+  return `<div class="center-state" role="status">${spinner()}<p class="muted">${escapeHtml(text)}</p></div>`;
+}
+
+function panelHeader(title, classes = 'plain-bar') {
+  return `<header class="topbar ${classes}">${backButton('返回')}<h1>${title}</h1></header>`;
+}
+
+function sheetHeader(title, subtitle = '', cancel = '取消') {
+  return `<header class="row spread"><div class="grow"><h2 id="overlay-title">${title}</h2>
+    ${subtitle ? `<p class="muted">${escapeHtml(subtitle)}</p>` : ''}</div>${button(cancel, 'dismiss', 'sm')}</header>`;
+}
+
+function toast(message) {
+  clearTimeout(toastTimer);
+  if (overlay.open && toastRegion.parentElement !== overlay) overlay.append(toastRegion);
+  toastRegion.textContent = message;
+  toastTimer = setTimeout(() => { toastRegion.textContent = ''; }, 1900);
+}
+
+async function copyText(value, message = '已复制到剪贴板') {
+  try {
+    await navigator.clipboard.writeText(value);
+  } catch {
+    const temp = document.createElement('textarea');
+    temp.value = value;
+    temp.style.cssText = 'position:fixed;opacity:0';
+    app.append(temp);
+    temp.select();
+    const copied = document.execCommand('copy');
+    temp.remove();
+    if (!copied) {
+      toast('复制失败，请选中文字后复制');
+      return;
+    }
+  }
+  toast(message);
+}
+
+function savedTheme() {
+  try { return localStorage.getItem('orca-ui-theme'); } catch { return null; }
+}
+
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('orca-ui-theme', theme); } catch { /* Keep the theme in this tab. */ }
+}
+
+function routeFromLocation() {
+  const [page, hostId, sessionId, fileId] = location.hash.slice(1).split('/');
+  if (page === 'settings' || page === 'pair') return { page };
+  if (['workspace', 'chat', 'preview'].includes(page) && hosts.some(host => host.id === hostId)) {
+    if (page === 'workspace') return { page, hostId };
+    const workspace = getWorkspace(hostId);
+    if (!Object.hasOwn(workspace.sessions, sessionId)) return { page: 'workspace', hostId };
+    if (page === 'preview' && Object.hasOwn(demoFiles, fileId)) return { page, hostId, sessionId, fileId };
+    return { page: 'chat', hostId, sessionId };
+  }
+  return { page: 'hosts' };
+}
+
+function routePath(target = route) {
+  return [target.page, target.hostId, target.sessionId, target.fileId].filter(Boolean).join('/');
+}
+
+function rememberView() {
+  const scroll = app.querySelector('[data-scroll]');
+  if (scroll) viewPositions.set(routePath(), scroll.scrollTop);
+}
+
+function prepareRoute(next) {
+  if (next.page === 'pair' && route.page !== 'pair') pair = newPair();
+  if (next.page === 'preview' && routePath(next) !== routePath()) previewState = { source: false, wrap: true };
+  if (next.page === 'settings' && route.page !== 'settings') notificationHint = '';
+  route = next;
+}
+
+function navigate(next, replace = false) {
+  rememberView();
+  if (overlay.open) closeSheet();
+  prepareRoute(next);
+  if (!replace) depth += 1;
+  history[replace ? 'replaceState' : 'pushState']({ orcaDepth: depth }, '', `#${routePath()}`);
+  render({ restore: true });
+}
+
+function goBack() {
+  if (overlay.open) {
+    dismissSheet();
+    return;
+  }
+  if (depth > 0) {
+    history.back();
+    return;
+  }
+  const { page, hostId, sessionId } = route;
+  if (page === 'preview') navigate({ page: 'chat', hostId, sessionId }, true);
+  else if (page === 'chat') navigate({ page: 'workspace', hostId }, true);
+  else if (page !== 'hosts') navigate({ page: 'hosts' }, true);
+}
+
+window.addEventListener('popstate', () => {
+  rememberView();
+  if (overlay.open) closeSheet();
+  const next = routeFromLocation();
+  depth = history.state?.orcaDepth ?? 0;
+  prepareRoute(next);
+  render({ restore: true });
+});
+
+function activeHost() {
+  return hosts.find(host => host.id === route.hostId);
+}
+
+function getWorkspace(hostId = route.hostId) {
+  if (!workspaceStates.has(hostId)) {
+    const host = hosts.find(item => item.id === hostId);
+    const groups = demoGroups.map(group => ({ ...group, path: joinPath(host.root, group.name), sessions: group.sessions.slice() }));
+    const sessions = Object.fromEntries(Object.entries(demoSessions).map(([id, session]) => [id, { kind: 'chat', ...session }]));
+    const phase = params.get('scenario') === 'offline' ? 'error' : 'ready';
+    workspaceStates.set(hostId, { groups, sessions, query: '', filter: 'all', phase, refreshing: false, logs: false });
+  }
+  return workspaceStates.get(hostId);
+}
+
+function getConversation(target = route) {
+  const key = `${target.hostId}/${target.sessionId}`;
+  if (!conversations.has(key)) {
+    const session = getWorkspace(target.hostId).sessions[target.sessionId];
+    conversations.set(key, {
+      phase: session.status === 'error' ? 'error' : 'ready', working: session.status === 'working',
+      older: target.sessionId === 'codex', olderLoaded: false, raw: false, draft: '', pending: [], messages: [],
+      terminal: [], approval: '', answers: { pages: [], pace: '', other: '' }, questionDone: false,
+      singleAnswer: '', statusHint: '', sending: false, turn: 0
+    });
+  }
+  return conversations.get(key);
+}
+
+function render({ restore = false, bottom = false, keep = false } = {}) {
+  const previous = app.querySelector('[data-scroll]');
+  const previousTop = previous?.scrollTop ?? 0;
+  app.innerHTML = views[route.page]();
+  app.dataset.page = route.page;
+  const current = app.querySelector('[data-scroll]');
+  const position = restore ? viewPositions.get(routePath()) : undefined;
+  if (current) {
+    if (bottom) current.scrollTop = current.scrollHeight;
+    else if (position !== undefined) current.scrollTop = position;
+    else if (keep) current.scrollTop = previousTop;
+    else if (route.page === 'chat') current.scrollTop = current.scrollHeight;
+    else if (route.page === 'preview') scrollToLine();
+  }
+  if (route.page === 'chat') updateComposer();
+}
+
+function renderHosts() {
+  const cards = hosts.map(host => {
+    const revealed = swipeOpen === host.id;
+    return `<div class="swipe-row${revealed ? ' is-open' : ''}">
+      <button type="button" class="host-card card row" data-action="host" ${valueAttribute(host.id)}>
+        <span class="grow"><span class="row"><i class="dot"></i><strong class="ellipsis">${escapeHtml(host.name)}</strong></span>
+          <span class="endpoint muted ellipsis">${escapeHtml(host.endpoint)}</span>
+          <span class="row tags"><span class="chip blue">Ed25519</span>${host.relay ? '<span class="chip green">Cloud Relay 已就绪</span>' : ''}</span>
+        </span><small class="muted">${host.last}</small>
+      </button>${revealed ? `<button type="button" class="delete-host" data-action="delete-host" ${valueAttribute(host.id)}>删除</button>` : ''}</div>`;
+  }).join('');
+  return `<header class="topbar home-bar"><div class="grow"><h1>Orca</h1><p>HarmonyOS 客户端</p></div>
+    ${button('设置', 'settings')}${button('+ 配对', 'pair', 'primary')}</header>
+    ${cards ? `<section class="plain-body scroll host-list" data-scroll aria-label="已配对主机">${cards}</section>` : `<div class="scroll stack">
+      <section class="host-empty card"><h2>未配对桌面主机</h2><p class="muted">在桌面端 Orca 中打开「Settings → Mobile」，扫码或粘贴配对码即可通过端到端加密（E2EE v2）连接工作区。</p>
+      ${button('扫码或粘贴配对码', 'pair', 'primary xl fill')}</section></div>`}`;
+}
+
+function renderSettings() {
+  const theme = document.documentElement.dataset.theme;
+  return `${panelHeader('设置', 'plain-bar settings-bar')}
+    <div class="plain-body scroll stack settings-content" data-scroll>
+      <section class="card settings-card"><h2>外观主题</h2><div class="choice-row">
+        ${['dark', 'light'].map(value => button(value === 'dark' ? '深色模式' : '浅色模式', 'theme', `md${value === theme ? ' primary' : ''}`, `${valueAttribute(value)} aria-pressed="${value === theme}"`)).join('')}
+      </div></section>
+      ${renderNotificationSettings()}
+      <section class="card settings-card"><h2>本地缓存管理</h2><p>清理本地预览图片缓存与临时上传文件，不影响已配对主机与对话记录。</p>
+        ${button('清除本地缓存', 'clear-cache', 'danger md fill')}${cacheStatus ? `<span class="info" role="status">${cacheStatus}</span>` : ''}
+      </section>
+      <section class="card settings-card settings-protocol"><h2>协议与版本</h2><p>加密协议：Orca E2EE v2 (X25519 + HKDF-SHA256 + XSalsa20-Poly1305)</p>
+        <p>设备认证：Ed25519 Device Key / Pairing Ticket</p><p>界面引擎：HarmonyOS NEXT 原生 ArkUI 对话界面</p>
+      </section>
+    </div>`;
+}
+
+function loadNotificationSettings() {
+  const defaults = { enabled: true, keepAlive: true, granted: false };
+  if (notificationPreview === 'granted') return { ...defaults, granted: true };
+  if (notificationPreview === 'ungranted') return defaults;
+  try {
+    const saved = JSON.parse(localStorage.getItem(notificationStorageKey));
+    return { enabled: saved?.enabled !== false, keepAlive: saved?.keepAlive !== false, granted: saved?.granted === true };
+  } catch { return defaults; }
+}
+
+function saveNotificationSettings() {
+  if (notificationPreview === 'granted' || notificationPreview === 'ungranted') return;
+  try { localStorage.setItem(notificationStorageKey, JSON.stringify(notificationSettings)); } catch { /* Keep this tab's settings. */ }
+}
+
+function renderNotificationSwitch(name, title, description, checked, disabled = false) {
+  return `<div class="row notification-setting"><div class="grow">
+    <h3 id="${name}-title">${title}</h3><p id="${name}-hint">${description}</p></div>
+    <button type="button" class="notification-switch" role="switch" data-action="${name}" aria-checked="${checked}"
+      aria-labelledby="${name}-title" aria-describedby="${name}-hint" ${disabled ? 'disabled' : ''}></button></div>`;
+}
+
+function renderNotificationSettings() {
+  const { enabled, keepAlive, granted } = notificationSettings;
+  return `<section class="card settings-card notification-settings" aria-labelledby="notification-settings-title">
+    <header class="row notification-heading"><h2 class="grow" id="notification-settings-title">任务通知与后台提醒</h2>
+      ${granted ? '<span class="notification-permission">系统通知已开启</span>' : '<button type="button" class="notification-permission" data-action="authorize-notifications" aria-label="未授权，申请系统通知权限">未授权</button>'}</header>
+    ${renderNotificationSwitch('task-notifications', '任务完成 / 需确认本地推送', 'Agent 完成任务、发起审批或提问时弹出横幅提醒，点击直达对应对话', enabled)}
+    <hr class="notification-divider">
+    ${renderNotificationSwitch('background-keep-alive', '按需后台保活监听', '切到其他应用且有任务运行时保持连接，全部完成后自动释放以省电', keepAlive, !enabled)}
+    <div class="row notification-buttons">
+      ${granted ? '' : button('授权通知权限', 'authorize-notifications', 'blue')}
+      ${button('发送测试通知', 'test-notification', 'blue-soft')}
+    </div>${notificationHint ? `<p class="info" role="status">${notificationHint}</p>` : ''}
+  </section>`;
+}
+
+function renderNotificationFeedback(focusAction) {
+  render({ keep: true });
+  app.querySelector(`[data-action="${focusAction}"]`)?.focus({ preventScroll: true });
+}
+
+function requestNotificationPermission(intent) {
+  if (notificationSettings.granted) {
+    finishNotificationPermission(intent, true);
+    return;
+  }
+  pendingNotificationPermission = intent;
+  openSheet('notification-permission', `<section class="permission-modal">
+    <h2 id="overlay-title">允许 Orca 发送通知？</h2><div class="choice-row">
+    ${button('不允许', 'resolve-notification-permission', 'md', valueAttribute('deny'))}
+    ${button('允许', 'resolve-notification-permission', 'blue md', valueAttribute('allow'))}</div></section>`);
+}
+
+function resolveNotificationPermission(granted) {
+  const intent = pendingNotificationPermission;
+  closeSheet();
+  finishNotificationPermission(intent, granted);
+}
+
+function finishNotificationPermission(intent, granted) {
+  notificationSettings.granted = granted;
+  saveNotificationSettings();
+  if (intent === 'enable') {
+    notificationHint = granted ? '已开启任务完成与确认提醒' : '系统通知权限未开启，请在手机「设置 → 通知 → Orca」中允许横幅与提醒';
+    renderNotificationFeedback('task-notifications');
+  } else if (intent === 'test') {
+    notificationHint = granted ? '测试通知已发送，请查看顶部横幅或通知栏' : '发送失败：请先在系统设置中允许 Orca 发送通知';
+    renderNotificationFeedback('test-notification');
+    if (granted) showTestNotificationBanner();
+    toast(granted ? '测试通知已发送' : '通知权限未开启');
+  } else {
+    notificationHint = granted ? '系统通知权限已开启' : '请前往手机「设置 → 通知 → Orca」手动开启允许通知与横幅';
+    renderNotificationFeedback(granted ? 'test-notification' : 'authorize-notifications');
+    toast(granted ? '通知权限已授权' : '未获得系统通知权限');
+  }
+}
+
+function toggleTaskNotifications() {
+  notificationSettings.enabled = !notificationSettings.enabled;
+  saveNotificationSettings();
+  if (notificationSettings.enabled) {
+    renderNotificationFeedback('task-notifications');
+    requestNotificationPermission('enable');
+  } else {
+    notificationHint = '已关闭本地通知提醒';
+    renderNotificationFeedback('task-notifications');
+  }
+}
+
+function toggleBackgroundKeepAlive() {
+  notificationSettings.keepAlive = !notificationSettings.keepAlive;
+  saveNotificationSettings();
+  renderNotificationFeedback('background-keep-alive');
+  toast(notificationSettings.keepAlive ? '已开启按需后台保活' : '已关闭后台保活');
+}
+
+function dismissNotificationBanner() {
+  clearTimeout(notificationBannerTimer);
+  notificationBanner.replaceChildren();
+}
+
+function showTestNotificationBanner() {
+  clearTimeout(notificationBannerTimer);
+  notificationBanner.innerHTML = `<button type="button" data-action="dismiss-notification-banner" aria-label="关闭 Orca 测试通知">
+    <small>Orca · 已完成</small><strong>Orca 本地通知已开启</strong>
+    <span>当 Agent 完成任务或需要你手动确认时，你将第一时间收到此类横幅提醒。</span></button>`;
+  notificationBannerTimer = setTimeout(dismissNotificationBanner, 4500);
+}
+
+function newPair() {
+  return { code: '', endpoint: '', busy: false, status: '', error: '', logs: [] };
+}
+
+function renderPair() {
+  return `${panelHeader('配对桌面主机')}
+    <div class="scroll plain-body" data-scroll>
+      <form id="pair-form" class="pair-form stack">
+        <div class="choice-row">${button('扫码配对 (真机)', 'scan', 'primary lg')}${button('粘贴剪贴板', 'paste', 'lg')}</div>
+        <label class="field">配对码 / orca://pair 链接<textarea id="pair-code" class="input" placeholder="粘贴桌面 Orca → Settings → Mobile 中的配对码或 orca://pair?code=...">${escapeHtml(pair.code)}</textarea></label>
+        <label class="field endpoint-label">自定义 Endpoint（可选，模拟器联调本机可填 ws://&lt;宿主机IP&gt;:6768）
+          <input id="pair-endpoint" class="input" value="${escapeHtml(pair.endpoint)}" placeholder="留空则使用配对码内默认地址"></label>
+        ${button(pair.busy ? '正在连接与握手...' : '连接并配对', '', 'green xl fill', `id="pair-submit"${pair.busy || !pair.code.trim() ? ' disabled' : ''}`)}
+        ${pair.status ? `<p class="info" role="status">${pair.status}</p>` : ''}
+        ${pair.error ? `<p class="error" role="alert">${pair.error}</p>` : ''}
+        ${pair.logs.length ? `<div class="logs"><small class="muted">握手日志</small><pre>${pair.logs.join('\n')}</pre></div>` : ''}
+      </form>
+    </div>`;
+}
+
+function submitPair() {
+  if (!pair.code.trim() || pair.busy) return;
+  const attempt = pair;
+  attempt.busy = true;
+  attempt.status = '正在解析配对码...';
+  attempt.error = '';
+  attempt.logs = ['[09:41:02] 正在解析配对信息'];
+  const validCode = /^(?:orca:\/\/pair\?code=)?ORCA-DEMO$/i.test(attempt.code.trim());
+  let validEndpoint = true;
+  if (attempt.endpoint.trim()) {
+    try { validEndpoint = ['ws:', 'wss:'].includes(new URL(attempt.endpoint.trim()).protocol); } catch { validEndpoint = false; }
+  }
+  render({ keep: true });
+  setTimeout(() => {
+    if (route.page !== 'pair' || pair !== attempt) return;
+    if (!validCode || !validEndpoint) {
+      attempt.busy = false;
+      attempt.status = '';
+      attempt.error = validCode ? '配对失败：Endpoint 应使用 ws:// 或 wss://' : '配对失败：无法解析配对码';
+      attempt.logs.push('[09:41:03] 配对终止');
+      render({ keep: true });
+      return;
+    }
+    attempt.status = '正在建立加密连接...';
+    attempt.logs.push('[09:41:03] WebSocket 已连接', '[09:41:03] E2EE v2 握手完成');
+    render({ keep: true });
+    setTimeout(() => {
+      if (route.page !== 'pair' || pair !== attempt) return;
+      if (!hosts.some(host => host.id === 'mac')) hosts.unshift(demoHosts[0]);
+      navigate({ page: 'workspace', hostId: 'mac' }, true);
+    }, 450);
+  }, 500);
+}
+
+function renderWorkspace() {
+  const host = activeHost();
+  const workspace = getWorkspace();
+  const ready = workspace.phase === 'ready';
+  const connection = ready ? `已连接 · ${host.relay ? 'Cloud Relay' : '局域网'}` : workspace.phase === 'loading' ? '连接中...' : '已断开';
+  const header = `<header class="topbar">${backButton()}<div class="grow"><h1 class="ellipsis">${host.name}</h1>
+    <p class="row"><i class="dot tiny ${ready ? '' : 'state-attention'}"></i>${connection}</p></div>
+    ${ready ? button('+ 项目', 'add-project', 'green-soft round') : ''}
+    <button class="btn icon round" type="button" data-action="refresh-workspace" aria-label="刷新" ${workspace.refreshing ? 'disabled' : ''}>${workspace.refreshing ? spinner(true) : '↻'}</button></header>`;
+  if (workspace.phase === 'error') return `${header}<div class="center-state"><h2>连接桌面主机失败</h2><p class="error">桌面主机连接已断开，请检查网络。</p>${button('重新连接', 'refresh-workspace', 'primary lg')}</div>`;
+  if (!ready) return `${header}<div class="center-state">${spinner()}<p class="muted">正在建立加密连接...</p>
+    ${button(workspace.logs ? '隐藏日志' : '查看连接日志', 'connection-logs', 'sm')}
+    ${workspace.logs ? '<div class="logs"><pre>[09:41:02] 正在连接桌面主机\n[09:41:03] 正在同步工作区</pre></div>' : ''}</div>`;
+  return `${header}<div class="host-tools">
+    <input id="workspace-search" class="input search" value="${escapeHtml(workspace.query)}" placeholder="搜索工作区、分支或会话..." aria-label="搜索工作区、分支或会话">
+    <div id="workspace-filters" class="row filters" aria-label="会话筛选">${renderFilters(workspace)}</div>
+    </div><section id="workspaces" class="scroll workspaces" data-scroll aria-label="工作区和会话">${renderGroups(workspace)}</section>`;
+}
+
+function renderFilters(workspace) {
+  const sessions = workspace.groups.flatMap(group => group.sessions.map(id => workspace.sessions[id]));
+  const unread = sessions.filter(session => session.unread).length;
+  const pills = Object.entries(filters).map(([key, label]) => {
+    const text = key === 'all' ? `${label} (${sessions.length})` : label;
+    return `<button type="button" class="filter" aria-pressed="${workspace.filter === key}" data-action="filter" ${valueAttribute(key)}>${text}</button>`;
+  }).join('');
+  return pills + (unread ? `<button type="button" class="filter mark-all-read" data-action="mark-all-read">全部已读 (${unread})</button>` : '');
+}
+
+function renderGroups(workspace) {
+  const query = workspace.query.trim().toLowerCase();
+  const result = workspace.groups.map(group => {
+    const groupMatches = [group.name, group.branch].some(value => value.toLowerCase().includes(query));
+    const sessions = group.sessions.filter(id => {
+      const session = workspace.sessions[id];
+      const mode = workspace.filter;
+      if (mode === 'active' && !['working', 'attention'].includes(session.status)) return false;
+      if (['chat', 'terminal'].includes(mode) && session.kind !== mode) return false;
+      const agentTitle = agents[sessionAgentKey(session.agent)]?.title ?? '';
+      return groupMatches || [session.title, session.preview, session.agent, agentTitle].some(value => value.toLowerCase().includes(query));
+    });
+    if (!sessions.length && !(workspace.filter === 'all' && groupMatches)) return '';
+    return `<article class="card worktree"><header class="row group-bar">
+      <button type="button" class="row grow group-toggle" data-action="toggle-group" ${valueAttribute(group.id)} aria-expanded="${!group.collapsed}">
+        <span class="muted">${group.collapsed ? '▸' : '▾'}</span><span class="grow"><span class="row"><strong class="ellipsis">${escapeHtml(group.name)}</strong>
+          ${group.branch ? `<span class="chip blue">${escapeHtml(group.branch)}</span>` : ''}</span><span class="muted ellipsis path">${escapeHtml(group.path)}</span></span></button>
+      ${button('+ 新建', 'new-session', 'sm green-soft', `${valueAttribute(group.id)} aria-label="在 ${escapeHtml(group.name)} 新建会话"`)}</header>
+      ${group.collapsed ? '' : sessions.length ? `<div class="sessions">${sessions.map(id => renderSession(id, workspace.sessions[id])).join('')}</div>`
+        : '<p class="muted group-empty">当前工作区还没有打开的会话，点右上角「+ 新建」开始对话</p>'}
+      </article>`;
+  }).join('');
+  return result || `<div class="center-state"><h2 class="secondary-text">暂无匹配的会话</h2><p class="muted">点击右上角「+ 项目」添加工作区，或点刷新图标同步最新会话列表。</p>
+    ${button('+ 新增项目', 'add-project', 'blue md')}</div>`;
+}
+
+function renderSession(id, session) {
+  const terminal = session.kind === 'terminal';
+  const stateClass = `state-${session.status}`;
+  return `<button type="button" class="session${session.unread ? ' is-unread' : ''}" data-action="open-session" ${valueAttribute(id)} aria-keyshortcuts="Shift+F10">
+    <span class="row"><i class="dot ${stateClass}"></i><strong class="grow ellipsis">${escapeHtml(session.title)}</strong>
+      ${session.unread ? '<span class="session-unread">未读</span>' : ''}<time class="muted">${session.updated}</time></span>
+    ${session.preview ? `<span class="preview muted">${escapeHtml(session.preview)}</span>` : ''}
+    <span class="row tags"><span class="chip ${terminal ? 'purple' : 'blue'}">${terminal ? '终端对话' : '原生对话'}</span>
+    ${renderSessionAgent(session.agent)}<span class="state ${stateClass}">${statuses[session.status]}</span></span>
+  </button>`;
+}
+
+function sessionAgentKey(name) {
+  const type = name.trim().toLowerCase();
+  return type === 'ant' || type === 'agy' ? 'antigravity' : type;
+}
+
+function renderSessionAgent(name) {
+  const key = sessionAgentKey(name);
+  if (!Object.hasOwn(agents, key)) return '';
+  const { title, icon } = agents[key];
+  const label = escapeHtml(title);
+  return `<span class="chip session-agent" role="img" aria-label="${label}" title="${label}">
+    <img class="${key === 'codex' ? 'codex-logo' : ''}" src="${icon}" alt=""></span>`;
+}
+
+function refreshSessionList(workspace, focusId) {
+  const filterBar = app.querySelector('#workspace-filters');
+  const filterScroll = filterBar.scrollLeft;
+  filterBar.innerHTML = renderFilters(workspace);
+  filterBar.scrollLeft = filterScroll;
+  app.querySelector('#workspaces').innerHTML = renderGroups(workspace);
+  const focus = focusId && app.querySelector(`.session[data-value="${focusId}"]`);
+  (focus || filterBar.querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+}
+
+function refreshWorkspace() {
+  const hostId = route.hostId;
+  const workspace = getWorkspace();
+  if (workspace.refreshing) return;
+  if (workspace.phase === 'error') workspace.phase = 'loading';
+  workspace.refreshing = true;
+  render({ keep: true });
+  setTimeout(() => {
+    workspace.refreshing = false;
+    workspace.phase = 'ready';
+    if (route.page === 'workspace' && route.hostId === hostId) render({ keep: true });
+  }, 750);
+}
+
+function renderChat() {
+  const workspace = getWorkspace();
+  const session = workspace.sessions[route.sessionId];
+  const group = workspace.groups.find(item => item.sessions.includes(route.sessionId));
+  const chat = getConversation();
+  const terminal = session.kind === 'terminal';
+  const status = chat.phase === 'error' ? '连接断开 · 重连中' : chat.working ? 'Agent 思考中...' : `${group?.name || '工作区'} · ${group?.branch || session.agent}`;
+  const header = `<header class="topbar compact-bar">${backButton()}<div class="grow"><h1 class="ellipsis">${escapeHtml(session.title)}</h1>
+    <p class="row"><i class="dot tiny ${chat.phase === 'error' ? 'state-error' : chat.working ? '' : 'state-chat'}"></i><span class="ellipsis">${escapeHtml(status)}</span></p></div>
+    ${terminal ? button(chat.raw ? '对话' : '终端', 'terminal-mode', 'sm purple') : ''}</header>`;
+  let body;
+  if (chat.phase === 'loading') body = loading('正在同步会话内容...');
+  else if (chat.phase === 'error') body = `<div class="center-state"><h2>无法加载会话</h2><p class="error">连接已断开，无法同步会话内容</p>${button('重试', 'retry-chat', 'primary md')}</div>`;
+  else if (terminal && chat.raw) body = `<pre class="scroll terminal-raw" data-scroll>${escapeHtml(['Orca terminal · workspace', '$ build', 'BUILD SUCCESSFUL', ...chat.terminal, '$'].join('\n'))}</pre>`;
+  else body = `<section class="scroll stream" data-scroll aria-label="消息记录"><div class="messages">${renderConversation(chat, terminal)}</div></section>`;
+  const quick = terminal && chat.phase === 'ready' ? `<div class="quick-actions" aria-label="终端快捷键">${Object.entries(terminalActions).map(([key, [label]]) =>
+    button(label, 'terminal-key', `sm${key === 'interrupt' ? ' danger' : ''}`, valueAttribute(key))).join('')}</div>` : '';
+  return `${header}${body}${quick}${renderComposer(chat, terminal)}`;
+}
+
+function details(key) {
+  const groupKey = `${route.hostId}/${route.sessionId}/${key}`;
+  return `data-detail="${groupKey}" ${openDetails.has(groupKey) ? 'open' : ''}`;
+}
+
+function renderConversation(chat, terminal) {
+  let initial = '';
+  if (route.sessionId === 'codex') {
+    initial = `${chat.older ? button(chat.older === 'loading' ? '正在加载...' : '加载更早消息', 'older', 'sm blue-soft history', chat.older === 'loading' ? 'disabled' : '') : ''}
+      ${chat.olderLoaded ? assistant('<p>我会先检查项目中的文档和源文件。</p>', '09:36') : ''}
+      ${userMessage({ text: '帮我检查当前文件预览的交互。', time: '09:38' })}
+      ${processCard(false)}
+      ${assistant(fileReviewMessage(), '09:39')}
+      ${userMessage({ text: '附件在会话里也可以点开吗？', time: '09:40', attachments: [exampleAttachment(sampleImage)] })}
+      <details class="reasoning collapse" ${details('reasoning')}><summary class="row spread">思考过程（点击展开）<span class="toggle"></span></summary><p>核对图片缩略图、文件附件和消息中的链接行为。</p></details>
+      ${assistant(`<p>可以。点图片可全屏查看，点下方附件可打开文件预览。</p>${attachmentChip(exampleAttachment(sampleFile))}`, '09:41')}`;
+  } else if (route.sessionId === 'review') {
+    initial = `${userMessage({ text: '请整理需要审核的页面和交互。', time: '09:36' })}
+      ${assistant('<p>先确认审核范围，再继续整理工作区和会话状态。</p>', '09:37')}
+      ${approvalCard(chat)}${singleQuestionCard(chat)}${questionCard(chat)}`;
+  } else if (route.sessionId === 'running') {
+    initial = `${userMessage({ text: '请梳理工作区列表的交互状态。', time: '09:40' })}${processCard(chat.working)}`;
+  } else if (terminal) {
+    initial = `${userMessage({ text: 'build', time: '09:27' })}
+      ${assistant('<p>构建任务执行完成。</p>', '09:27')}${outputCard('initial-output', 'BUILD SUCCESSFUL\n等待下一条指令...')}`;
+  } else if (route.sessionId === 'failed') {
+    initial = assistant('<p>已重新连接桌面主机，会话同步完成。</p>', '09:41');
+  }
+  if (!initial && !chat.messages.length) initial = `<div class="empty-chat"><h2>开始一段新对话</h2><p class="muted">在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。</p></div>`;
+  const messages = chat.messages.map(item => {
+    if (item.type === 'user') return userMessage(item);
+    if (item.type === 'output') return outputCard(item.id, item.text);
+    return assistant(`<p>${escapeHtml(item.text)}</p>`, item.time);
+  }).join('');
+  const pending = chat.working && (route.sessionId !== 'running' || chat.messages.length)
+    ? `<p class="card pending-turn row muted">${spinner(true)}<small>Agent 正在生成回复...</small></p>` : '';
+  return `${initial}${messages}${pending}`;
+}
+
+function linkToFile(id, label) {
+  const { hostId, sessionId } = route;
+  return `<a href="#preview/${hostId}/${sessionId}/${id}" data-action="open-file" ${valueAttribute(id)}>${escapeHtml(label)}</a>`;
+}
+
+function exampleAttachment(attachment) {
+  const id = `sample-${attachment.kind}`;
+  if (!attachmentsById.has(id)) attachmentsById.set(id, { id, ...attachment });
+  return attachmentsById.get(id);
+}
+
+function attachmentChip(attachment) {
+  return `<button class="attachment-chip" type="button" data-action="open-attachment" ${valueAttribute(attachment.id)}>
+    ${glyph('file')}<span class="grow"><span class="ellipsis">${escapeHtml(attachment.name)}</span><small>${attachment.size}</small></span></button>`;
+}
+
+function userMessage(message) {
+  const images = (message.attachments || []).filter(item => item.kind === 'image');
+  const files = (message.attachments || []).filter(item => item.kind !== 'image');
+  const time = `<span class="msg-meta">${message.delivery ? `${message.delivery} · ` : ''}${message.time}</span>`;
+  return `<article class="user-turn" aria-label="用户消息">${images.length ? `<div class="image-grid${images.length === 1 ? ' single' : ''}">${images.map(item => `<button class="image-link" type="button" aria-label="预览图片 ${escapeHtml(item.name)}" data-action="open-attachment" ${valueAttribute(item.id)}><img src="${escapeHtml(item.url)}" alt="${escapeHtml(item.name)}"></button>`).join('')}</div>` : ''}
+    ${files.length || message.text ? `<div class="bubble">${files.map(attachmentChip).join('')}${message.text ? `<p>${escapeHtml(message.text)}</p>` : ''}${time}</div>` : time}</article>`;
+}
+
+function assistant(content, time) {
+  return `<article class="assistant" aria-label="Agent 消息"><div class="markdown">${content}</div>
+    <footer class="row spread msg-meta"><time>${time}</time><button class="text-btn" type="button" data-action="copy-message">复制</button></footer></article>`;
+}
+
+function fileReviewMessage() {
+  return `<p>已核对文件预览交互，可以直接打开以下示例。</p>
+    <ul><li>${linkToFile('readme', 'README.md')}，查看 Markdown 渲染与源码。</li>
+      <li>${linkToFile('html', 'preview.html')}，在页面预览和源码间切换。</li>
+      <li>${linkToFile('code', 'NativeChatPage.ets:12–15')}，定位并高亮对应代码行。</li></ul>
+    <blockquote>从文件预览返回后，仍可继续查看当前会话。</blockquote>
+    <div class="code-block"><header>text</header><pre>README.md → 渲染 / 源码
+NativeChatPage.ets → 换行 / 横滚</pre></div>
+    <p>${linkToFile('missing', 'missing.md')} 可查看文件读取失败时的反馈。</p>`;
+}
+
+function outputCard(id, content) {
+  return `<details class="output collapse" ${details(id)}><summary class="row spread">输出详情<span class="toggle"></span></summary><pre>${escapeHtml(content)}</pre></details>`;
+}
+
+function processCard(running) {
+  const title = running ? '正在检查工作区…' : '已完成文件检查';
+  const stepState = running ? 'state-attention' : 'state-working';
+  return `<details class="process collapse" ${details('process')}><summary class="row">
+      ${running ? spinner(true) : '<strong class="success-mark">✓</strong>'}<span class="grow ellipsis">${title}</span><span>3 步</span><span class="toggle"></span></summary>
+    <div><details class="step" ${details('process-plan')}><summary class="row"><i class="dot tiny state-idle"></i><span class="step-name">思考</span><span class="grow ellipsis">梳理需要检查的界面</span><span class="toggle"></span></summary>
+      <div class="step-content"><p>先查看页面结构，再核对各类文件链接的交互。</p></div></details>
+    <details class="step" ${details('process-read')}><summary class="row"><i class="dot tiny state-working"></i><span class="step-name">读取文件</span><span class="grow ellipsis mono">README.md</span><span class="toggle"></span></summary>
+      <div class="step-content"><pre>README.md
+已读取文件内容</pre></div></details>
+    <details class="step" ${details('process-check')}><summary class="row"><i class="dot tiny ${stepState}"></i><span class="step-name">检查</span><span class="grow ellipsis mono">NativeChatPage.ets</span>${running ? '<span>执行中</span>' : ''}<span class="toggle"></span></summary>
+      <div class="step-content"><pre>${running ? '正在查看文件预览入口' : '已核对文件预览入口'}</pre></div></details></div></details>`;
+}
+
+function approvalCard(chat) {
+  return `<section class="card approval"><h2 class="row"><i class="dot ${chat.approval ? '' : 'state-attention'}"></i>是否允许读取工作区目录？</h2>
+    <pre>读取 orca-harmonyos 工作区目录</pre>${chat.approval ? '<p class="resolved">✓ 已确认处理</p>' : `<div class="row approval-options">
+      ${button('允许', 'approval', 'green', valueAttribute('accepted'))}${button('拒绝', 'approval', 'danger', valueAttribute('rejected'))}</div>`}</section>`;
+}
+
+function questionOption(label, detail, key, selected) {
+  return `<button type="button" class="question-option" data-action="question-option" ${valueAttribute(key)} aria-pressed="${selected}">${label}${detail ? `<small>${detail}</small>` : ''}</button>`;
+}
+
+function singleQuestionCard(chat) {
+  return `<section class="card question"><h2>Agent 提问</h2><p>先审核哪部分？</p>${chat.singleAnswer ? '<p class="resolved">✓ 已回答</p>'
+    : `${questionOption('会话界面', '查看消息、输入栏和附件操作', 'single:chat', false)}${questionOption('主机与工作区', '查看配对、搜索与项目管理', 'single:host', false)}`}</section>`;
+}
+
+function countAnswers(chat) {
+  return Number(chat.answers.pages.length > 0) + Number(Boolean(chat.answers.pace || chat.answers.other.trim()));
+}
+
+function questionCard(chat) {
+  const count = countAnswers(chat);
+  return `<form id="question-form" class="card question"><header class="row spread"><h2>Agent 提问</h2>
+    ${chat.questionDone ? '' : `<small class="muted">共 2 题 · <span id="answer-count">已选 ${count}/2</span></small>`}</header>
+    ${chat.questionDone ? '<p>确认原型审核范围与顺序</p><p class="resolved">✓ 已回答</p>' : `<fieldset class="question-field"><legend>1. 审核哪些页面？ <span class="chip blue">多选</span></legend>
+      ${questionOption('工作区', '', 'pages:workspace', chat.answers.pages.includes('workspace'))}${questionOption('文件预览', '', 'pages:preview', chat.answers.pages.includes('preview'))}</fieldset>
+    <fieldset class="question-field"><legend>2. 怎样安排审核？</legend>${questionOption('一起审核', '', 'pace:together', chat.answers.pace === 'together')}
+      ${questionOption('分步审核', '', 'pace:split', chat.answers.pace === 'split')}
+      <input id="question-other" class="input" aria-label="其他自定义回答" placeholder="其他自定义回答（可选）..." value="${escapeHtml(chat.answers.other)}"></fieldset>
+    ${button(`提交回答 (${count}/2)`, '', 'blue md fill', `id="submit-answers"${count < 2 ? ' disabled' : ''}`)}`}</form>`;
+}
+
+function renderComposer(chat, terminal) {
+  const ready = chat.phase === 'ready';
+  return `<footer class="composer">${chat.pending.length ? `<div class="attachment-tray" aria-label="待发送附件">${chat.pending.map(item => `<div class="attachment-chip">${item.kind === 'image' ? `<img src="${escapeHtml(item.url)}" alt="">` : glyph('file')}<span class="grow"><span class="ellipsis">${escapeHtml(item.name)}</span><small>${item.uploading ? '上传中 45%' : item.size}</small></span>
+    <button class="remove" type="button" data-action="remove-attachment" ${valueAttribute(item.id)} aria-label="移除 ${escapeHtml(item.name)}" ${chat.sending ? 'disabled' : ''}>✕</button></div>`).join('')}</div>` : ''}
+    ${chat.statusHint ? `<p class="info send-feedback" role="status">${chat.statusHint}</p>` : ''}
+    <form class="row" id="composer-form" data-terminal="${terminal}">
+      ${button('+', 'attachments', 'round md add', `aria-label="添加附件"${!ready || chat.sending ? ' disabled' : ''}`)}
+      <textarea class="input grow" rows="1" id="chat-input" aria-label="${terminal ? '终端指令' : '消息'}" placeholder="${terminal ? '输入指令或消息发送给终端...' : '发消息给 Agent...'}">${escapeHtml(chat.draft)}</textarea>
+      ${button('发送', '', 'round md send blue', 'id="send-message" disabled')}</form></footer>`;
+}
+
+function updateComposer() {
+  const composer = app.querySelector('#composer-form');
+  if (!composer) return;
+  const chat = getConversation();
+  const input = composer.querySelector('#chat-input');
+  input.style.height = '40px';
+  input.style.height = `${Math.min(112, Math.max(40, input.scrollHeight + 2))}px`;
+  const hasDraft = Boolean(chat.draft.trim() || chat.pending.length);
+  const stop = composer.dataset.terminal !== 'true' && chat.working && !hasDraft;
+  const send = composer.querySelector('#send-message');
+  send.disabled = chat.phase !== 'ready' || chat.sending || (!hasDraft && !stop);
+  send.classList.toggle('stop', stop);
+  send.textContent = chat.sending ? '...' : stop ? '停止' : '发送';
+}
+
+function chatIsOpen(target) {
+  return route.page === 'chat' && routePath(route) === routePath(target);
+}
+
+function updateSession(target, changes) {
+  const session = getWorkspace(target.hostId).sessions[target.sessionId];
+  if (session) Object.assign(session, changes);
+}
+
+function retryChat() {
+  const target = route;
+  const chat = getConversation();
+  chat.phase = 'loading';
+  render();
+  setTimeout(() => {
+    chat.phase = 'ready';
+    updateSession(target, { status: 'idle' });
+    if (chatIsOpen(target)) render();
+  }, 550);
+}
+
+function loadOlder() {
+  const target = route;
+  const chat = getConversation();
+  chat.older = 'loading';
+  render({ keep: true });
+  setTimeout(() => {
+    chat.older = false;
+    chat.olderLoaded = true;
+    if (chatIsOpen(target)) render({ keep: true });
+  }, 450);
+}
+
+function currentTime() {
+  return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
+
+function terminalMessage(chat, text) {
+  chat.terminal.push(text);
+  chat.messages.push({ type: 'output', id: `output-${++sequence}`, text });
+}
+
+function submitMessage() {
+  const target = route;
+  const chat = getConversation();
+  const terminal = getWorkspace().sessions[target.sessionId].kind === 'terminal';
+  if (chat.phase !== 'ready' || chat.sending) return;
+  if (!chat.draft.trim() && !chat.pending.length) {
+    if (!terminal && chat.working) {
+      chat.turn += 1;
+      chat.working = false;
+      chat.messages.forEach(item => { if (item.type === 'user') item.delivery = ''; });
+      updateSession(target, { status: 'idle' });
+      render({ bottom: true });
+      toast('已停止当前回复');
+    }
+    return;
+  }
+  const text = chat.draft.trim();
+  const files = chat.pending.slice();
+  if (files.length) {
+    chat.sending = true;
+    chat.pending.forEach(file => { file.uploading = true; });
+    chat.statusHint = '正在上传附件...';
+    render({ bottom: true });
+    setTimeout(() => finishSend(target, chat, terminal, text, files), 520);
+  } else finishSend(target, chat, terminal, text, files);
+}
+
+function finishSend(target, chat, terminal, text, files) {
+  const wasWorking = chat.working;
+  const message = { type: 'user', text, time: currentTime(), attachments: files, delivery: wasWorking ? '排队中' : '' };
+  chat.messages.push(message);
+  chat.pending = [];
+  chat.draft = '';
+  chat.sending = false;
+  chat.statusHint = '';
+  if (terminal) {
+    if (text) chat.terminal.push(`$ ${text}`);
+    terminalMessage(chat, '指令已发送到终端');
+  } else chat.working = true;
+  updateSession(target, { preview: text || files.map(item => item.name).join('、'), status: terminal ? 'idle' : 'working', updated: '刚刚' });
+  if (chatIsOpen(target)) render({ bottom: true });
+  if (terminal) return;
+  const turn = ++chat.turn;
+  setTimeout(() => {
+    if (chat.turn !== turn) return;
+    chat.working = false;
+    chat.messages.forEach(item => { if (item.type === 'user') item.delivery = ''; });
+    chat.messages.push({ type: 'assistant', text: files.length ? '已收到附件。你可以点击消息中的附件查看预览。' : '已收到消息，我会继续检查并汇报结果。', time: currentTime() });
+    updateSession(target, { status: 'idle' });
+    if (chatIsOpen(target)) {
+      const stream = app.querySelector('[data-scroll]');
+      const following = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 40;
+      const inputFocused = document.activeElement === app.querySelector('#chat-input');
+      render({ bottom: following, keep: !following });
+      if (inputFocused) app.querySelector('#chat-input').focus({ preventScroll: true });
+    }
+  }, 1600);
+}
+
+function renderFilePreview() {
+  const file = demoFiles[route.fileId];
+  const failed = file.kind === 'error';
+  const ready = !failed && !previewState.loading;
+  const switchable = ['markdown', 'html'].includes(file.kind);
+  const isCode = file.kind === 'code' || previewState.source;
+  const path = file.lines ? `${file.path} · L${file.lines.join('–L')}` : file.path;
+  const header = `<header class="topbar compact-bar preview-bar">${backButton()}<div class="grow"><h1 class="ellipsis">${escapeHtml(file.name)}</h1><p class="ellipsis" title="${escapeHtml(path)}">${escapeHtml(path)}</p></div>
+    ${ready && switchable ? button(previewState.source ? file.kind === 'html' ? '预览' : '渲染' : '源码', 'preview-source', 'sm blue-soft') : ''}
+    ${ready && isCode ? button(previewState.wrap ? '横滚' : '换行', 'preview-wrap', 'sm') : ''}${ready ? button('复制', 'preview-copy', 'sm') : ''}</header>`;
+  if (previewState.loading) return `${header}${loading('正在读取文件内容...')}`;
+  if (failed) return `${header}<div class="center-state"><h2>无法打开文件预览</h2><p class="error">${escapeHtml(file.error || `找不到文件 ${file.path}`)}</p><div class="row">
+    ${button('重试', 'preview-retry', 'primary md')}${button('复制路径', 'preview-path', 'md')}</div></div>`;
+  if (isCode) {
+    const lines = file.source.split('\n').map((line, i) => {
+      const number = i + 1;
+      const marked = file.lines && number >= file.lines[0] && number <= file.lines[1];
+      return `<div class="code-line${marked ? ' marked' : ''}"><span class="number">${number}</span><span class="line-text">${escapeHtml(line) || ' '}</span></div>`;
+    }).join('');
+    return `${header}${file.lines || file.truncated ? `<div class="row preview-strip">${file.truncated ? '<span class="grow muted">文件较大，仅展示前段内容</span>' : ''}${file.lines ? button(`定位 L${file.lines.join('–L')}`, 'preview-line', 'sm blue-soft') : ''}</div>` : ''}
+      <section class="scroll code-view${previewState.wrap ? '' : ' no-wrap'}" data-scroll aria-label="文件源码"><div class="code-lines">${lines}</div></section>`;
+  }
+  if (file.kind === 'html') return `${header}<iframe class="scroll html-preview" title="HTML 文件预览" sandbox srcdoc="${escapeHtml(file.source)}"></iframe>`;
+  return `${header}<article class="scroll preview-render markdown" data-scroll><h2>Orca HarmonyOS Client</h2><p>这是 Orca 的 HarmonyOS 客户端。</p><h3>界面与交互</h3>
+    <ul><li>在主机列表配对桌面主机。</li><li>在工作区搜索、筛选和打开会话。</li><li>从会话打开文件预览。</li></ul>
+    <h3>文件预览</h3><p>查看 ${linkToFile('html', '示例页面')} 或 ${linkToFile('code', 'NativeChatPage.ets:12–15')}。</p>
+    <blockquote>此文档用于演示 Markdown 渲染及文件链接。</blockquote></article>`;
+}
+
+function scrollToLine() {
+  const first = app.querySelector('.code-line.marked');
+  if (!first) return;
+  const scroller = app.querySelector('.code-view');
+  const offset = first.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  scroller.scrollTop = Math.max(0, offset - scroller.clientHeight / 3);
+}
+
+function retryFile() {
+  const view = previewState;
+  view.loading = true;
+  render();
+  setTimeout(() => {
+    view.loading = false;
+    if (route.page === 'preview' && view === previewState) render();
+  }, 550);
+}
+
+function openSheet(type, content) {
+  if (!overlay.open) sheetTrigger = document.activeElement;
+  sheet = type;
+  overlay.innerHTML = content;
+  overlay.dataset.sheet = type;
+  if (!toastRegion.isConnected) overlay.append(toastRegion);
+  if (!overlay.open) overlay.showModal();
+  else (overlay.querySelector('[autofocus]') || overlay.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
+}
+
+function closeSheet() {
+  if (!overlay.open) return;
+  overlay.close();
+  if (toastRegion.parentElement === overlay) overlay.after(toastRegion);
+  overlay.replaceChildren();
+  delete overlay.dataset.sheet;
+  if (sheet.startsWith('session-')) sessionAction = undefined;
+  if (sheet === 'notification-permission') pendingNotificationPermission = undefined;
+  sheet = '';
+  sheetTrigger?.focus({ preventScroll: true });
+}
+
+function dismissSheet() {
+  if (sheet.startsWith('session-') && sessionAction?.busy) return;
+  if (sheet === 'directory') showProjectSheet();
+  else if (sheet === 'notification-permission') resolveNotificationPermission(false);
+  else closeSheet();
+}
+
+function openSessionActions(id, trigger) {
+  const session = getWorkspace().sessions[id];
+  if (overlay.open || !session) return;
+  trigger.focus({ preventScroll: true });
+  sessionAction = { id, hostId: route.hostId, name: session.title, busy: false };
+  showSessionActions();
+}
+
+function showSessionActions() {
+  const { id, hostId } = sessionAction;
+  const workspace = getWorkspace(hostId);
+  const session = workspace.sessions[id];
+  const group = workspace.groups.find(item => item.sessions.includes(id));
+  const subtitle = [group?.name, group?.branch, session.agent].filter(Boolean).join(' · ');
+  openSheet('session-actions', `<section class="sheet session-sheet">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <header><h2 class="ellipsis" id="overlay-title">${escapeHtml(session.title)}</h2><p class="muted ellipsis">${escapeHtml(subtitle)}</p></header>
+    ${button('重命名', 'rename-session', 'session-option')}
+    ${session.kind === 'chat' ? button('删除会话', 'delete-session', 'session-option danger') : ''}
+    ${button('标记未读', 'mark-session-unread', 'session-option')}
+  </section>`);
+}
+
+function showSessionRename() {
+  const { name, busy } = sessionAction;
+  openSheet('session-rename', `<form class="session-modal" id="session-rename-form">
+    <h2 id="overlay-title">重命名会话</h2>
+    <input id="session-name" class="input" aria-label="新的会话名称" placeholder="输入新的会话名称..." value="${escapeHtml(name)}" ${busy ? 'disabled' : 'autofocus'}>
+    <div class="choice-row">${button('取消', 'dismiss', '', busy ? 'disabled' : '')}
+    ${button(busy ? '保存中...' : '保存', '', 'blue', `id="session-rename-confirm"${busy || !name.trim() ? ' disabled' : ''}`)}</div>
+  </form>`);
+}
+
+function showSessionDelete() {
+  const { id, hostId, busy } = sessionAction;
+  const title = getWorkspace(hostId).sessions[id].title;
+  openSheet('session-delete', `<section class="session-modal" aria-describedby="session-delete-description">
+    <h2 id="overlay-title">删除会话记录</h2>
+    <p id="session-delete-description">确定要永久删除会话「${escapeHtml(title)}」吗？该操作无法撤销。</p>
+    <div class="choice-row">${button('取消', 'dismiss', '', busy ? 'disabled' : '')}
+    ${button(busy ? '删除中...' : '确认删除', 'confirm-delete-session', 'delete-confirm', busy ? 'disabled' : '')}</div>
+  </section>`);
+}
+
+function changeSession(operation, showDialog) {
+  const target = sessionAction;
+  if (!target || target.busy) return;
+  const workspace = getWorkspace(target.hostId);
+  const session = workspace.sessions[target.id];
+  if (operation === 'delete' && session.kind !== 'chat') return;
+  const title = target.name.trim();
+  if (operation === 'rename' && !title) return;
+  target.busy = true;
+  showDialog();
+  setTimeout(() => {
+    if (sessionAction !== target) return;
+    target.busy = false;
+    const labels = sessionOperationLabels[operation];
+    if (params.get('scenario') === 'session-action-error') {
+      showDialog();
+      toast(`${labels.failure}：桌面主机暂时无法处理请求`);
+      return;
+    }
+    if (operation === 'rename') session.title = title;
+    else {
+      const group = workspace.groups.find(item => item.sessions.includes(target.id));
+      group.sessions = group.sessions.filter(id => id !== target.id);
+      delete workspace.sessions[target.id];
+      conversations.delete(`${target.hostId}/${target.id}`);
+    }
+    closeSheet();
+    refreshSessionList(workspace, target.id);
+    toast(labels.success);
+  }, 450);
+}
+
+function markSessionUnread() {
+  const target = sessionAction;
+  if (!target || target.busy) return;
+  const workspace = getWorkspace(target.hostId);
+  const session = workspace.sessions[target.id];
+  session.unread = true;
+  closeSheet();
+  refreshSessionList(workspace, target.id);
+  toast(params.get('scenario') === 'session-action-error' ? '同步未读状态失败' : '已标为未读');
+}
+
+function markAllSessionsRead() {
+  const workspace = getWorkspace();
+  for (const group of workspace.groups) {
+    group.sessions.forEach(id => { workspace.sessions[id].unread = false; });
+  }
+  refreshSessionList(workspace);
+  toast(params.get('scenario') === 'session-action-error' ? '同步已读失败：桌面主机暂时无法处理请求' : '已全部标为已读');
+}
+
+function pathSeparator(path) {
+  return /^[a-z]:/i.test(path) ? '\\' : '/';
+}
+
+function baseName(path) {
+  return path.split(/[\\/]+/).filter(Boolean).at(-1) || path;
+}
+
+function joinPath(parent, name) {
+  return `${parent.replace(/[\\/]+$/, '')}${pathSeparator(parent)}${name}`;
+}
+
+function projectText(label, key, placeholder, browse = false) {
+  return `<div class="field"><label for="${key}">${label}</label><div class="row">
+    <input class="input grow" id="${key}" data-project-field="${key}" value="${escapeHtml(projectForm[key])}" placeholder="${placeholder}">
+    ${browse ? button('浏览', 'browse', 'blue-soft md') : ''}</div></div>`;
+}
+
+function showProjectSheet() {
+  const mode = projectForm.mode;
+  const modes = { existing: '已有目录', create: '新建项目', clone: '克隆仓库' };
+  const submit = { existing: '添加项目', create: '创建项目', clone: '克隆并添加' };
+  let fields;
+  if (mode === 'existing') fields = projectText('主机目录路径', 'existingPath', '/Users/.../project', true) + projectText('显示名称（可选）', 'displayName', '留空默认使用目录名');
+  else if (mode === 'create') fields = `${projectText('项目名称', 'name', '例如 my-app')}${projectText('父目录路径', 'parentPath', '/Users/.../projects', true)}
+    <div class="field"><span>项目类型</span><div class="choice-row">${Object.entries({ git: 'Git 仓库', folder: '普通文件夹' }).map(([kind, label]) =>
+      button(label, 'project-kind', `md${kind === projectForm.kind ? ' blue-soft' : ''}`, `${valueAttribute(kind)} aria-pressed="${kind === projectForm.kind}"`)).join('')}</div></div>`;
+  else fields = projectText('Git 仓库地址', 'cloneUrl', 'https://github.com/owner/repo.git') + projectText('保存目录', 'destination', '/Users/.../projects', true) + projectText('目录名称（可选）', 'folderName', '留空默认使用仓库名');
+  openSheet('project', `<form id="project-form" class="sheet">${sheetHeader('新增项目', `添加到主机 ${activeHost().name}`)}
+    <div class="mode-tabs" aria-label="新增项目方式">${Object.entries(modes).map(([key, label]) =>
+      button(label, 'project-mode', key === mode ? 'blue' : '', `${valueAttribute(key)} aria-pressed="${key === mode}"`)).join('')}</div>
+    <div class="project-fields">${fields}</div>${projectForm.error ? `<p class="error" role="alert">${projectForm.error}</p>` : ''}
+    ${button(submit[mode], '', 'blue lg fill')}</form>`);
+}
+
+function newProject() {
+  const { root } = activeHost();
+  projectForm = { mode: 'existing', kind: 'git', existingPath: root, displayName: '', name: '', parentPath: root, cloneUrl: '', destination: root, folderName: '', error: '' };
+  showProjectSheet();
+}
+
+function projectPathKey() {
+  return { existing: 'existingPath', create: 'parentPath', clone: 'destination' }[projectForm.mode];
+}
+
+function submitProject() {
+  const form = projectForm;
+  const workspace = getWorkspace();
+  const root = form[projectPathKey()].trim();
+  const nameFromUrl = /[/:]([^/:?#]+?)(?:\.git)?\/?$/.exec(form.cloneUrl.trim())?.[1];
+  const name = form.mode === 'existing' ? form.displayName.trim() || baseName(root)
+    : form.mode === 'create' ? form.name.trim() : form.folderName.trim() || nameFromUrl;
+  if (!root || !name || (form.mode === 'clone' && !nameFromUrl)) form.error = '请填写完整的项目与目录信息';
+  else if (form.mode === 'existing' && !hostDirectories().has(root)) form.error = '找不到该主机目录';
+  else if (form.mode !== 'existing' && /[/\\]/.test(name)) form.error = '目录名称不能包含路径分隔符';
+  const path = form.mode === 'existing' ? root : joinPath(root, name || '');
+  if (!form.error && workspace.groups.some(group => group.path === path)) form.error = '该目录已添加到工作区';
+  if (form.error) {
+    showProjectSheet();
+    return;
+  }
+  workspace.groups.unshift({ id: `project-${++sequence}`, name, path, branch: form.mode === 'clone' || form.mode === 'create' && form.kind === 'git' ? 'main' : '', sessions: [] });
+  workspace.query = '';
+  workspace.filter = 'all';
+  closeSheet();
+  render();
+  toast('项目已添加');
+}
+
+function hostDirectories() {
+  const host = activeHost();
+  const windows = pathSeparator(host.root) === '\\';
+  const home = windows ? 'C:\\Users\\demo' : '/Users/demo';
+  const osRoot = windows ? 'C:\\' : '/';
+  const users = joinPath(osRoot, 'Users');
+  const orca = joinPath(home, 'orca');
+  const directories = new Map([
+    [osRoot, [users]], [users, [home]], [home, [orca]], [orca, [host.root]],
+    [host.root, [...demoGroups.map(group => joinPath(host.root, group.name)), joinPath(host.root, 'ui-review')]],
+    ['D:\\', ['D:\\Projects']], ['D:\\Projects', []], ['', ['C:\\', 'D:\\']]
+  ]);
+  for (const child of directories.get(host.root)) directories.set(child, []);
+  for (const group of getWorkspace().groups) {
+    if (!directories.has(group.path)) directories.set(group.path, []);
+    const parent = directoryParent(group.path);
+    const children = directories.get(parent);
+    if (children && !children.includes(group.path)) children.push(group.path);
+  }
+  return directories;
+}
+
+function directoryParent(path) {
+  if (!path || path === '/' || /^[a-z]:\\$/i.test(path)) return '';
+  const separator = pathSeparator(path);
+  const parent = path.slice(0, path.lastIndexOf(separator));
+  if (/^[a-z]:$/i.test(parent)) return `${parent}\\`;
+  return parent || '/';
+}
+
+function directoryCrumbs(path) {
+  if (!path) return [];
+  const parents = [path];
+  for (let parent = directoryParent(path); parent; parent = directoryParent(parent)) parents.unshift(parent);
+  return parents;
+}
+
+function startBrowse() {
+  directoryBrowser = { path: projectForm[projectPathKey()].trim() || activeHost().root, search: '' };
+  showDirectorySheet();
+}
+
+function showDirectorySheet() {
+  const { path, search } = directoryBrowser;
+  const windows = pathSeparator(activeHost().root) === '\\';
+  const directoryOk = hostDirectories().has(path);
+  const git = getWorkspace().groups.some(group => group.path === path && group.branch);
+  const crumbs = directoryCrumbs(path);
+  openSheet('directory', `<section class="sheet dir-sheet">
+    ${sheetHeader('选择主机目录', '点击文件夹逐级进入，确认后点底部「选择当前目录」', '关闭')}
+    <div class="row crumbs" aria-label="当前目录">${crumbs.map((crumb, index) => `${index ? '<span class="muted">›</span>' : ''}${button(baseName(crumb), 'dir-go', 'sm', valueAttribute(crumb))}`).join('') || '<span class="muted">所有盘符</span>'}</div>
+    <form id="dir-search-form" class="row"><input id="dir-search" class="input grow" value="${escapeHtml(search)}" aria-label="搜索当前目录文件夹或输入路径" placeholder="搜索当前目录文件夹，或输入路径跳转...">
+      ${button('跳转', '', 'sm blue-soft', 'id="dir-jump" hidden')}${button('清空', 'dir-clear', 'sm', 'id="dir-clear" hidden')}</form>
+    <div class="row dir-toolbar">${button('‹ 上一级', 'dir-go', 'sm', `${valueAttribute(directoryParent(path))}${!path || path === '/' ? ' disabled' : ''}`)}
+      ${button('主目录', 'dir-go', 'sm', valueAttribute(windows ? 'C:\\Users\\demo' : '/Users/demo'))}
+      ${windows ? button('盘符', 'dir-go', 'sm', valueAttribute('')) : ''}<small id="dir-count" class="grow muted"></small></div>
+    <div id="dir-list" class="dir-list scroll"></div>
+    <div class="dir-footer"><div class="row"><p class="grow">${escapeHtml(path || '请先点击上方盘符进入子目录')}</p>${git ? '<span class="chip green">Git 仓库</span>' : ''}</div>
+      ${button('选择当前目录', 'dir-select', 'blue lg fill', path && directoryOk ? '' : 'disabled')}</div></section>`);
+  updateDirectory();
+}
+
+function directPath(value) {
+  return /^[/~]|^[a-z]:/i.test(value);
+}
+
+function updateDirectory() {
+  const { path, search } = directoryBrowser;
+  const query = search.trim();
+  const children = hostDirectories().get(path);
+  const selected = (children || []).filter(child => baseName(child).toLowerCase().includes(query.toLowerCase()));
+  overlay.querySelector('#dir-count').textContent = query ? `匹配 ${selected.length}/${children?.length ?? 0}` : `共 ${children?.length ?? 0} 项`;
+  overlay.querySelector('#dir-jump').hidden = !directPath(query);
+  overlay.querySelector('#dir-clear').hidden = !search;
+  overlay.querySelector('#dir-list').innerHTML = !children ? '<div class="dir-state"><p class="error">找不到该主机目录</p></div>'
+    : !selected.length ? `<div class="dir-state muted"><p>${query ? '没有匹配的文件夹' : '当前目录下没有子文件夹'}</p>${query ? '' : '<small>你可以直接点击下方「选择当前目录」使用此文件夹</small>'}</div>`
+      : selected.map(child => `<button type="button" class="dir-row row" data-action="dir-go" ${valueAttribute(child)}>
+        ${glyph('folder')}<span class="grow ellipsis">${escapeHtml(baseName(child))}</span>
+        ${getWorkspace().groups.some(group => group.path === child && group.branch) ? '<span class="chip green">Git</span>' : ''}<span class="muted">›</span></button>`).join('');
+}
+
+function browseTo(path) {
+  directoryBrowser = { path, search: '' };
+  showDirectorySheet();
+}
+
+function showAgentSheet() {
+  const { group, agent } = createSession;
+  openSheet('agent', `<section class="sheet agent-sheet">${sheetHeader('新建会话', `${group.name} · ${group.branch || group.name}`)}
+    <div class="agent-list"><p class="muted">选择 Agent</p>${Object.entries(agents).map(([key, item]) => `<button type="button" class="row agent-option" data-action="agent-choice" ${valueAttribute(key)} aria-pressed="${agent === key}">
+      <img class="${key === 'codex' ? 'codex-logo' : ''}" src="${item.icon}" alt=""><span class="grow"><strong>${item.title}</strong><small class="muted">${item.summary}</small></span>${agent === key ? '<span class="info">✓</span>' : ''}</button>`).join('')}</div>
+    ${button('开始对话', 'create-session', 'blue xl fill')}</section>`);
+}
+
+function addSession() {
+  const { group, agent } = createSession;
+  const title = agents[agent].title;
+  const id = `session-${++sequence}`;
+  getWorkspace().sessions[id] = { title, kind: 'chat', agent: title, status: 'idle', preview: '', updated: '刚刚' };
+  group.sessions.unshift(id);
+  group.collapsed = false;
+  navigate({ page: 'chat', hostId: route.hostId, sessionId: id });
+}
+
+const icons = {
+  camera: '<path d="M8 5l1.5-2h5L16 5h3a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z"/><circle cx="12" cy="12" r="3.5"/>',
+  media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M3 16l5-4 4 4 4-6 5 6"/>',
+  file: '<path d="M8 13l6.5-6.5a2.1 2.1 0 113 3L10 17a3.8 3.8 0 01-5.4-5.4l8-8a5 5 0 017 7l-7.3 7.3"/>',
+  folder: '<path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>'
+};
+
+function glyph(name) {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+}
+
+function showAttachments() {
+  openSheet('attachments', `<section class="sheet attach-sheet"><h2 id="overlay-title" hidden>添加附件</h2>
+    ${Object.entries({ camera: '拍照', media: '照片 / 视频', file: '添加文件' }).map(([key, label]) => `<button type="button" class="attach-tile" data-action="pick-attachment" ${valueAttribute(key)}>${glyph(key)}${label}</button>`).join('')}</section>`);
+}
+
+function showCamera() {
+  openSheet('camera', `<section class="sheet camera-sheet">${sheetHeader('拍照', '', '关闭')}
+    <img class="camera-view" src="${sampleImage.url}" alt="相机示例画面">${button('拍摄', 'capture', 'primary lg fill')}</section>`);
+}
+
+function enqueueAttachment(attachment) {
+  const item = { ...attachment, id: `attachment-${++sequence}` };
+  attachmentsById.set(item.id, item);
+  getConversation().pending.push(item);
+}
+
+function formatSize(bytes) {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
+
+function handleFiles(event) {
+  if (route.page !== 'chat') return;
+  for (const file of event.target.files) {
+    const kind = file.type.startsWith('image/') ? 'image' : 'file';
+    enqueueAttachment({ name: file.name, kind, size: formatSize(file.size), url: kind === 'image' ? URL.createObjectURL(file) : '', localFile: kind === 'file' ? file : null });
+  }
+  event.target.value = '';
+  render({ keep: true });
+}
+
+async function openAttachment(id) {
+  const attachment = attachmentsById.get(id);
+  if (attachment.kind === 'image') {
+    openSheet('image', `<div class="lightbox"><h2 id="overlay-title" hidden>图片预览</h2><img data-action="dismiss" src="${escapeHtml(attachment.url)}" alt="${escapeHtml(attachment.name)}">
+      ${button('✕', 'dismiss', 'icon round', 'aria-label="关闭图片预览"')}</div>`);
+  } else if (attachment.fileId) actions['open-file'](attachment.fileId);
+  else if (attachment.localFile) {
+    const target = route;
+    const file = attachment.localFile;
+    const preview = { name: file.name, path: file.name, kind: 'error', error: '此格式无法在原型中预览' };
+    if (file.type.startsWith('text/') || /\.(md|txt|json|ets|js|css|html|log|csv|xml|yaml|svg)$/i.test(file.name)) {
+      const limit = 128 * 1024;
+      try {
+        preview.source = await file.slice(0, limit).text();
+        preview.kind = 'code';
+        preview.truncated = file.size > limit;
+      } catch { preview.error = '读取本地文件失败'; }
+    }
+    if (chatIsOpen(target)) {
+      attachment.fileId = `local-${id}`;
+      demoFiles[attachment.fileId] = preview;
+      actions['open-file'](attachment.fileId);
+    }
+  }
+}
+
+const views = { hosts: renderHosts, pair: renderPair, settings: renderSettings, workspace: renderWorkspace, chat: renderChat, preview: renderFilePreview };
+
+const actions = {
+  back: goBack,
+  dismiss: dismissSheet,
+  settings: () => navigate({ page: 'settings' }),
+  pair: () => navigate({ page: 'pair' }),
+  host: id => {
+    if (Date.now() < ignoreHostClickUntil) return;
+    if (swipeOpen) {
+      swipeOpen = '';
+      render({ keep: true });
+      return;
+    }
+    navigate({ page: 'workspace', hostId: id });
+  },
+  'delete-host': id => {
+    hosts.splice(hosts.findIndex(host => host.id === id), 1);
+    swipeOpen = '';
+    render({ keep: true });
+  },
+  theme: value => { setTheme(value); render({ keep: true }); },
+  'task-notifications': toggleTaskNotifications,
+  'background-keep-alive': toggleBackgroundKeepAlive,
+  'authorize-notifications': () => requestNotificationPermission('authorize'),
+  'test-notification': () => requestNotificationPermission('test'),
+  'resolve-notification-permission': value => resolveNotificationPermission(value === 'allow'),
+  'dismiss-notification-banner': dismissNotificationBanner,
+  'clear-cache': () => { cacheStatus = '已清除本地图片与临时文件缓存'; render({ keep: true }); },
+  scan: () => {
+    openSheet('scan', `<section class="sheet">${sheetHeader('扫码配对 (真机)', '相机与扫码流程以原型示例演示', '关闭')}
+      ${button('填入示例配对码', 'scan-example', 'primary lg fill')}</section>`);
+  },
+  'scan-example': () => {
+    pair.code = 'orca://pair?code=ORCA-DEMO';
+    pair.error = '';
+    pair.logs.push('[09:41:02] 扫码成功，已填入配对码');
+    closeSheet();
+    render({ keep: true });
+  },
+  paste: async () => {
+    const attempt = pair;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (route.page !== 'pair' || attempt !== pair) return;
+      if (!text.trim()) { toast('剪贴板没有文本'); return; }
+      pair.code = text.trim();
+      pair.error = '';
+      pair.logs.push('[09:41:02] 已从剪贴板读取配对码');
+      render({ keep: true });
+    } catch {
+      if (route.page === 'pair' && attempt === pair) {
+        app.querySelector('#pair-code').focus();
+        toast('请直接粘贴配对码');
+      }
+    }
+  },
+  'refresh-workspace': refreshWorkspace,
+  'connection-logs': () => { const workspace = getWorkspace(); workspace.logs = !workspace.logs; render(); },
+  filter: mode => {
+    const workspace = getWorkspace();
+    workspace.filter = mode;
+    app.querySelector('#workspace-filters').innerHTML = renderFilters(workspace);
+    app.querySelector('#workspaces').innerHTML = renderGroups(workspace);
+    app.querySelector(`[data-action="filter"][data-value="${mode}"]`).focus({ preventScroll: true });
+  },
+  'toggle-group': id => {
+    const workspace = getWorkspace();
+    const group = workspace.groups.find(item => item.id === id);
+    group.collapsed = !group.collapsed;
+    app.querySelector('#workspaces').innerHTML = renderGroups(workspace);
+    app.querySelector(`[data-action="toggle-group"][data-value="${id}"]`).focus({ preventScroll: true });
+  },
+  'open-session': id => {
+    getWorkspace().sessions[id].unread = false;
+    navigate({ page: 'chat', hostId: route.hostId, sessionId: id });
+  },
+  'rename-session': showSessionRename,
+  'mark-session-unread': markSessionUnread,
+  'mark-all-read': markAllSessionsRead,
+  'delete-session': showSessionDelete,
+  'confirm-delete-session': () => changeSession('delete', showSessionDelete),
+  'add-project': newProject,
+  'project-mode': mode => { projectForm.mode = mode; projectForm.error = ''; showProjectSheet(); },
+  'project-kind': kind => { projectForm.kind = kind; showProjectSheet(); },
+  browse: startBrowse,
+  'dir-go': browseTo,
+  'dir-clear': () => {
+    directoryBrowser.search = '';
+    const search = overlay.querySelector('#dir-search');
+    search.value = '';
+    search.focus();
+    updateDirectory();
+  },
+  'dir-select': () => {
+    projectForm[projectPathKey()] = directoryBrowser.path;
+    projectForm.error = '';
+    showProjectSheet();
+  },
+  'new-session': id => {
+    createSession = { group: getWorkspace().groups.find(group => group.id === id), agent: 'antigravity' };
+    showAgentSheet();
+  },
+  'agent-choice': agent => { createSession.agent = agent; showAgentSheet(); },
+  'create-session': addSession,
+  'retry-chat': retryChat,
+  older: loadOlder,
+  'terminal-mode': () => {
+    const chat = getConversation();
+    const key = `${routePath()}/${chat.raw}`;
+    terminalScroll.set(key, app.querySelector('[data-scroll]')?.scrollTop);
+    chat.raw = !chat.raw;
+    render({ bottom: true });
+    const saved = terminalScroll.get(`${routePath()}/${chat.raw}`);
+    if (saved !== undefined && app.querySelector('[data-scroll]')) app.querySelector('[data-scroll]').scrollTop = saved;
+  },
+  'terminal-key': key => {
+    terminalMessage(getConversation(), terminalActions[key][1]);
+    render({ bottom: true });
+    if (key === 'refresh') toast('已同步最新终端内容');
+  },
+  'copy-message': (_value, element) => copyText(element.closest('.assistant').querySelector('.markdown').innerText),
+  approval: value => { getConversation().approval = value; render({ keep: true }); },
+  'question-option': value => {
+    const chat = getConversation();
+    const [question, answer] = value.split(':');
+    if (question === 'single') chat.singleAnswer = answer;
+    else if (question === 'pages') {
+      const options = chat.answers.pages;
+      chat.answers.pages = options.includes(answer) ? options.filter(option => option !== answer) : [...options, answer];
+    } else {
+      chat.answers.pace = answer;
+      chat.answers.other = '';
+    }
+    render({ keep: true });
+    app.querySelector(`[data-action="question-option"][data-value="${value}"]`)?.focus({ preventScroll: true });
+  },
+  attachments: showAttachments,
+  'pick-attachment': kind => {
+    if (kind === 'camera') showCamera();
+    else {
+      closeSheet();
+      document.getElementById(kind === 'media' ? 'media-picker' : 'file-picker').click();
+    }
+  },
+  capture: () => {
+    enqueueAttachment(sampleImage);
+    closeSheet();
+    render({ keep: true });
+  },
+  'remove-attachment': id => {
+    const chat = getConversation();
+    const item = attachmentsById.get(id);
+    if (item.url?.startsWith('blob:')) URL.revokeObjectURL(item.url);
+    attachmentsById.delete(id);
+    chat.pending = chat.pending.filter(file => file.id !== id);
+    render({ keep: true });
+  },
+  'open-attachment': openAttachment,
+  'open-file': fileId => navigate({ page: 'preview', hostId: route.hostId, sessionId: route.sessionId, fileId }),
+  'preview-source': () => { previewState.source = !previewState.source; render(); },
+  'preview-wrap': () => { previewState.wrap = !previewState.wrap; render({ keep: true }); },
+  'preview-line': scrollToLine,
+  'preview-retry': retryFile,
+  'preview-copy': () => copyText(demoFiles[route.fileId].source, '文件内容已复制'),
+  'preview-path': () => copyText(demoFiles[route.fileId].path, '路径已复制')
+};
+
+document.addEventListener('click', event => {
+  const target = event.target.closest('[data-action]');
+  if (!target || target.disabled || (target.matches('a') && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey))) return;
+  event.preventDefault();
+  actions[target.dataset.action]?.(target.dataset.value, target);
+});
+
+document.addEventListener('click', event => {
+  if (!suppressLongPressClick) return;
+  suppressLongPressClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+
+document.addEventListener('submit', event => {
+  event.preventDefault();
+  switch (event.target.id) {
+    case 'pair-form': submitPair(); break;
+    case 'project-form': submitProject(); break;
+    case 'session-rename-form': changeSession('rename', showSessionRename); break;
+    case 'composer-form': submitMessage(); break;
+    case 'question-form': {
+      const chat = getConversation();
+      if (countAnswers(chat) === 2) { chat.questionDone = true; render({ keep: true }); }
+      break;
+    }
+    case 'dir-search-form': {
+      const query = directoryBrowser.search.trim();
+      if (directPath(query)) {
+        const windows = pathSeparator(activeHost().root) === '\\';
+        const home = windows ? 'C:\\Users\\demo' : '/Users/demo';
+        const path = query.replace(/^~(?=[/\\]|$)/, home);
+        const normalized = windows ? path.replaceAll('/', '\\') : path;
+        browseTo(normalized === '/' || /^[a-z]:\\$/i.test(normalized) ? normalized : normalized.replace(/[\\/]+$/, ''));
+      }
+      break;
+    }
+  }
+});
+
+document.addEventListener('input', event => {
+  const { id, value, dataset } = event.target;
+  if (dataset.projectField) { projectForm[dataset.projectField] = value; projectForm.error = ''; }
+  switch (id) {
+    case 'pair-code':
+      pair.code = value;
+      app.querySelector('#pair-submit').disabled = pair.busy || !pair.code.trim();
+      break;
+    case 'pair-endpoint': pair.endpoint = value; break;
+    case 'session-name':
+      sessionAction.name = value;
+      overlay.querySelector('#session-rename-confirm').disabled = !value.trim();
+      break;
+    case 'workspace-search': {
+      const workspace = getWorkspace();
+      workspace.query = value;
+      app.querySelector('#workspaces').innerHTML = renderGroups(workspace);
+      app.querySelector('#workspaces').scrollTop = 0;
+      break;
+    }
+    case 'dir-search': directoryBrowser.search = value; updateDirectory(); break;
+    case 'chat-input': getConversation().draft = value; updateComposer(); break;
+    case 'question-other': {
+      const chat = getConversation();
+      chat.answers.other = value;
+      if (value.trim()) {
+        chat.answers.pace = '';
+        app.querySelectorAll('[data-value^="pace:"]').forEach(option => option.setAttribute('aria-pressed', 'false'));
+      }
+      const count = countAnswers(chat);
+      app.querySelector('#answer-count').textContent = `已选 ${count}/2`;
+      const submit = app.querySelector('#submit-answers');
+      submit.textContent = `提交回答 (${count}/2)`;
+      submit.disabled = count < 2;
+      break;
+    }
+  }
+});
+
+overlay.addEventListener('click', event => {
+  if (event.target === overlay) dismissSheet();
+});
+overlay.addEventListener('cancel', event => {
+  event.preventDefault();
+  dismissSheet();
+});
+app.addEventListener('toggle', event => {
+  const key = event.target.dataset.detail;
+  if (key) {
+    if (event.target.open) openDetails.add(key);
+    else openDetails.delete(key);
+  }
+}, true);
+app.addEventListener('pointerdown', event => {
+  const host = event.target.closest('.host-card');
+  if (host && event.button === 0) swipeStart = { x: event.clientX, y: event.clientY, id: host.dataset.value };
+  const session = event.target.closest('.session');
+  if (!session || event.button !== 0 || !event.isPrimary) return;
+  const timer = setTimeout(() => {
+    if (!session.isConnected || overlay.open) return;
+    suppressLongPressClick = true;
+    openSessionActions(session.dataset.value, session);
+  }, 500);
+  sessionPress = { timer, id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+
+function endSessionPress(event) {
+  if (sessionPress?.id !== event.pointerId) return;
+  clearTimeout(sessionPress.timer);
+  sessionPress = undefined;
+}
+
+document.addEventListener('pointerdown', () => { suppressLongPressClick = false; }, true);
+document.addEventListener('keydown', () => { suppressLongPressClick = false; }, true);
+document.addEventListener('pointermove', event => {
+  if (sessionPress?.id === event.pointerId && Math.hypot(event.clientX - sessionPress.x, event.clientY - sessionPress.y) > 10) endSessionPress(event);
+});
+document.addEventListener('pointerup', endSessionPress);
+document.addEventListener('pointercancel', endSessionPress);
+app.addEventListener('contextmenu', event => {
+  if (event.target.closest('.session')) event.preventDefault();
+});
+
+document.addEventListener('pointerup', event => {
+  if (!swipeStart) return;
+  const dx = event.clientX - swipeStart.x;
+  const dy = event.clientY - swipeStart.y;
+  if (Math.abs(dx) > 35 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+    swipeOpen = dx < 0 ? swipeStart.id : '';
+    ignoreHostClickUntil = Date.now() + 250;
+    render({ keep: true });
+  }
+  swipeStart = undefined;
+});
+document.addEventListener('pointercancel', () => { swipeStart = undefined; });
+app.addEventListener('keydown', event => {
+  const session = event.target.closest('.session');
+  if (session && (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) {
+    event.preventDefault();
+    openSessionActions(session.dataset.value, session);
+    return;
+  }
+  const host = event.target.closest('.host-card');
+  if (!host || !['ArrowLeft', 'ArrowRight', 'Escape'].includes(event.key)) return;
+  event.preventDefault();
+  swipeOpen = event.key === 'ArrowLeft' ? host.dataset.value : '';
+  render({ keep: true });
+  app.querySelector(`.host-card[data-value="${host.dataset.value}"]`)?.focus();
+});
+document.getElementById('media-picker').addEventListener('change', handleFiles);
+document.getElementById('file-picker').addEventListener('change', handleFiles);
+
+const preferredTheme = params.get('theme') || savedTheme();
+document.documentElement.dataset.theme = preferredTheme === 'light' ? 'light' : 'dark';
+history.replaceState({ orcaDepth: 0 }, '', `#${routePath()}`);
+render({ restore: true });

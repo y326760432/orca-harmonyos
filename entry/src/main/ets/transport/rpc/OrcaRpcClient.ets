@@ -123,6 +123,7 @@ export class OrcaRpcClient {
   private autoReconnect: boolean = false;
   private manuallyDisconnected: boolean = false;
   private appBackgrounded: boolean = false;
+  private probeInFlight: boolean = false;
   private activeTransport: 'direct' | 'relay' = 'direct';
   private relayOuterReady: boolean = false;
   private activeRaceAttempts: RaceAttempt[] = [];
@@ -187,18 +188,19 @@ export class OrcaRpcClient {
     }
   }
 
-  setAppBackgrounded(backgrounded: boolean): void {
-    if (this.appBackgrounded === backgrounded) {
+  setAppBackgrounded(backgrounded: boolean, keepAliveInBackground: boolean = false): void {
+    const shouldPauseTimers = backgrounded && !keepAliveInBackground;
+    if (this.appBackgrounded === shouldPauseTimers) {
       return;
     }
-    this.appBackgrounded = backgrounded;
-    if (backgrounded) {
+    this.appBackgrounded = shouldPauseTimers;
+    if (shouldPauseTimers) {
       this.log('App backgrounded; pausing liveness & reconnect timers');
       this.clearLivenessTimer();
       this.clearReconnectTimer();
       return;
     }
-    this.log('App foregrounded; checking connection liveness');
+    this.log(backgrounded ? 'App backgrounded with keep-alive active' : 'App foregrounded; checking connection liveness');
     if (this.manuallyDisconnected) {
       return;
     }
@@ -215,10 +217,24 @@ export class OrcaRpcClient {
       return;
     }
     if (this.state === 'connected') {
+      if (this.probeInFlight) {
+        return;
+      }
+      this.probeInFlight = true;
+      const probeGen = this.generation;
       this.sendRequest('status.get', { 'probe': true } as Record<string, Object>, 5000)
+        .then(() => {
+          this.probeInFlight = false;
+        })
         .catch(() => {
-          this.log('Liveness probe failed; forcing reconnect');
-          this.forceReconnectNow();
+          this.probeInFlight = false;
+          if (this.manuallyDisconnected || this.appBackgrounded || this.generation !== probeGen) {
+            return;
+          }
+          if (this.state === 'connected' || this.state === 'disconnected' || this.state === 'reconnecting') {
+            this.log('Liveness probe failed; forcing reconnect');
+            this.forceReconnectNow();
+          }
         });
       return;
     }
@@ -232,6 +248,13 @@ export class OrcaRpcClient {
       return;
     }
     this.clearReconnectTimer();
+    this.probeInFlight = false;
+    this.closeSocketOnly();
+    this.rejectAllPending(new Error('Reconnecting'));
+    this.endAllStreams('reconnecting');
+    if (this.state !== 'disconnected') {
+      this.setState('disconnected');
+    }
     this.reconnectAttempt = 0;
     this.connect().catch(() => {
       this.scheduleReconnect();

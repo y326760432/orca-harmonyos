@@ -8,6 +8,7 @@ export struct MarkdownView {
   @StorageProp('colorScheme') colorScheme: string = 'dark';
   @Prop @Watch('onContentChange') content: string = '';
   @Prop baseFontSize: number = 15;
+  onLinkClick: (url: string, label: string) => void = () => {};
   @State private blocks: MarkdownBlock[] = [];
 
   private theme(): ThemePalette {
@@ -90,13 +91,16 @@ export struct MarkdownView {
             .fontColor(this.theme().accentSoftText)
             .decoration({ type: TextDecorationType.Underline, color: this.theme().accentSoftText })
             .fontSize(fontSize)
+            .onClick(() => {
+              this.onLinkClick(span.url, span.text);
+            })
         } else {
           Span(span.text)
             .fontWeight(forceBold ? FontWeight.Bold : FontWeight.Normal)
             .fontColor(defaultColor)
             .fontSize(fontSize)
         }
-      }, (_span: MarkdownInlineSpan, idx: number) => `${idx}_${_span.kind}_${_span.text.length}_${this.colorScheme}`)
+      }, (_span: MarkdownInlineSpan, idx: number) => `${idx}_${_span.kind}_${_span.text.length}_${_span.url.length}_${this.colorScheme}`)
     }
     .width('100%')
     .lineHeight(Math.round(fontSize * 1.55))

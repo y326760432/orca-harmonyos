@@ -34,6 +34,7 @@ export interface NativeSessionSummary {
   sessionId: string;
   terminalHandle: string;
   tabId: string;
+  paneKey: string;
   agent: string;
   status: NativeSessionStatus;
   preview: string;
@@ -86,12 +87,30 @@ export interface ChatApprovalPayload {
   selectedOptionId: string;
 }
 
+export interface ChatQuestionItem {
+  id: string;
+  question: string;
+  options: ChatPromptOption[];
+  multiSelect: boolean;
+  skippable: boolean;
+  freeTextQuestionId: string;
+  allowEmptyFreeText: boolean;
+}
+
+export interface ChatQuestionAnswerInput {
+  questionId: string;
+  optionIds: string[];
+  other?: string;
+}
+
 export interface ChatQuestionPayload {
   itemId: string;
   revision: number;
   question: string;
   questionId: string;
   options: ChatPromptOption[];
+  questions: ChatQuestionItem[];
+  hasQuestionsGroup: boolean;
   resolutionState: 'pending' | 'resolved' | 'cancelled';
   selectedOptionId: string;
   allowFreeText: boolean;
@@ -102,7 +121,42 @@ export interface ChatDiffPayload {
   patchHead: string;
 }
 
-export type ChatMessageKind = 'user' | 'assistant' | 'reasoning' | 'tool' | 'diff' | 'approval' | 'question' | 'system';
+export type ChatActivityStepCategory = 'read' | 'edit' | 'execute' | 'search' | 'think' | 'other';
+
+export interface ChatActivityStep {
+  id: string;
+  kind: 'tool' | 'reasoning';
+  state: 'running' | 'completed' | 'failed';
+  category: ChatActivityStepCategory;
+  actionLabel: string;
+  targetPreview: string;
+  fullInput: string;
+  fullOutput: string;
+  reasoningText: string;
+  timestamp: number;
+}
+
+export interface ChatActivityGroupPayload {
+  steps: ChatActivityStep[];
+  toolCount: number;
+  reasoningCount: number;
+  runningCount: number;
+  failedCount: number;
+  readCount: number;
+  editCount: number;
+  executeCount: number;
+  searchCount: number;
+  otherToolCount: number;
+  collapsedTitle: string;
+  runningTitle: string;
+  startedAt: number;
+  endedAt: number;
+  revisionSum: number;
+  contentFootprint: number;
+}
+
+export type ChatMessageKind =
+  'user' | 'assistant' | 'reasoning' | 'tool' | 'diff' | 'approval' | 'question' | 'system' | 'activity-group';
 
 export interface NativeChatItem {
   id: string;
@@ -118,6 +172,7 @@ export interface NativeChatItem {
   diff?: ChatDiffPayload;
   approval?: ChatApprovalPayload;
   question?: ChatQuestionPayload;
+  activityGroup?: ChatActivityGroupPayload;
   rawText?: string;
 }
 
@@ -146,6 +201,15 @@ export interface NativeChatRouteParams {
   terminalHandle: string;
   tabId: string;
   agent: string;
+}
+
+export interface FilePreviewRouteParams {
+  hostId: string;
+  worktreeSelector: string;
+  worktreePath: string;
+  sessionId: string;
+  url: string;
+  label: string;
 }
 
 export interface AgentSessionCursor {

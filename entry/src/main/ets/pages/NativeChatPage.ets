@@ -6,12 +6,21 @@ import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from '../tra
 import {
   AgentSessionCursor,
   AgentSessionSnapshotResult,
+  ChatActivityGroupPayload,
+  ChatActivityStep,
   ChatAttachmentChip,
   ChatPromptOption,
+  ChatQuestionAnswerInput,
+  ChatQuestionItem,
+  ChatQuestionPayload,
+  FilePreviewRouteParams,
   NativeChatItem,
   NativeChatRouteParams,
   PendingLocalAttachment
 } from '../services/OrcaModels';
+import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
+import { FilePreviewService } from '../services/FilePreviewService';
+import { LocalNotificationService } from '../services/LocalNotificationService';
 import { OrcaNativeService } from '../services/OrcaNativeService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
@@ -26,6 +35,7 @@ struct NativeChatPage {
   @StorageProp('statusBarHeightVp') statusBarHeightVp: number = 36;
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
   @StorageProp('keyboardVisible') keyboardVisible: boolean = false;
+  @StorageLink('pendingNotificationChatJson') @Watch('onPendingNotifyChat') pendingNotificationChatJson: string = '';
 
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
@@ -63,6 +73,7 @@ struct NativeChatPage {
   @State isSending: boolean = false;
   @State sendStatusHint: string = '';
   @State respondingItemId: string = '';
+  @State questionDraftRevision: number = 0;
   @State fullScreenImageUri: string = '';
 
   private listScroller: Scroller = new Scroller();
@@ -74,6 +85,8 @@ struct NativeChatPage {
   private oldestCursor: AgentSessionCursor | null = null;
   private deviceClientId: string = 'harmonyos-native';
   private rawAgentItems: Map<string, NativeChatItem> = new Map();
+  private questionSelectedOptions: Map<string, string[]> = new Map();
+  private questionOtherText: Map<string, string> = new Map();
 
   // Terminal streaming state
   private terminalActiveReplyId: string = '';
@@ -110,16 +123,30 @@ struct NativeChatPage {
     }
 
     this.initSession();
+    LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
   }
 
   aboutToDisappear(): void {
+    LocalNotificationService.getInstance().setActiveChatSession('');
     this.clearTerminalFlushTimer();
     this.teardownSubscriptions();
   }
 
   onPageShow(): void {
+    LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
+    LocalNotificationService.getInstance().consumePendingNotificationNavigation(this.sessionId);
     if (this.rpcClient && this.phase === 'ready') {
       this.rpcClient.probeOrReconnect();
+    }
+  }
+
+  onPageHide(): void {
+    LocalNotificationService.getInstance().setActiveChatSession('');
+  }
+
+  onPendingNotifyChat(): void {
+    if (this.pendingNotificationChatJson.length > 0) {
+      LocalNotificationService.getInstance().consumePendingNotificationNavigation(this.sessionId);
     }
   }
 
@@ -509,8 +536,9 @@ struct NativeChatPage {
     });
     const folded = this.foldToolResultItems(this.sortChatItems(list));
     const hydrated = this.hydrateCachedImageUris(folded);
-    this.messages = hydrated;
-    this.prefetchRemoteImages(hydrated);
+    const grouped = ChatActivityGrouper.groupActivityItems(hydrated);
+    this.messages = grouped;
+    this.prefetchRemoteImages(grouped);
   }
 
   private mergeAgentBatch(incoming: NativeChatItem[], removedIds: string[]): void {
@@ -519,7 +547,9 @@ struct NativeChatPage {
     // Seed rawAgentItems from current messages if empty (e.g. optimistic user bubble sent before snapshot)
     if (this.rawAgentItems.size === 0 && this.messages.length > 0) {
       for (let i = 0; i < this.messages.length; i++) {
-        this.rawAgentItems.set(this.messages[i].id, this.messages[i]);
+        if (this.messages[i].kind !== 'activity-group') {
+          this.rawAgentItems.set(this.messages[i].id, this.messages[i]);
+        }
       }
     }
 
@@ -601,6 +631,7 @@ struct NativeChatPage {
           diff: m.diff,
           approval: m.approval,
           question: m.question,
+          activityGroup: m.activityGroup,
           rawText: m.rawText
         });
       } else {
@@ -678,6 +709,7 @@ struct NativeChatPage {
           diff: m.diff,
           approval: m.approval,
           question: m.question,
+          activityGroup: m.activityGroup,
           rawText: m.rawText
         });
       } else {
@@ -689,13 +721,89 @@ struct NativeChatPage {
     }
   }
 
+  private stepDetailKey(groupId: string, stepId: string): string {
+    return `${groupId}::${stepId}`;
+  }
+
+  private isActivityGroupRunning(item: NativeChatItem, group: ChatActivityGroupPayload): boolean {
+    if (group.runningCount > 0) {
+      return true;
+    }
+    return (
+      this.isWorking &&
+      this.messages.length > 0 &&
+      this.messages[this.messages.length - 1].id === item.id
+    );
+  }
+
+  private isLastItemActiveActivityGroup(): boolean {
+    if (this.messages.length === 0) {
+      return false;
+    }
+    const last = this.messages[this.messages.length - 1];
+    return last.kind === 'activity-group' && last.activityGroup !== undefined;
+  }
+
+  private activityGroupHeaderTitle(item: NativeChatItem, group: ChatActivityGroupPayload): string {
+    return this.isActivityGroupRunning(item, group) ? group.runningTitle : group.collapsedTitle;
+  }
+
+  private hasStepDetail(step: ChatActivityStep): boolean {
+    if (step.kind === 'reasoning') {
+      return step.reasoningText.length > 0;
+    }
+    return step.fullInput.length > 0 || step.fullOutput.length > 0;
+  }
+
+  private canExpandActivityGroup(group: ChatActivityGroupPayload): boolean {
+    if (group.steps.length > 1) {
+      return true;
+    }
+    if (group.steps.length === 1) {
+      return this.hasStepDetail(group.steps[0]);
+    }
+    return false;
+  }
+
+  private stepDotColor(step: ChatActivityStep): string {
+    if (step.kind === 'reasoning') {
+      return this.theme().purpleSoftText;
+    }
+    if (step.state === 'running') {
+      return '#D29922';
+    }
+    if (step.state === 'failed') {
+      return '#F85149';
+    }
+    return '#3FB950';
+  }
+
+  private activityGroupExpandedChildrenKey(groupId: string, steps: ChatActivityStep[]): string {
+    let mask = '';
+    for (let i = 0; i < steps.length; i++) {
+      if (this.isCardExpanded(this.stepDetailKey(groupId, steps[i].id))) {
+        mask += `_${i}`;
+      }
+    }
+    return mask;
+  }
+
   private chatItemRenderKey(item: NativeChatItem): string {
+    if (item.kind === 'activity-group' && item.activityGroup) {
+      const g = item.activityGroup;
+      const exp = this.isCardExpanded(item.id) ? '1' : '0';
+      const childExp = exp === '1' ? this.activityGroupExpandedChildrenKey(item.id, g.steps) : '';
+      const liveTail = this.isActivityGroupRunning(item, g) ? '1' : '0';
+      return `${item.id}_${g.steps.length}_${g.runningCount}_${g.failedCount}_${g.revisionSum}_${g.contentFootprint}_${liveTail}_${exp}_${childExp}_${this.colorScheme}`;
+    }
     const tcKey = item.toolCall
       ? `${item.toolCall.state}_${item.toolCall.outputSummary.length}_${item.toolCall.inputSummary.length}`
       : '';
     const diffLen = item.diff ? item.diff.patchHead.length : 0;
     const exp = this.isCardExpanded(item.id) ? '1' : '0';
-    return `${item.id}_${item.revision ?? 0}_${item.text.length}_${item.deliveryState}_${tcKey}_${diffLen}_${this.attachmentsRenderKey(item.attachments)}_${item.approval?.resolutionState ?? ''}_${item.question?.resolutionState ?? ''}_${exp}_${this.colorScheme}`;
+    const busy = this.respondingItemId === item.id ? '1' : '0';
+    const qDraft = item.kind === 'question' ? `_${this.questionDraftRevision}` : '';
+    return `${item.id}_${item.revision ?? 0}_${item.text.length}_${item.deliveryState}_${tcKey}_${diffLen}_${this.attachmentsRenderKey(item.attachments)}_${item.approval?.resolutionState ?? ''}_${item.question?.resolutionState ?? ''}_${busy}_${exp}${qDraft}_${this.colorScheme}`;
   }
 
   private attachmentsRenderKey(atts: ChatAttachmentChip[]): string {
@@ -1010,6 +1118,7 @@ struct NativeChatPage {
       this.currentFence = sendRes.fence;
     }
     this.isWorking = true;
+    HostSessionManager.getInstance().markSessionWorking(this.sessionId);
 
     // Mark optimistic bubble as sent/queued until journal batch replaces it
     const existingOpt = this.rawAgentItems.get(optimisticId);
@@ -1129,13 +1238,174 @@ struct NativeChatPage {
     }
   }
 
+  private questionFieldKey(itemId: string, questionId: string): string {
+    return `${itemId}::${questionId}`;
+  }
+
+  private getSelectedOptionIds(itemId: string, questionId: string): string[] {
+    return this.questionSelectedOptions.get(this.questionFieldKey(itemId, questionId)) ?? [];
+  }
+
+  private isQuestionOptionSelected(itemId: string, questionId: string, optionId: string): boolean {
+    return this.getSelectedOptionIds(itemId, questionId).includes(optionId);
+  }
+
+  private getQuestionOtherValue(itemId: string, questionId: string): string {
+    return this.questionOtherText.get(this.questionFieldKey(itemId, questionId)) ?? '';
+  }
+
+  private isSingleTapQuestionCard(q: ChatQuestionPayload): boolean {
+    return q.questions.length === 1 && !q.questions[0].multiSelect;
+  }
+
+  private handleQuestionOptionTap(q: ChatQuestionPayload, subQ: ChatQuestionItem, optId: string): void {
+    if (this.respondingItemId.length > 0 || q.resolutionState !== 'pending') {
+      return;
+    }
+    if (this.isSingleTapQuestionCard(q)) {
+      const answers: ChatQuestionAnswerInput[] = [{
+        questionId: subQ.id,
+        optionIds: [optId]
+      }];
+      this.handleSubmitQuestionAnswers(q, answers);
+      return;
+    }
+
+    const key = this.questionFieldKey(q.itemId, subQ.id);
+    const current = this.getSelectedOptionIds(q.itemId, subQ.id);
+    if (subQ.multiSelect) {
+      if (current.includes(optId)) {
+        this.questionSelectedOptions.set(key, current.filter((id: string) => id !== optId));
+      } else {
+        const next = current.slice();
+        next.push(optId);
+        this.questionSelectedOptions.set(key, next);
+      }
+    } else {
+      this.questionSelectedOptions.set(key, [optId]);
+      if ((this.questionOtherText.get(key) ?? '').length > 0) {
+        this.questionOtherText.set(key, '');
+      }
+    }
+    this.questionDraftRevision += 1;
+  }
+
+  private handleQuestionOtherChange(q: ChatQuestionPayload, subQ: ChatQuestionItem, val: string): void {
+    const key = this.questionFieldKey(q.itemId, subQ.id);
+    const prev = this.questionOtherText.get(key) ?? '';
+    const wasNonEmpty = prev.trim().length > 0;
+    const nowNonEmpty = val.trim().length > 0;
+    this.questionOtherText.set(key, val);
+
+    let clearedOption = false;
+    if (!subQ.multiSelect && nowNonEmpty && this.getSelectedOptionIds(q.itemId, subQ.id).length > 0) {
+      this.questionSelectedOptions.set(key, []);
+      clearedOption = true;
+    }
+    // Only bump revision when validity/selection changes so TextInput never loses focus per keystroke
+    if (wasNonEmpty !== nowNonEmpty || clearedOption) {
+      this.questionDraftRevision += 1;
+    }
+  }
+
+  private isSubQuestionAnswered(itemId: string, subQ: ChatQuestionItem): boolean {
+    const selected = this.getSelectedOptionIds(itemId, subQ.id);
+    const other = this.getQuestionOtherValue(itemId, subQ.id);
+    const hasOther = subQ.freeTextQuestionId.length > 0 &&
+      (subQ.allowEmptyFreeText ? other.length > 0 : other.trim().length > 0);
+    return selected.length > 0 || hasOther;
+  }
+
+  private countAnsweredSubQuestions(q: ChatQuestionPayload): number {
+    let count = 0;
+    for (let i = 0; i < q.questions.length; i++) {
+      if (this.isSubQuestionAnswered(q.itemId, q.questions[i])) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private canSubmitQuestionDraft(q: ChatQuestionPayload): boolean {
+    if (q.resolutionState !== 'pending' || q.questions.length === 0) {
+      return false;
+    }
+    let answeredAny = false;
+    for (let i = 0; i < q.questions.length; i++) {
+      const subQ = q.questions[i];
+      const answered = this.isSubQuestionAnswered(q.itemId, subQ);
+      if (answered) {
+        answeredAny = true;
+      } else if (!subQ.skippable) {
+        return false;
+      }
+    }
+    return answeredAny;
+  }
+
+  private buildQuestionDraftAnswers(q: ChatQuestionPayload): ChatQuestionAnswerInput[] {
+    const answers: ChatQuestionAnswerInput[] = [];
+    for (let i = 0; i < q.questions.length; i++) {
+      const subQ = q.questions[i];
+      const selected = this.getSelectedOptionIds(q.itemId, subQ.id);
+      const rawOther = this.getQuestionOtherValue(q.itemId, subQ.id);
+      const trimmedOther = subQ.allowEmptyFreeText ? rawOther : rawOther.trim();
+      const hasOther = subQ.freeTextQuestionId.length > 0 &&
+        (subQ.allowEmptyFreeText ? rawOther.length > 0 : trimmedOther.length > 0);
+      if (hasOther) {
+        answers.push({
+          questionId: subQ.id,
+          optionIds: subQ.multiSelect ? selected.slice() : [],
+          other: trimmedOther
+        });
+      } else {
+        answers.push({
+          questionId: subQ.id,
+          optionIds: selected.slice()
+        });
+      }
+    }
+    return answers;
+  }
+
+  private clearQuestionDraft(itemId: string): void {
+    const prefix = `${itemId}::`;
+    const optKeys: string[] = [];
+    this.questionSelectedOptions.forEach((_v: string[], k: string) => {
+      if (k.startsWith(prefix)) {
+        optKeys.push(k);
+      }
+    });
+    for (let i = 0; i < optKeys.length; i++) {
+      this.questionSelectedOptions.delete(optKeys[i]);
+    }
+    const textKeys: string[] = [];
+    this.questionOtherText.forEach((_v: string, k: string) => {
+      if (k.startsWith(prefix)) {
+        textKeys.push(k);
+      }
+    });
+    for (let i = 0; i < textKeys.length; i++) {
+      this.questionOtherText.delete(textKeys[i]);
+    }
+  }
+
+  private handleSubmitQuestionDraft(q: ChatQuestionPayload): void {
+    if (!this.canSubmitQuestionDraft(q)) {
+      this.showToast('请先完成所有必选问题');
+      return;
+    }
+    const answers = this.buildQuestionDraftAnswers(q);
+    this.handleSubmitQuestionAnswers(q, answers);
+  }
+
   private async handleApprovalOption(itemId: string, revision: number, optionId: string): Promise<void> {
     if (!this.rpcClient || this.respondingItemId.length > 0) {
       return;
     }
     this.respondingItemId = itemId;
     try {
-      const ok = await OrcaNativeService.respondToApproval(
+      let res = await OrcaNativeService.respondToApproval(
         this.rpcClient,
         this.sessionId,
         this.currentFence,
@@ -1143,7 +1413,21 @@ struct NativeChatPage {
         revision,
         optionId
       );
-      this.showToast(ok ? '已确认审批操作' : '审批提交失败');
+      if (!res.ok && res.fence !== null && res.fence !== this.currentFence) {
+        this.currentFence = res.fence;
+        res = await OrcaNativeService.respondToApproval(
+          this.rpcClient,
+          this.sessionId,
+          this.currentFence,
+          itemId,
+          revision,
+          optionId
+        );
+      }
+      if (res.ok && res.fence !== null) {
+        this.currentFence = res.fence;
+      }
+      this.showToast(res.ok ? '已确认审批操作' : `审批提交失败：${res.errorMessage}`);
     } catch (e) {
       this.showToast(`审批失败：${(e as Error).message}`);
     } finally {
@@ -1151,26 +1435,73 @@ struct NativeChatPage {
     }
   }
 
-  private async handleQuestionOption(itemId: string, revision: number, optionId: string): Promise<void> {
+  private async handleSubmitQuestionAnswers(
+    q: ChatQuestionPayload,
+    answers: ChatQuestionAnswerInput[]
+  ): Promise<void> {
     if (!this.rpcClient || this.respondingItemId.length > 0) {
       return;
     }
-    this.respondingItemId = itemId;
+    this.respondingItemId = q.itemId;
     try {
-      const ok = await OrcaNativeService.respondToQuestion(
+      let res = await OrcaNativeService.respondToQuestion(
         this.rpcClient,
         this.sessionId,
         this.currentFence,
-        itemId,
-        revision,
-        optionId
+        q.itemId,
+        q.revision,
+        answers,
+        q.hasQuestionsGroup
       );
-      this.showToast(ok ? '已回复选择' : '回复失败');
+      if (!res.ok && res.fence !== null && res.fence !== this.currentFence) {
+        this.currentFence = res.fence;
+        res = await OrcaNativeService.respondToQuestion(
+          this.rpcClient,
+          this.sessionId,
+          this.currentFence,
+          q.itemId,
+          q.revision,
+          answers,
+          q.hasQuestionsGroup
+        );
+      }
+      if (res.ok) {
+        if (res.fence !== null) {
+          this.currentFence = res.fence;
+        }
+        this.clearQuestionDraft(q.itemId);
+        this.questionDraftRevision += 1;
+        this.showToast('已提交回答');
+      } else {
+        this.showToast(`回复失败：${res.errorMessage}`);
+      }
     } catch (e) {
       this.showToast(`回复失败：${(e as Error).message}`);
     } finally {
       this.respondingItemId = '';
     }
+  }
+
+  private openFilePreview(url: string, label: string): void {
+    const parsed = FilePreviewService.parseLink(url, label, this.worktreePath);
+    if (!parsed.supported) {
+      this.showToast('暂不支持预览该类型链接');
+      return;
+    }
+    const routeParams: FilePreviewRouteParams = {
+      hostId: this.hostId,
+      worktreeSelector: this.worktreeSelector,
+      worktreePath: this.worktreePath,
+      sessionId: this.sessionId,
+      url,
+      label
+    };
+    router.pushUrl({
+      url: 'pages/FilePreviewPage',
+      params: routeParams
+    }).catch((err: Error) => {
+      this.showToast(`打开预览失败：${err.message}`);
+    });
   }
 
   private formatMsgTime(ts: number): string {
@@ -1259,13 +1590,427 @@ struct NativeChatPage {
         .backgroundColor(onDarkBlue ? this.theme().userFileChipBg : this.theme().subCardBg)
         .borderRadius(10)
         .constraintSize({ maxWidth: 240 })
+        .onClick(() => {
+          if (chip.path.length > 0) {
+            this.openFilePreview(chip.path, chip.name);
+          }
+        })
       }, (chip: ChatAttachmentChip, idx: number) => `${chip.name}_${idx}_${this.colorScheme}`)
     }
   }
 
   @Builder
+  private buildActivityStepDetail(step: ChatActivityStep) {
+    if (step.kind === 'reasoning') {
+      if (step.reasoningText.length > 0) {
+        Text(step.reasoningText)
+          .fontSize(12)
+          .fontColor(this.theme().textMuted)
+          .lineHeight(19)
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.theme().cardBg)
+          .borderRadius(8)
+          .wordBreak(WordBreak.BREAK_WORD)
+          .copyOption(CopyOptions.LocalDevice)
+      }
+    } else {
+      Column({ space: 6 }) {
+        if (step.fullInput.length > 0) {
+          Text(step.fullInput)
+            .fontSize(11)
+            .fontColor(this.theme().codeText)
+            .fontFamily('monospace')
+            .padding(8)
+            .backgroundColor(this.theme().codeBlockBg)
+            .borderRadius(8)
+            .width('100%')
+            .wordBreak(WordBreak.BREAK_WORD)
+            .copyOption(CopyOptions.LocalDevice)
+        }
+        if (step.fullOutput.length > 0) {
+          Text(step.fullOutput)
+            .fontSize(11)
+            .fontColor(this.theme().textMuted)
+            .fontFamily('monospace')
+            .padding(8)
+            .backgroundColor(this.theme().codeBlockBg)
+            .borderRadius(8)
+            .width('100%')
+            .wordBreak(WordBreak.BREAK_WORD)
+            .copyOption(CopyOptions.LocalDevice)
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+
+  @Builder
+  private buildActivityGroupRow(item: NativeChatItem, group: ChatActivityGroupPayload) {
+    Column({ space: 6 }) {
+      // Compact Antigravity-style single-row summary bar (collapsed by default)
+      Row({ space: 8 }) {
+        if (this.isActivityGroupRunning(item, group)) {
+          LoadingProgress()
+            .width(14)
+            .height(14)
+            .color(this.theme().accent)
+        } else if (group.failedCount > 0) {
+          Circle({ width: 7, height: 7 })
+            .fill('#F85149')
+        } else {
+          Text('✓')
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().greenSoftText)
+        }
+
+        Text(this.activityGroupHeaderTitle(item, group))
+          .fontSize(12)
+          .fontWeight(this.isActivityGroupRunning(item, group) ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.isActivityGroupRunning(item, group) ? this.theme().textPrimary : this.theme().textMuted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        if (group.failedCount > 0) {
+          Text(`${group.failedCount} 失败`)
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().dangerSoftText)
+            .backgroundColor(this.theme().dangerSoftBg)
+            .borderRadius(8)
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+        } else if (group.steps.length > 1) {
+          Text(`${group.steps.length} 步`)
+            .fontSize(11)
+            .fontColor(this.theme().textMuted)
+        }
+
+        if (this.canExpandActivityGroup(group)) {
+          Text(this.isCardExpanded(item.id) ? '▴' : '▾')
+            .fontSize(12)
+            .fontColor(this.theme().textMuted)
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        if (this.canExpandActivityGroup(group)) {
+          this.toggleCardExpanded(item.id);
+        }
+      })
+
+      if (this.isCardExpanded(item.id) && this.canExpandActivityGroup(group)) {
+        Row()
+          .width('100%')
+          .height(1)
+          .backgroundColor(this.theme().divider)
+
+        if (group.steps.length === 1) {
+          // Single-step shortcut: reveal content directly on first tap
+          this.buildActivityStepDetail(group.steps[0])
+        } else {
+          Column({ space: 2 }) {
+            ForEach(group.steps, (step: ChatActivityStep) => {
+              Column({ space: 4 }) {
+                Row({ space: 7 }) {
+                  Circle({ width: 6, height: 6 })
+                    .fill(this.stepDotColor(step))
+
+                  Text(step.actionLabel)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(step.kind === 'reasoning' ? this.theme().textMuted : this.theme().textSecondary)
+
+                  if (step.targetPreview.length > 0) {
+                    if (step.kind === 'tool') {
+                      Text(step.targetPreview)
+                        .fontSize(11)
+                        .fontColor(this.theme().textMuted)
+                        .fontFamily('monospace')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                    } else {
+                      Text(step.targetPreview)
+                        .fontSize(11)
+                        .fontColor(this.theme().textMuted)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                    }
+                  } else {
+                    Blank()
+                  }
+
+                  if (step.state === 'running') {
+                    Text('执行中')
+                      .fontSize(10)
+                      .fontColor('#D29922')
+                  } else if (step.state === 'failed') {
+                    Text('失败')
+                      .fontSize(10)
+                      .fontColor(this.theme().dangerSoftText)
+                  }
+
+                  if (this.hasStepDetail(step)) {
+                    Text(this.isCardExpanded(this.stepDetailKey(item.id, step.id)) ? '▾' : '▸')
+                      .fontSize(11)
+                      .fontColor(this.theme().textMuted)
+                  }
+                }
+                .width('100%')
+                .padding({ top: 5, bottom: 5, left: 2, right: 2 })
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  if (this.hasStepDetail(step)) {
+                    this.toggleCardExpanded(this.stepDetailKey(item.id, step.id));
+                  }
+                })
+
+                if (this.isCardExpanded(this.stepDetailKey(item.id, step.id))) {
+                  Column() {
+                    this.buildActivityStepDetail(step)
+                  }
+                  .width('100%')
+                  .padding({ left: 13, bottom: 4 })
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }, (step: ChatActivityStep, idx: number) => `${step.id}_${idx}_${step.state}_${step.fullOutput.length}_${this.isCardExpanded(this.stepDetailKey(item.id, step.id)) ? '1' : '0'}_${this.colorScheme}`)
+
+            if (group.steps.length >= 6) {
+              Row() {
+                Text('收起执行过程 ▴')
+                  .fontSize(11)
+                  .fontColor(this.theme().textMuted)
+                  .padding({ top: 6, bottom: 2 })
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.Center)
+              .onClick(() => {
+                this.toggleCardExpanded(item.id);
+              })
+            }
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+        }
+      }
+    }
+    .width('94%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .backgroundColor(this.theme().reasoningBg)
+    .borderRadius(12)
+    .border({ width: 1, color: this.theme().border })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private buildQuestionCard(q: ChatQuestionPayload) {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Text('Agent 提问')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.theme().accentSoftText)
+        if (q.questions.length > 1) {
+          Text(`共 ${q.questions.length} 题`)
+            .fontSize(11)
+            .fontColor(this.theme().textMuted)
+        }
+        Blank()
+        if (q.resolutionState === 'pending' && q.questions.length > 1) {
+          Text(`已选 ${this.countAnsweredSubQuestions(q)}/${q.questions.length}`)
+            .fontSize(11)
+            .fontColor(this.theme().accentSoftText)
+        }
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (q.resolutionState === 'pending') {
+        Column({ space: 14 }) {
+          ForEach(q.questions, (subQ: ChatQuestionItem, qIdx: number) => {
+            Column({ space: 8 }) {
+              Row({ space: 6 }) {
+                Text(q.questions.length > 1 ? `${qIdx + 1}. ${subQ.question}` : subQ.question)
+                  .fontSize(14)
+                  .fontWeight(q.questions.length > 1 ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.theme().textPrimary)
+                  .lineHeight(21)
+                  .layoutWeight(1)
+                  .wordBreak(WordBreak.BREAK_WORD)
+
+                if (subQ.multiSelect) {
+                  Text('多选')
+                    .fontSize(10)
+                    .fontColor(this.theme().accentSoftText)
+                    .backgroundColor(this.theme().accentSoftBg)
+                    .borderRadius(6)
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                } else if (subQ.skippable) {
+                  Text('可选')
+                    .fontSize(10)
+                    .fontColor(this.theme().textMuted)
+                    .backgroundColor(this.theme().subCardBg)
+                    .borderRadius(6)
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                }
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+
+              if (subQ.options.length > 0) {
+                Column({ space: 8 }) {
+                  ForEach(subQ.options, (opt: ChatPromptOption) => {
+                    Row({ space: 10 }) {
+                      Column({ space: 2 }) {
+                        Text(opt.label)
+                          .fontSize(13)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.theme().textPrimary)
+                        if (opt.description.length > 0) {
+                          Text(opt.description)
+                            .fontSize(11)
+                            .fontColor(this.theme().textMuted)
+                        }
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+
+                      if (this.isQuestionOptionSelected(q.itemId, subQ.id, opt.id)) {
+                        Text('✓')
+                          .fontSize(14)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(this.theme().accent)
+                      }
+                    }
+                    .width('100%')
+                    .padding(10)
+                    .backgroundColor(
+                      this.isQuestionOptionSelected(q.itemId, subQ.id, opt.id)
+                        ? this.theme().accentSoftBg
+                        : this.theme().questionOptionBg
+                    )
+                    .borderRadius(10)
+                    .border({
+                      width: this.isQuestionOptionSelected(q.itemId, subQ.id, opt.id) ? 1.5 : 1,
+                      color: this.isQuestionOptionSelected(q.itemId, subQ.id, opt.id)
+                        ? this.theme().accent
+                        : this.theme().questionOptionBorder
+                    })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      this.handleQuestionOptionTap(q, subQ, opt.id);
+                    })
+                  }, (opt: ChatPromptOption) => `${subQ.id}_${opt.id}_${this.isQuestionOptionSelected(q.itemId, subQ.id, opt.id) ? '1' : '0'}_${this.colorScheme}`)
+                }
+                .width('100%')
+              }
+
+              if (subQ.freeTextQuestionId.length > 0) {
+                Row({ space: 8 }) {
+                  TextInput({
+                    placeholder: subQ.options.length > 0 ? '其他自定义回答（可选）...' : '请输入你的回答...',
+                    text: this.getQuestionOtherValue(q.itemId, subQ.id)
+                  })
+                    .fontSize(13)
+                    .fontColor(this.theme().textPrimary)
+                    .placeholderColor(this.theme().textMuted)
+                    .backgroundColor(this.theme().questionOptionBg)
+                    .borderRadius(10)
+                    .border({ width: 1, color: this.theme().questionOptionBorder })
+                    .height(38)
+                    .padding({ left: 10, right: 10 })
+                    .layoutWeight(1)
+                    .onChange((val: string) => {
+                      this.handleQuestionOtherChange(q, subQ, val);
+                    })
+
+                  if (this.isSingleTapQuestionCard(q)) {
+                    Button(this.respondingItemId === q.itemId ? '...' : '发送')
+                      .fontSize(12)
+                      .fontColor('#FFFFFF')
+                      .backgroundColor(
+                        this.canSubmitQuestionDraft(q) && this.respondingItemId.length === 0
+                          ? this.theme().accent
+                          : (this.theme().isDark ? '#253041' : '#B8C4D4')
+                      )
+                      .borderRadius(10)
+                      .height(38)
+                      .padding({ left: 14, right: 14 })
+                      .enabled(this.canSubmitQuestionDraft(q) && this.respondingItemId.length === 0)
+                      .onClick(() => {
+                        this.handleSubmitQuestionDraft(q);
+                      })
+                  }
+                }
+                .width('100%')
+              }
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }, (subQ: ChatQuestionItem, qIdx: number) => `${q.itemId}_${subQ.id}_${qIdx}_${this.questionDraftRevision}_${this.colorScheme}`)
+        }
+        .width('100%')
+
+        if (!this.isSingleTapQuestionCard(q)) {
+          Button(
+            this.respondingItemId === q.itemId
+              ? '正在提交...'
+              : (q.questions.length > 1
+                ? `提交回答 (${this.countAnsweredSubQuestions(q)}/${q.questions.length})`
+                : '提交回答')
+          )
+            .width('100%')
+            .height(38)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(
+              this.canSubmitQuestionDraft(q) && this.respondingItemId.length === 0
+                ? this.theme().accent
+                : (this.theme().isDark ? '#253041' : '#B8C4D4')
+            )
+            .borderRadius(10)
+            .enabled(this.canSubmitQuestionDraft(q) && this.respondingItemId.length === 0)
+            .onClick(() => {
+              this.handleSubmitQuestionDraft(q);
+            })
+        }
+      } else {
+        Column({ space: 4 }) {
+          Text(q.question)
+            .fontSize(13)
+            .fontColor(this.theme().textSecondary)
+            .lineHeight(20)
+            .width('100%')
+            .wordBreak(WordBreak.BREAK_WORD)
+          Text(q.resolutionState === 'resolved' ? '✓ 已回答' : '已取消')
+            .fontSize(12)
+            .fontColor(this.theme().greenSoftText)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('94%')
+    .padding(14)
+    .backgroundColor(this.theme().questionCardBg)
+    .borderRadius(14)
+    .border({ width: 1, color: this.theme().questionCardBorder })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private buildChatItemRow(item: NativeChatItem) {
-    if (item.kind === 'user') {
+    if (item.kind === 'activity-group' && item.activityGroup) {
+      this.buildActivityGroupRow(item, item.activityGroup)
+    } else if (item.kind === 'user') {
       // WorkBuddy-style right-aligned user turn: crisp rounded image preview(s) above compact text bubble
       Column({ space: 6 }) {
         if (this.getImageAttachments(item.attachments).length > 0) {
@@ -1345,7 +2090,10 @@ struct NativeChatPage {
           if (item.text.length > 0) {
             MarkdownView({
               content: item.text,
-              baseFontSize: 15
+              baseFontSize: 15,
+              onLinkClick: (url: string, label: string) => {
+                this.openFilePreview(url, label);
+              }
             })
           }
           Row({ space: 10 }) {
@@ -1578,60 +2326,8 @@ struct NativeChatPage {
       .border({ width: 1, color: this.theme().warningCardBorder })
       .alignItems(HorizontalAlign.Start)
     } else if (item.kind === 'question' && item.question) {
-      // Interactive Question Card
-      Column({ space: 10 }) {
-        Text('Agent 提问')
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.theme().accentSoftText)
-
-        Text(item.question.question)
-          .fontSize(14)
-          .fontColor(this.theme().textPrimary)
-          .lineHeight(21)
-          .width('100%')
-          .wordBreak(WordBreak.BREAK_WORD)
-
-        if (item.question.resolutionState === 'pending' && item.question.options.length > 0) {
-          Column({ space: 8 }) {
-            ForEach(item.question.options, (opt: ChatPromptOption) => {
-              Column({ space: 2 }) {
-                Text(opt.label)
-                  .fontSize(13)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-                if (opt.description.length > 0) {
-                  Text(opt.description)
-                    .fontSize(11)
-                    .fontColor(this.theme().textMuted)
-                }
-              }
-              .width('100%')
-              .padding(10)
-              .backgroundColor(this.theme().questionOptionBg)
-              .borderRadius(10)
-              .border({ width: 1, color: this.theme().questionOptionBorder })
-              .alignItems(HorizontalAlign.Start)
-              .onClick(() => {
-                if (item.question && this.respondingItemId.length === 0) {
-                  this.handleQuestionOption(item.question.itemId, item.question.revision, opt.id);
-                }
-              })
-            }, (opt: ChatPromptOption) => opt.id)
-          }
-          .width('100%')
-        } else if (item.question.resolutionState !== 'pending') {
-          Text('✓ 已回答')
-            .fontSize(12)
-            .fontColor(this.theme().greenSoftText)
-        }
-      }
-      .width('94%')
-      .padding(14)
-      .backgroundColor(this.theme().questionCardBg)
-      .borderRadius(14)
-      .border({ width: 1, color: this.theme().questionCardBorder })
-      .alignItems(HorizontalAlign.Start)
+      // Interactive Question Card (single-question, multi-question, multi-select, free-text)
+      this.buildQuestionCard(item.question)
     } else if (item.text.includes('\n') || item.text.length > 100) {
       // Long or multi-line system/tool fallback output: compact collapsible left-aligned card
       Column({ space: 6 }) {
@@ -1874,7 +2570,7 @@ struct NativeChatPage {
             }
           }, (item: NativeChatItem) => this.chatItemRenderKey(item))
 
-          if (this.isWorking) {
+          if (this.isWorking && !this.isLastItemActiveActivityGroup()) {
             ListItem() {
               Row({ space: 8 }) {
                 LoadingProgress()

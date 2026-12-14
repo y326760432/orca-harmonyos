@@ -4,18 +4,52 @@ import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { HostStore } from '../storage/HostStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
+import { LocalNotificationService } from '../services/LocalNotificationService';
+import { NativeChatRouteParams } from '../services/OrcaModels';
 import { applyWindowSystemBars } from '../theme/AppTheme';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
+  private readWantParamStr(params: Record<string, Object> | undefined, key: string): string {
+    if (!params) {
+      return '';
+    }
+    const v = params[key];
+    return typeof v === 'string' ? v : '';
+  }
+
   private handleIncomingWant(want: Want): void {
     if (want.uri && want.uri.toLowerCase().startsWith('orca://pair')) {
       AppStorage.setOrCreate('pendingPairUri', want.uri);
     }
+    const params = want.parameters as Record<string, Object> | undefined;
+    const target = this.readWantParamStr(params, 'orcaNotifyTarget');
+    if (target === 'chat' || target === 'host') {
+      const hostId = this.readWantParamStr(params, 'hostId');
+      if (hostId.length > 0) {
+        const routeParams: NativeChatRouteParams = {
+          hostId,
+          kind: 'agent-chat',
+          title: this.readWantParamStr(params, 'sessionTitle') || 'Agent 对话',
+          worktreeId: this.readWantParamStr(params, 'worktreeId'),
+          worktreeSelector: this.readWantParamStr(params, 'worktreeSelector'),
+          worktreeName: this.readWantParamStr(params, 'worktreeName'),
+          worktreePath: this.readWantParamStr(params, 'worktreePath'),
+          repoName: this.readWantParamStr(params, 'repoName'),
+          sessionId: this.readWantParamStr(params, 'sessionId'),
+          terminalHandle: '',
+          tabId: '',
+          agent: this.readWantParamStr(params, 'agent') || 'Agent'
+        };
+        AppStorage.setOrCreate('pendingNotificationChatJson', JSON.stringify(routeParams));
+      }
+    }
   }
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    LocalNotificationService.getInstance().setAbilityContext(this.context);
+    LocalNotificationService.getInstance().setForegroundState(true);
     try {
       errorManager.on('error', {
         onUnhandledException: (errMsg: string) => {
@@ -52,10 +86,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    LocalNotificationService.getInstance().setForegroundState(true);
     HostSessionManager.getInstance().onAppForeground();
   }
 
   onBackground(): void {
+    LocalNotificationService.getInstance().setForegroundState(false);
     HostSessionManager.getInstance().onAppBackground();
   }
 

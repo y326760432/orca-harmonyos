@@ -5,6 +5,7 @@
     "pages/NativeHostPage",
     "pages/NativeChatPage",
     "pages/HostWebShellPage",
-    "pages/SettingsPage"
+    "pages/SettingsPage",
+    "pages/FilePreviewPage"
   ]
 }

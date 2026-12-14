@@ -8,6 +8,8 @@ import {
   ChatAttachmentChip,
   ChatMessageKind,
   ChatPromptOption,
+  ChatQuestionAnswerInput,
+  ChatQuestionItem,
   ChatQuestionPayload,
   NativeChatItem,
   NativeRepoInfo,
@@ -55,18 +57,38 @@ export interface AgentStatusUpdate {
   title: string;
   preview: string;
   updatedAt: number;
+  attentionReason?: string;
+  attentionKey?: string;
+  turnOutcome?: string;
+}
+
+export interface OrcaRemoteNotificationEvent {
+  notificationId: string;
+  source: string;
+  agentState: string;
+  title: string;
+  body: string;
+  sessionId: string;
+  worktreeId: string;
 }
 
 export interface AgentStatusCallbacks {
   onSnapshot: (updates: AgentStatusUpdate[]) => void;
   onStatus: (update: AgentStatusUpdate) => void;
   onRemoved: (sessionIds: string[]) => void;
+  onConversationNames?: (namesBySessionId: Map<string, string>) => void;
 }
 
 export interface SendAgentResult {
   ok: boolean;
   fence: number | null;
   queued: boolean;
+  errorMessage: string;
+}
+
+export interface PromptResponseResult {
+  ok: boolean;
+  fence: number | null;
   errorMessage: string;
 }
 
@@ -476,27 +498,60 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
   }
 
   if (kind === 'question') {
-    let qText = getStr(body, 'question', 'Agent 提问');
-    let qOptions = parsePromptOptions(getArr(body, 'options'));
-    let questionId = getStr(body, 'freeTextQuestionId');
-    let allowFreeText = questionId.length > 0 || body['freeTextInput'] !== undefined;
+    const topQuestionText = getStr(body, 'question', 'Agent 提问');
+    const topOptions = parsePromptOptions(getArr(body, 'options'));
+    const topFreeTextQid = getStr(body, 'freeTextQuestionId');
+    const topFreeTextRec = asRecord(body['freeTextInput']);
+    const topAllowEmpty = getBool(topFreeTextRec, 'allowEmpty', false);
 
-    const subQuestions = getArr(body, 'questions');
-    if (subQuestions.length > 0) {
-      const firstQ = asRecord(subQuestions[0]);
-      if (firstQ) {
-        if (getStr(firstQ, 'question').length > 0) {
-          qText = getStr(firstQ, 'question');
+    const rawSubQuestions = getArr(body, 'questions');
+    const hasQuestionsGroup = rawSubQuestions.length > 0;
+    const parsedQuestions: ChatQuestionItem[] = [];
+
+    if (hasQuestionsGroup) {
+      for (let i = 0; i < rawSubQuestions.length; i++) {
+        const subRec = asRecord(rawSubQuestions[i]);
+        if (!subRec) {
+          continue;
         }
-        if (qOptions.length === 0) {
-          qOptions = parsePromptOptions(getArr(firstQ, 'options'));
-        }
-        if (questionId.length === 0) {
-          questionId = getStr(firstQ, 'id');
-        }
-        if (firstQ['freeTextInput'] !== undefined || getStr(firstQ, 'freeTextQuestionId').length > 0) {
-          allowFreeText = true;
-        }
+        const subId = getStr(subRec, 'id') || `q${i + 1}`;
+        const subText = getStr(subRec, 'question') || topQuestionText;
+        const subOptions = parsePromptOptions(getArr(subRec, 'options'));
+        const subMulti = getBool(subRec, 'multiSelect', getBool(subRec, 'is_multi_select', false));
+        const subSkippable = getBool(subRec, 'skippable', false);
+        const subFreeTextQid = getStr(subRec, 'freeTextQuestionId');
+        const subFreeTextRec = asRecord(subRec['freeTextInput']);
+        const subAllowEmpty = getBool(subFreeTextRec, 'allowEmpty', false);
+        parsedQuestions.push({
+          id: subId,
+          question: subText,
+          options: subOptions,
+          multiSelect: subMulti,
+          skippable: subSkippable,
+          freeTextQuestionId: subFreeTextQid,
+          allowEmptyFreeText: subAllowEmpty
+        });
+      }
+    }
+
+    if (parsedQuestions.length === 0) {
+      parsedQuestions.push({
+        id: topFreeTextQid.length > 0 ? topFreeTextQid : 'q1',
+        question: topQuestionText,
+        options: topOptions,
+        multiSelect: false,
+        skippable: false,
+        freeTextQuestionId: topFreeTextQid,
+        allowEmptyFreeText: topAllowEmpty
+      });
+    }
+
+    const firstQuestion = parsedQuestions[0];
+    let anyFreeText = false;
+    for (let i = 0; i < parsedQuestions.length; i++) {
+      if (parsedQuestions[i].freeTextQuestionId.length > 0) {
+        anyFreeText = true;
+        break;
       }
     }
 
@@ -508,18 +563,20 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
     const question: ChatQuestionPayload = {
       itemId,
       revision,
-      question: qText,
-      questionId,
-      options: qOptions,
+      question: firstQuestion.question,
+      questionId: firstQuestion.id,
+      options: firstQuestion.options,
+      questions: parsedQuestions,
+      hasQuestionsGroup,
       resolutionState: resState,
       selectedOptionId: getStr(resRec, 'selectedOptionId'),
-      allowFreeText
+      allowFreeText: anyFreeText
     };
     return {
       id: itemId,
       revision,
       kind: 'question',
-      text: qText,
+      text: firstQuestion.question,
       timestamp: observedAt,
       sequence,
       sequenceIndex,
@@ -615,18 +672,78 @@ export class OrcaNativeService {
    * Loads repos, worktrees, session tabs, and live terminals from the paired Orca host.
    */
   static async loadWorkspacesAndSessions(rpc: OrcaRpcClient): Promise<WorkspaceDiscoveryResult> {
+    if (rpc.getSnapshot().state !== 'connected') {
+      throw new Error('主机尚未连接');
+    }
     const results = await Promise.all([
-      rpc.sendRequest('repo.list', {} as Record<string, Object>, 15000).catch((): RpcResponse => ({ id: '', ok: false })),
-      rpc.sendRequest('worktree.list', {} as Record<string, Object>, 15000).catch((): RpcResponse => ({ id: '', ok: false })),
-      rpc.sendRequest('session.tabs.listAll', null, 15000).catch((): RpcResponse => ({ id: '', ok: false })),
+      rpc.sendRequest('repo.list', {} as Record<string, Object>, 15000).catch((e: Error): RpcResponse => ({
+        id: '',
+        ok: false,
+        error: { code: 'TRANSPORT_ERROR', message: e.message }
+      })),
+      rpc.sendRequest('worktree.list', {} as Record<string, Object>, 15000).catch((e: Error): RpcResponse => ({
+        id: '',
+        ok: false,
+        error: { code: 'TRANSPORT_ERROR', message: e.message }
+      })),
+      rpc.sendRequest('session.tabs.listAll', null, 15000).catch((e: Error): RpcResponse => ({
+        id: '',
+        ok: false,
+        error: { code: 'TRANSPORT_ERROR', message: e.message }
+      })),
       rpc.sendRequest('terminal.list', { 'includePreview': true } as Record<string, Object>, 15000)
-        .catch((): RpcResponse => ({ id: '', ok: false }))
+        .catch((e: Error): RpcResponse => ({
+          id: '',
+          ok: false,
+          error: { code: 'TRANSPORT_ERROR', message: e.message }
+        })),
+      rpc.sendRequest('agentActivity.marks', null, 10000).catch((): RpcResponse => ({ id: '', ok: false }))
     ]);
 
     const repoResp = results[0];
     const wtResp = results[1];
     const tabsResp = results[2];
     const termResp = results[3];
+    const marksResp = results[4];
+
+    if (!repoResp.ok && !wtResp.ok && !tabsResp.ok && !termResp.ok) {
+      const firstErr =
+        repoResp.error?.message ||
+        wtResp.error?.message ||
+        tabsResp.error?.message ||
+        termResp.error?.message ||
+        '同步工作区与会话失败';
+      throw new Error(firstErr);
+    }
+    if (rpc.getSnapshot().state !== 'connected' && !repoResp.ok && !wtResp.ok) {
+      throw new Error('连接已中断，已保留当前缓存');
+    }
+
+    const acknowledgedByPaneKey: Map<string, number> = new Map();
+    const manuallyUnreadByPaneKey: Map<string, number> = new Map();
+    if (marksResp.ok && marksResp.result) {
+      const mRec = asRecord(marksResp.result);
+      const ackRec = asRecord(mRec ? mRec['acknowledgedAgentsByPaneKey'] : undefined);
+      if (ackRec) {
+        const keys = Object.keys(ackRec);
+        for (let i = 0; i < keys.length; i++) {
+          const v = ackRec[keys[i]];
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            acknowledgedByPaneKey.set(keys[i], v);
+          }
+        }
+      }
+      const manualRec = asRecord(mRec ? mRec['manuallyUnreadTurnsByPaneKey'] : undefined);
+      if (manualRec) {
+        const keys = Object.keys(manualRec);
+        for (let i = 0; i < keys.length; i++) {
+          const v = manualRec[keys[i]];
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            manuallyUnreadByPaneKey.set(keys[i], v);
+          }
+        }
+      }
+    }
 
     // 1. Parse Repos
     const repos: NativeRepoInfo[] = [];
@@ -811,6 +928,27 @@ export class OrcaNativeService {
           const wtPath = wt ? wt.path : '';
           const repoName = wt ? wt.repoName : '主机';
 
+          // Only use session/tab-level activity timestamps here — never fall back to
+          // worktree.createdAt (project creation time). Live session timestamps arrive
+          // from agentSession.subscribeStatus and are merged in NativeHostPage.
+          const tabUpdatedAt = Math.max(
+            getNum(tab, 'updatedAt', 0),
+            getNum(tab, 'lastActivityAt', 0),
+            getNum(agentStatus, 'turnCompletedAt', 0),
+            getNum(agentStatus, 'turnEndedAt', 0),
+            getNum(agentStatus, 'updatedAt', 0),
+            getNum(agentStatus, 'statusStartedAt', 0)
+          );
+
+          const paneKey = getStr(tab, 'paneKey') ||
+            (isAgentChat && sessionId.length > 0 ? `agent-session:${sessionId}` : (tabId || terminalHandle));
+          const manualUnreadTs = manuallyUnreadByPaneKey.get(paneKey) ?? 0;
+          const ackTs = acknowledgedByPaneKey.get(paneKey) ?? 0;
+          const rawTabUnread = getBool(tab, 'isUnread', false) || getBool(tab, 'unread', false);
+          const resolvedUnread = manualUnreadTs > 0 ||
+            (rawTabUnread && !(ackTs > 0 && tabUpdatedAt > 0 && ackTs >= tabUpdatedAt)) ||
+            (ackTs > 0 && tabUpdatedAt > ackTs);
+
           sessions.push({
             key,
             kind: isAgentChat ? 'agent-chat' : 'terminal',
@@ -824,11 +962,12 @@ export class OrcaNativeService {
             sessionId,
             terminalHandle,
             tabId,
+            paneKey,
             agent: agentName,
             status: mapProjectedStatus(rawStatus),
             preview: preview.length > 0 ? TerminalTranscriptParser.extractPreview(preview) : '',
-            updatedAt: getNum(tab, 'updatedAt', getNum(tab, 'lastActivityAt', wt ? wt.lastActivityAt : Date.now())),
-            unread: getBool(tab, 'isUnread', false) || getBool(tab, 'unread', false)
+            updatedAt: tabUpdatedAt,
+            unread: resolvedUnread
           });
         }
       }
@@ -855,7 +994,17 @@ export class OrcaNativeService {
         const rawPreview = getStr(t, 'preview') || getStr(t, 'lastLine');
         const cleanedPreview = rawPreview.length > 0 ? TerminalTranscriptParser.extractPreview(rawPreview) : '';
 
-        // If already seen from session.tabs.listAll, enrich preview/status
+        const agentStatus = asRecord(t['agentStatus']);
+        const termUpdatedAt = Math.max(
+          getNum(t, 'lastActivityAt', 0),
+          getNum(t, 'updatedAt', 0),
+          getNum(agentStatus, 'turnCompletedAt', 0),
+          getNum(agentStatus, 'turnEndedAt', 0),
+          getNum(agentStatus, 'updatedAt', 0),
+          getNum(agentStatus, 'statusStartedAt', 0)
+        );
+
+        // If already seen from session.tabs.listAll, enrich preview/status/activity time
         if (seenSessionKeys.has(key)) {
           for (let s = 0; s < sessions.length; s++) {
             if (sessions[s].key === key) {
@@ -865,6 +1014,9 @@ export class OrcaNativeService {
               if (sessions[s].worktreePath.length === 0 && getStr(t, 'cwd').length > 0) {
                 sessions[s].worktreePath = getStr(t, 'cwd');
               }
+              if (termUpdatedAt > sessions[s].updatedAt) {
+                sessions[s].updatedAt = termUpdatedAt;
+              }
               break;
             }
           }
@@ -872,7 +1024,6 @@ export class OrcaNativeService {
         }
         seenSessionKeys.add(key);
 
-        const agentStatus = asRecord(t['agentStatus']);
         const rawStatus = getStr(agentStatus, 'status') || getStr(t, 'status', 'idle');
         const agentName = getStr(t, 'agent') || getStr(agentStatus, 'agent') || getStr(t, 'processName') || 'Terminal';
         const title = getStr(t, 'title') || getStr(t, 'paneTitle') || getStr(t, 'name') || `Terminal (${agentName})`;
@@ -882,6 +1033,10 @@ export class OrcaNativeService {
         const wtName = wt ? wt.name : (getStr(t, 'worktreeName') || sanitizeUploadFileName(getStr(t, 'cwd')) || '终端');
         const wtPath = wt ? wt.path : getStr(t, 'cwd');
         const repoName = wt ? wt.repoName : '工作区';
+
+        const termTabId = getStr(t, 'tabId');
+        const termPaneKey = getStr(t, 'paneKey') || termTabId || handle;
+        const termManualUnread = (manuallyUnreadByPaneKey.get(termPaneKey) ?? 0) > 0;
 
         sessions.push({
           key,
@@ -895,12 +1050,13 @@ export class OrcaNativeService {
           repoName,
           sessionId: '',
           terminalHandle: handle,
-          tabId: getStr(t, 'tabId'),
+          tabId: termTabId,
+          paneKey: termPaneKey,
           agent: agentName,
           status: mapProjectedStatus(rawStatus),
           preview: cleanedPreview,
-          updatedAt: getNum(t, 'lastActivityAt', getNum(t, 'updatedAt', Date.now())),
-          unread: false
+          updatedAt: termUpdatedAt,
+          unread: termManualUnread
         });
       }
     }
@@ -1007,6 +1163,32 @@ export class OrcaNativeService {
       }
       const preview = getStr(r, 'lastAssistantMessage') || getStr(r, 'latestPrompt');
       const title = getStr(r, 'conversationName') || getStr(r, 'latestPrompt');
+      const activityTs = Math.max(
+        getNum(r, 'updatedAt', 0),
+        getNum(r, 'turnCompletedAt', 0),
+        getNum(r, 'turnEndedAt', 0),
+        getNum(r, 'statusStartedAt', 0)
+      );
+      const awaitsApproval = asRecord(r['awaitsApproval']);
+      const awaitsQuestion = asRecord(r['awaitsQuestion']);
+      const awaitsBlockingQ = asRecord(r['awaitsBlockingQuestion']);
+      let attentionReason = '';
+      let attentionKey = '';
+      if (awaitsApproval) {
+        const tool = getStr(awaitsApproval, 'tool') || getStr(awaitsApproval, 'toolName');
+        const inp = getStr(awaitsApproval, 'input');
+        attentionReason = tool.length > 0 ? `等待审批：${tool}` : '等待你的操作审批';
+        attentionKey = `approval:${tool}:${inp.slice(0, 64)}`;
+      } else if (awaitsQuestion) {
+        const qText = getStr(awaitsQuestion, 'text');
+        const qItemId = getStr(awaitsQuestion, 'itemId');
+        attentionReason = qText.length > 0 ? `提问：${qText}` : 'Agent 正在等待你的回答';
+        attentionKey = `question:${qItemId || qText.slice(0, 64)}`;
+      } else if (awaitsBlockingQ) {
+        const bText = getStr(awaitsBlockingQ, 'text');
+        attentionReason = bText.length > 0 ? `需要确认：${bText}` : 'Agent 正在等待你的确认';
+        attentionKey = `blocking:${bText.slice(0, 64)}`;
+      }
       return {
         sessionId: sid,
         workspaceId: getStr(r, 'workspaceId'),
@@ -1014,7 +1196,10 @@ export class OrcaNativeService {
         status: mapProjectedStatus(getStr(r, 'status', 'idle')),
         title,
         preview,
-        updatedAt: getNum(r, 'updatedAt', Date.now())
+        updatedAt: activityTs,
+        attentionReason,
+        attentionKey,
+        turnOutcome: getStr(r, 'turnOutcome')
       };
     };
 
@@ -1035,10 +1220,37 @@ export class OrcaNativeService {
             }
           }
           callbacks.onSnapshot(out);
+          if (callbacks.onConversationNames) {
+            const rawNames = getArr(rec, 'conversationNames');
+            if (rawNames.length > 0) {
+              const nameMap: Map<string, string> = new Map();
+              for (let i = 0; i < rawNames.length; i++) {
+                const nRec = asRecord(rawNames[i]);
+                if (nRec) {
+                  const sid = getStr(nRec, 'sessionId');
+                  const nm = getStr(nRec, 'name') || getStr(nRec, 'conversationName');
+                  if (sid.length > 0 && nm.length > 0) {
+                    nameMap.set(sid, nm);
+                  }
+                }
+              }
+              if (nameMap.size > 0) {
+                callbacks.onConversationNames(nameMap);
+              }
+            }
+          }
         } else if (type === 'status' && rec['session']) {
           const u = parseSummary(rec['session']);
           if (u) {
             callbacks.onStatus(u);
+          }
+        } else if ((type === 'conversation-name' || type === 'conversationName') && callbacks.onConversationNames) {
+          const sid = getStr(rec, 'sessionId');
+          const nm = getStr(rec, 'name') || getStr(rec, 'conversationName');
+          if (sid.length > 0 && nm.length > 0) {
+            const nameMap: Map<string, string> = new Map();
+            nameMap.set(sid, nm);
+            callbacks.onConversationNames(nameMap);
           }
         } else if (type === 'removed') {
           const ids = getArr(rec, 'sessionIds');
@@ -1059,6 +1271,188 @@ export class OrcaNativeService {
       }
     });
     return subId;
+  }
+
+  /**
+   * Subscribes to live workspace session tab additions, renames, and closures (`session.tabs.subscribeAll`).
+   */
+  static subscribeAllSessionTabs(rpc: OrcaRpcClient, onTabsChanged: () => void): string {
+    const subId = `hm_tabs_${Date.now().toString(36)}`;
+    rpc.subscribe(subId, 'session.tabs.subscribeAll', undefined, {
+      onEvent: (_payload: Object) => {
+        onTabsChanged();
+      },
+      onEnd: () => {},
+      onError: (err: RpcErrorPayload) => {
+        hilog.warn(0xFF00, 'OrcaNative', 'session.tabs.subscribeAll error: %{public}s', err.message);
+      }
+    });
+    return subId;
+  }
+
+  /**
+   * Subscribes to Orca's mobile notification stream (`notifications.subscribe`).
+   */
+  static subscribeNotifications(
+    rpc: OrcaRpcClient,
+    onNotification: (evt: OrcaRemoteNotificationEvent) => void
+  ): string {
+    const subId = `hm_notify_${Date.now().toString(36)}`;
+    const params: Record<string, Object> = {
+      'includeDesktopSuppressed': true
+    };
+    rpc.subscribe(subId, 'notifications.subscribe', params, {
+      onEvent: (payload: Object) => {
+        const rec = asRecord(payload);
+        if (!rec) {
+          return;
+        }
+        const evtType = getStr(rec, 'type');
+        if (evtType === 'ready' || evtType === 'end') {
+          return;
+        }
+        const nRec = asRecord(rec['notification']) ?? rec;
+        const title = getStr(nRec, 'title');
+        const body = getStr(nRec, 'body');
+        if (title.length === 0 && body.length === 0) {
+          return;
+        }
+        const notifId = getStr(nRec, 'notificationId') || getStr(nRec, 'id') ||
+          `${getStr(nRec, 'notificationEpoch')}_${getNum(nRec, 'notificationSeq', 0)}`;
+        onNotification({
+          notificationId: notifId,
+          source: getStr(nRec, 'source'),
+          agentState: getStr(nRec, 'agentState'),
+          title,
+          body,
+          sessionId: getStr(nRec, 'sessionId'),
+          worktreeId: getStr(nRec, 'worktreeId')
+        });
+      },
+      onEnd: () => {},
+      onError: (err: RpcErrorPayload) => {
+        hilog.warn(0xFF00, 'OrcaNative', 'notifications.subscribe error: %{public}s', err.message);
+      }
+    });
+    return subId;
+  }
+
+  /**
+   * Renames an agent-chat session (`agentSession.rename`) or terminal session (`terminal.rename`).
+   */
+  static async renameSession(rpc: OrcaRpcClient, session: NativeSessionSummary, newName: string): Promise<void> {
+    const trimmed = newName.trim();
+    if (trimmed.length === 0) {
+      throw new Error('会话名称不能为空');
+    }
+    if (session.kind === 'agent-chat' && session.sessionId.length > 0) {
+      const resp = await rpc.sendRequest('agentSession.rename', {
+        'sessionId': session.sessionId,
+        'name': trimmed
+      } as Record<string, Object>, 15000);
+      if (!resp.ok) {
+        throw new Error(resp.error ? resp.error.message : '重命名对话失败');
+      }
+      return;
+    }
+    if (session.terminalHandle.length > 0) {
+      const resp = await rpc.sendRequest('terminal.rename', {
+        'terminal': session.terminalHandle,
+        'title': trimmed
+      } as Record<string, Object>, 15000);
+      if (!resp.ok) {
+        throw new Error(resp.error ? resp.error.message : '重命名终端失败');
+      }
+      return;
+    }
+    throw new Error('该会话缺少有效的标识，无法重命名');
+  }
+
+  /**
+   * Closes a session tab (`session.tabs.close`) or terminal (`terminal.close`).
+   */
+  static async closeSessionTab(rpc: OrcaRpcClient, session: NativeSessionSummary): Promise<void> {
+    if (session.worktreeSelector.length > 0 && session.tabId.length > 0) {
+      const params: Record<string, Object> = {
+        'worktree': session.worktreeSelector,
+        'tabId': session.tabId,
+        'reason': 'user'
+      };
+      if (session.terminalHandle.length > 0) {
+        params['terminal'] = session.terminalHandle;
+      }
+      const resp = await rpc.sendRequest('session.tabs.close', params, 15000);
+      if (resp.ok) {
+        return;
+      }
+      // If tab close failed on a terminal, fall back to terminal.close
+      if (session.terminalHandle.length === 0) {
+        throw new Error(resp.error ? resp.error.message : '关闭会话标签失败');
+      }
+    }
+    if (session.terminalHandle.length > 0) {
+      const resp = await rpc.sendRequest('terminal.close', {
+        'terminal': session.terminalHandle
+      } as Record<string, Object>, 15000);
+      if (!resp.ok) {
+        throw new Error(resp.error ? resp.error.message : '关闭终端失败');
+      }
+      return;
+    }
+    throw new Error('该会话缺少标签页标识，无法关闭');
+  }
+
+  /**
+   * Permanently deletes a structured agent-chat session (`agentSession.delete`),
+   * closing its open tab first when applicable.
+   */
+  static async deleteAgentSession(rpc: OrcaRpcClient, session: NativeSessionSummary): Promise<void> {
+    if (session.sessionId.length === 0) {
+      throw new Error('仅原生对话支持删除会话记录');
+    }
+    if (session.worktreeSelector.length > 0 && session.tabId.length > 0) {
+      await rpc.sendRequest('session.tabs.close', {
+        'worktree': session.worktreeSelector,
+        'tabId': session.tabId,
+        'reason': 'user'
+      } as Record<string, Object>, 10000).catch((): RpcResponse => ({ id: '', ok: false }));
+    }
+    const resp = await rpc.sendRequest('agentSession.delete', {
+      'sessionId': session.sessionId
+    } as Record<string, Object>, 15000);
+    if (!resp.ok) {
+      throw new Error(resp.error ? resp.error.message : '删除会话失败');
+    }
+  }
+
+  /**
+   * Marks one or more sessions as read or unread (`agentActivity.setRead`).
+   */
+  static async setSessionsRead(
+    rpc: OrcaRpcClient,
+    paneKeys: string[],
+    read: boolean,
+    upToTimestamp?: number
+  ): Promise<boolean> {
+    const validKeys: string[] = [];
+    for (let i = 0; i < paneKeys.length; i++) {
+      const k = paneKeys[i].trim();
+      if (k.length > 0 && !validKeys.includes(k)) {
+        validKeys.push(k);
+      }
+    }
+    if (validKeys.length === 0) {
+      return true;
+    }
+    const params: Record<string, Object> = {
+      'paneKeys': validKeys as Object,
+      'read': read
+    };
+    if (read && upToTimestamp !== undefined && upToTimestamp > 0) {
+      params['upToTimestamp'] = upToTimestamp;
+    }
+    const resp = await rpc.sendRequest('agentActivity.setRead', params, 10000);
+    return resp.ok;
   }
 
   /**
@@ -1499,8 +1893,57 @@ export class OrcaNativeService {
     return resp.ok;
   }
 
+  private static parsePromptMutationResult(resp: RpcResponse): PromptResponseResult {
+    if (!resp.ok) {
+      return {
+        ok: false,
+        fence: null,
+        errorMessage: resp.error ? resp.error.message : '请求失败'
+      };
+    }
+    const resRec = asRecord(resp.result);
+    if (resRec && resRec['ok'] === false) {
+      const refusal = asRecord(resRec['refusal']);
+      const refusalFence = getNum(refusal, 'currentFence', getNum(refusal, 'fence', 0));
+      const msg = getStr(refusal, 'message') || getStr(refusal, 'code', '请求被主机拒绝');
+      return {
+        ok: false,
+        fence: refusalFence > 0 ? refusalFence : null,
+        errorMessage: msg
+      };
+    }
+    const newFence = getNum(resRec, 'fence', 0);
+    return {
+      ok: true,
+      fence: newFence > 0 ? newFence : null,
+      errorMessage: ''
+    };
+  }
+
+  private static encodeQuestionAnswersAsOptionId(
+    answers: ChatQuestionAnswerInput[],
+    hasQuestionsGroup: boolean
+  ): string | null {
+    if (hasQuestionsGroup) {
+      const serialized = JSON.stringify(answers).replace(/%/g, '%25');
+      return `question-group:${serialized}`;
+    }
+    if (answers.length !== 1) {
+      return null;
+    }
+    const first = answers[0];
+    if (first.optionIds.length > 0) {
+      return first.optionIds[0];
+    }
+    if (first.other !== undefined) {
+      return `${encodeURIComponent(first.questionId)}:${encodeURIComponent(first.other)}`;
+    }
+    return null;
+  }
+
   /**
    * Responds to an approval prompt inside a structured agent session.
+   * Uses Orca's exact fingerprint method `agentSession.respondTo:approval`.
    */
   static async respondToApproval(
     rpc: OrcaRpcClient,
@@ -1509,14 +1952,14 @@ export class OrcaNativeService {
     itemId: string,
     expectedRevision: number,
     optionId: string
-  ): Promise<boolean> {
+  ): Promise<PromptResponseResult> {
     const opId = createClientOperationId();
     const fields: Record<string, Object> = {
       'itemId': itemId,
       'expectedRevision': expectedRevision,
       'optionId': optionId
     };
-    const fp = computeAgentSessionFingerprint('agentSession.respondToApproval', sessionId, fields);
+    const fp = computeAgentSessionFingerprint('agentSession.respondTo:approval', sessionId, fields);
     const resp = await rpc.sendRequest('agentSession.respondToApproval', {
       'envelope': {
         'sessionId': sessionId,
@@ -1528,11 +1971,13 @@ export class OrcaNativeService {
       'expectedRevision': expectedRevision,
       'optionId': optionId
     } as Record<string, Object>, 15000);
-    return resp.ok;
+    return OrcaNativeService.parsePromptMutationResult(resp);
   }
 
   /**
-   * Responds to a question prompt inside a structured agent session.
+   * Responds to a single-question or multi-question prompt inside a structured agent session.
+   * Uses Orca's exact fingerprint method `agentSession.respondTo:question` and structured `answers`,
+   * with automatic fallback to legacy `optionId` encoding for older Orca hosts.
    */
   static async respondToQuestion(
     rpc: OrcaRpcClient,
@@ -1540,15 +1985,29 @@ export class OrcaNativeService {
     fence: number,
     itemId: string,
     expectedRevision: number,
-    optionId: string
-  ): Promise<boolean> {
+    answers: ChatQuestionAnswerInput[],
+    hasQuestionsGroup: boolean
+  ): Promise<PromptResponseResult> {
+    const normalizedAnswers: Record<string, Object>[] = [];
+    for (let i = 0; i < answers.length; i++) {
+      const a = answers[i];
+      const rec: Record<string, Object> = {
+        'questionId': a.questionId,
+        'optionIds': a.optionIds as Object
+      };
+      if (a.other !== undefined) {
+        rec['other'] = a.other;
+      }
+      normalizedAnswers.push(rec);
+    }
+
     const opId = createClientOperationId();
     const fields: Record<string, Object> = {
       'itemId': itemId,
       'expectedRevision': expectedRevision,
-      'optionId': optionId
+      'answers': normalizedAnswers as Object
     };
-    const fp = computeAgentSessionFingerprint('agentSession.respondToQuestion', sessionId, fields);
+    const fp = computeAgentSessionFingerprint('agentSession.respondTo:question', sessionId, fields);
     const resp = await rpc.sendRequest('agentSession.respondToQuestion', {
       'envelope': {
         'sessionId': sessionId,
@@ -1558,9 +2017,40 @@ export class OrcaNativeService {
       } as Record<string, Object>,
       'itemId': itemId,
       'expectedRevision': expectedRevision,
-      'optionId': optionId
+      'answers': normalizedAnswers as Object
     } as Record<string, Object>, 15000);
-    return resp.ok;
+
+    // Fallback for older hosts that only accept `optionId` instead of `answers`
+    if (
+      !resp.ok &&
+      resp.error &&
+      (resp.error.code === '-32602' || resp.error.code === 'INVALID_PARAMS' || resp.error.message.includes('optionId'))
+    ) {
+      const encodedOpt = OrcaNativeService.encodeQuestionAnswersAsOptionId(answers, hasQuestionsGroup);
+      if (encodedOpt !== null) {
+        const legacyOpId = createClientOperationId();
+        const legacyFields: Record<string, Object> = {
+          'itemId': itemId,
+          'expectedRevision': expectedRevision,
+          'optionId': encodedOpt
+        };
+        const legacyFp = computeAgentSessionFingerprint('agentSession.respondTo:question', sessionId, legacyFields);
+        const legacyResp = await rpc.sendRequest('agentSession.respondToQuestion', {
+          'envelope': {
+            'sessionId': sessionId,
+            'clientOperationId': legacyOpId,
+            'expectedRuntimeFence': fence > 0 ? fence : 1,
+            'payloadFingerprint': legacyFp
+          } as Record<string, Object>,
+          'itemId': itemId,
+          'expectedRevision': expectedRevision,
+          'optionId': encodedOpt
+        } as Record<string, Object>, 15000);
+        return OrcaNativeService.parsePromptMutationResult(legacyResp);
+      }
+    }
+
+    return OrcaNativeService.parsePromptMutationResult(resp);
   }
 
   /**
