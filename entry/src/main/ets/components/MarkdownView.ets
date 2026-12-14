@@ -1,14 +1,21 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { promptAction } from '@kit.ArkUI';
 import { MarkdownBlock, MarkdownInlineSpan, MarkdownParser } from './MarkdownParser';
+import { CodeSyntaxHighlighter, SyntaxToken } from './CodeSyntaxHighlighter';
+import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
+import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 
 @Component
 export struct MarkdownView {
   @StorageProp('colorScheme') colorScheme: string = 'dark';
   @Prop @Watch('onContentChange') content: string = '';
   @Prop baseFontSize: number = 15;
+  @Prop worktreePath: string = '';
+  @Prop imageCacheRevision: number = 0;
   onLinkClick: (url: string, label: string) => void = () => {};
+  onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => void = () => {};
+  onImageRetry: (rawUrl: string) => void = () => {};
   @State private blocks: MarkdownBlock[] = [];
 
   private theme(): ThemePalette {
@@ -51,6 +58,23 @@ export struct MarkdownView {
       return 16;
     }
     return 15;
+  }
+
+  private buildCodeBlockTokens(rawText: string, language: string): SyntaxToken[] {
+    const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+    const out: SyntaxToken[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (i > 0) {
+        out.push({ kind: 'plain', text: '\n' });
+      }
+      if (lines[i].length > 0) {
+        const lineToks = CodeSyntaxHighlighter.tokenizeLine(lines[i], language);
+        for (let j = 0; j < lineToks.length; j++) {
+          out.push(lineToks[j]);
+        }
+      }
+    }
+    return out.length > 0 ? out : [{ kind: 'plain', text: ' ' }];
   }
 
   @Builder
@@ -108,10 +132,100 @@ export struct MarkdownView {
     .copyOption(CopyOptions.LocalDevice)
   }
 
+  private resolveInlineImageUri(rawUrl: string): string {
+    return ImagePreviewCache.getCachedUri(getContext(this), rawUrl, this.worktreePath);
+  }
+
+  private displayImageCaption(block: MarkdownBlock): string {
+    if (block.imageAlt && block.imageAlt.length > 0) {
+      return block.imageAlt;
+    }
+    const clean = block.imageUrl.split('#')[0].split('?')[0].replace(/\\/g, '/');
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 && idx + 1 < clean.length ? clean.slice(idx + 1) : '';
+  }
+
+  @Builder
+  private buildInlineImageBlock(block: MarkdownBlock) {
+    Column({ space: 6 }) {
+      if (this.resolveInlineImageUri(block.imageUrl).length > 0) {
+        Image(this.resolveInlineImageUri(block.imageUrl))
+          .width('100%')
+          .constraintSize({ minHeight: 96, maxHeight: 340 })
+          .objectFit(ImageFit.Contain)
+          .autoResize(true)
+          .borderRadius(12)
+          .backgroundColor(this.theme().subCardBg)
+          .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+          .onClick(() => {
+            const uri = this.resolveInlineImageUri(block.imageUrl);
+            this.onImageClick(block.imageUrl, uri, this.displayImageCaption(block));
+          })
+      } else if (ImagePreviewCache.hasFailed(block.imageUrl, this.worktreePath)) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.picture'))
+            .fontSize(18)
+            .fontColor([this.theme().textMuted])
+          Column({ space: 2 }) {
+            Text(this.displayImageCaption(block) || '图片')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().textPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('图片加载失败 · 点击重试')
+              .fontSize(11)
+              .fontColor(this.theme().accentSoftText)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+        .onClick(() => {
+          this.onImageRetry(block.imageUrl);
+        })
+      } else {
+        Column({ space: 8 }) {
+          LoadingProgress()
+            .width(24)
+            .height(24)
+            .color(this.theme().accent)
+          Text('正在加载图片...')
+            .fontSize(11.5)
+            .fontColor(this.theme().textMuted)
+        }
+        .width('100%')
+        .height(148)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(this.theme().subCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().border })
+      }
+
+      if (block.imageAlt && block.imageAlt.length > 0 && this.resolveInlineImageUri(block.imageUrl).length > 0) {
+        Text(block.imageAlt)
+          .fontSize(11.5)
+          .fontColor(this.theme().textMuted)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+    }
+    .width('100%')
+    .padding({ left: block.level * 14, top: 2, bottom: 2 })
+    .alignItems(HorizontalAlign.Start)
+  }
+
   build() {
     Column({ space: 8 }) {
       ForEach(this.blocks, (block: MarkdownBlock, bIdx: number) => {
-        if (block.kind === 'heading') {
+        if (block.kind === 'image') {
+          this.buildInlineImageBlock(block)
+        } else if (block.kind === 'heading') {
           Column() {
             this.buildRichSpans(block.spans, this.headingFontSize(block.level), this.theme().textPrimary, true)
           }
@@ -120,10 +234,13 @@ export struct MarkdownView {
           .alignItems(HorizontalAlign.Start)
         } else if (block.kind === 'code') {
           Column({ space: 0 }) {
-            Row() {
-              Text(block.language.length > 0 ? block.language : 'code')
+            Row({ space: 6 }) {
+              Circle({ width: 6, height: 6 })
+                .fill(this.theme().accent)
+              Text(CodeSyntaxHighlighter.languageLabelFor(block.language))
                 .fontSize(11)
-                .fontColor(this.theme().textMuted)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textSecondary)
                 .fontFamily('monospace')
               Blank()
               Text('复制代码')
@@ -136,20 +253,27 @@ export struct MarkdownView {
             .width('100%')
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .backgroundColor(this.theme().codeHeaderBg)
-            .border({ width: { bottom: 1 }, color: this.theme().border })
+            .border({ width: { bottom: 1 }, color: this.theme().divider })
+            .alignItems(VerticalAlign.Center)
 
             Scroll() {
-              Text(block.rawText)
-                .fontSize(12)
-                .fontColor(this.theme().codeText)
-                .fontFamily('monospace')
-                .lineHeight(19)
-                .copyOption(CopyOptions.LocalDevice)
+              Text() {
+                ForEach(this.buildCodeBlockTokens(block.rawText, block.language), (tok: SyntaxToken, tIdx: number) => {
+                  Span(tok.text)
+                    .fontColor(CodeSyntaxHighlighter.colorForToken(tok.kind, this.theme()))
+                    .fontWeight(tok.kind === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
+                    .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
+                }, (_tok: SyntaxToken, tIdx: number) => `cb_${bIdx}_${tIdx}_${this.colorScheme}`)
+              }
+              .fontSize(12.5)
+              .fontFamily('monospace')
+              .lineHeight(20)
+              .copyOption(CopyOptions.LocalDevice)
             }
             .scrollable(ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)
             .width('100%')
-            .padding(10)
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .align(Alignment.TopStart)
           }
           .width('100%')
@@ -243,7 +367,7 @@ export struct MarkdownView {
           // Normal paragraph
           this.buildRichSpans(block.spans, this.baseFontSize, this.theme().textPrimary, false)
         }
-      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.rawText.length}_${this.colorScheme}`)
+      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.rawText.length}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.colorScheme}`)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

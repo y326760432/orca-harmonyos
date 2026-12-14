@@ -102,6 +102,7 @@ const CLIENT_CAPABILITIES: string[] = [
   'agent-session.structured.client-launch-mode.v1',
   'agent-session.attachments.v1',
   'agent-session.attachments.phone.v1',
+  'agent-session.coherent-model-catalog.v1',
   'agent-session.pending-send-result.v1',
   'agent-session.accepted-send.v1'
 ];

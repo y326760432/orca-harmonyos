@@ -1,16 +1,31 @@
-import { promptAction, router } from '@kit.ArkUI';
+import { LengthMetrics, promptAction, router } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
+import { utf8Encode } from '../transport/crypto/CryptoPrimitives';
 import { FilePreviewRouteParams } from '../services/OrcaModels';
-import { FilePreviewKind, FilePreviewService, ParsedFileLink } from '../services/FilePreviewService';
+import {
+  FilePreviewKind,
+  FilePreviewService,
+  ParsedFileLink,
+  PreloadedHtmlAsset
+} from '../services/FilePreviewService';
 import { formatFileSize } from '../services/FileTransferService';
+import { CodeSyntaxHighlighter, SyntaxToken } from '../components/CodeSyntaxHighlighter';
+import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
+import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
+import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
+import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
+
+const PREVIEW_VIRTUAL_ORIGIN = 'https://orca-preview.local';
 
 interface CodeLineItem {
   num: number;
   text: string;
+  tokens: SyntaxToken[];
 }
 
 @Entry
@@ -41,11 +56,17 @@ struct FilePreviewPage {
   @State showSource: boolean = false;
   @State wrapLines: boolean = true;
   @State webLoadingProgress: number = 0;
+  @State webEntryUrl: string = '';
+  @State imageCacheRevision: number = 0;
+  @State lightboxImageUri: string = '';
+  @State lightboxImageTitle: string = '';
 
   private webController: webview.WebviewController = new webview.WebviewController();
-  private webAttached: boolean = false;
+  private htmlEntryVirtualPath: string = '__preview__.html';
+  private htmlAssetMap: Map<string, PreloadedHtmlAsset> = new Map();
   private codeScroller: Scroller = new Scroller();
   private parsedLink: ParsedFileLink | null = null;
+  private navStack: NavPathStack = new NavPathStack();
 
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
@@ -81,6 +102,7 @@ struct FilePreviewPage {
     }
 
     if (parsed.previewKind === 'web') {
+      this.webEntryUrl = parsed.rawUrl;
       this.phase = 'ready';
       return;
     }
@@ -94,6 +116,10 @@ struct FilePreviewPage {
   }
 
   onBackPress(): boolean {
+    if (this.lightboxImageUri.length > 0) {
+      this.lightboxImageUri = '';
+      return true;
+    }
     if (this.phase === 'ready' && this.isShowingWebView()) {
       try {
         if (this.webController.accessBackward()) {
@@ -137,10 +163,18 @@ struct FilePreviewPage {
   }
 
   private buildCodeLines(content: string): CodeLineItem[] {
+    if (content.length === 0) {
+      return [];
+    }
     const raw = content.replace(/\r\n/g, '\n').split('\n');
     const out: CodeLineItem[] = [];
     for (let i = 0; i < raw.length; i++) {
-      out.push({ num: i + 1, text: raw[i] });
+      const lineText = raw[i];
+      out.push({
+        num: i + 1,
+        text: lineText,
+        tokens: CodeSyntaxHighlighter.tokenizeLine(lineText, this.extension)
+      });
     }
     return out;
   }
@@ -156,28 +190,93 @@ struct FilePreviewPage {
       return rawHtml;
     }
     const viewportTag = '<meta name="viewport" content="width=device-width, initial-scale=1.0">';
-    const headIdx = lower.indexOf('<head>');
-    if (headIdx >= 0) {
-      return `${rawHtml.slice(0, headIdx + 6)}${viewportTag}${rawHtml.slice(headIdx + 6)}`;
+    const headMatch = /<head\b[^>]*>/i.exec(rawHtml);
+    if (headMatch && headMatch.index !== undefined) {
+      const insertPos = headMatch.index + headMatch[0].length;
+      return `${rawHtml.slice(0, insertPos)}${viewportTag}${rawHtml.slice(insertPos)}`;
     }
-    if (lower.includes('<html')) {
-      return `${viewportTag}${rawHtml}`;
+    const htmlMatch = /<html\b[^>]*>/i.exec(rawHtml);
+    if (htmlMatch && htmlMatch.index !== undefined) {
+      const insertPos = htmlMatch.index + htmlMatch[0].length;
+      return `${rawHtml.slice(0, insertPos)}<head><meta charset="utf-8">${viewportTag}</head>${rawHtml.slice(insertPos)}`;
     }
     const bg = this.theme().isDark ? '#0D1117' : '#FFFFFF';
     const fg = this.theme().isDark ? '#E6EDF3' : '#111827';
     return `<!DOCTYPE html><html><head><meta charset="utf-8">${viewportTag}<style>body{margin:0;padding:14px;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,sans-serif;line-height:1.6;}</style></head><body>${rawHtml}</body></html>`;
   }
 
-  private loadHtmlIntoWebView(): void {
-    if (!this.webAttached || this.previewKind !== 'html' || this.showSource || this.phase !== 'ready') {
-      return;
+  private buildVirtualEntryPath(resolvedPath: string): string {
+    const rel = FilePreviewService.computeRelativePath(resolvedPath, this.worktreePath);
+    const candidate = rel.length > 0 ? rel : FilePreviewService.extractBasename(resolvedPath);
+    const cleaned = FilePreviewService.normalizeSlashes(candidate)
+      .split('/')
+      .filter((seg: string) => seg.length > 0 && seg !== '.' && seg !== '..')
+      .join('/');
+    return cleaned.length > 0 ? cleaned : '__preview__.html';
+  }
+
+  private buildVirtualOriginUrl(virtualPath: string): string {
+    const encoded = virtualPath
+      .split('/')
+      .map((seg: string) => encodeURIComponent(seg))
+      .join('/');
+    return `${PREVIEW_VIRTUAL_ORIGIN}/${encoded}`;
+  }
+
+  private buildWebTextResponse(statusCode: number, reason: string, mimeType: string, text: string): WebResourceResponse {
+    const resp = new WebResourceResponse();
+    resp.setResponseCode(statusCode);
+    resp.setReasonMessage(reason);
+    resp.setResponseMimeType(mimeType);
+    resp.setResponseEncoding('utf-8');
+    resp.setResponseHeader([
+      { headerKey: 'Cache-Control', headerValue: 'no-store' }
+    ]);
+    const bytes = utf8Encode(text);
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    resp.setResponseData(buf);
+    resp.setResponseIsReady(true);
+    return resp;
+  }
+
+  private handleWebInterceptRequest(request: WebResourceRequest): WebResourceResponse | null {
+    if (this.previewKind !== 'html') {
+      return null;
+    }
+    const url = request.getRequestUrl();
+    const prefix = `${PREVIEW_VIRTUAL_ORIGIN}/`;
+    if (!url.startsWith(prefix)) {
+      return null;
+    }
+
+    let reqPath = url.slice(prefix.length);
+    const qIdx = reqPath.indexOf('?');
+    if (qIdx >= 0) {
+      reqPath = reqPath.slice(0, qIdx);
+    }
+    const hIdx = reqPath.indexOf('#');
+    if (hIdx >= 0) {
+      reqPath = reqPath.slice(0, hIdx);
     }
     try {
-      const html = this.prepareHtmlForMobile(this.fileContent);
-      this.webController.loadData(html, 'text/html', 'UTF-8', 'https://orca-preview.local/', '');
-    } catch (e) {
-      this.showToast(`HTML 渲染异常：${(e as Error).message}`);
+      reqPath = decodeURIComponent(reqPath);
+    } catch {
+      // keep raw path
     }
+    reqPath = reqPath.replace(/^\/+/, '');
+
+    if (reqPath.length === 0 || reqPath === this.htmlEntryVirtualPath) {
+      const preparedHtml = this.prepareHtmlForMobile(this.fileContent);
+      return this.buildWebTextResponse(200, 'OK', 'text/html', preparedHtml);
+    }
+
+    const asset = this.htmlAssetMap.get(reqPath);
+    if (asset) {
+      return this.buildWebTextResponse(200, 'OK', asset.mimeType, asset.content);
+    }
+
+    hilog.warn(0xFF00, 'OrcaPreview', 'Missing local HTML sub-resource: %{public}s', reqPath);
+    return this.buildWebTextResponse(404, 'Not Found', 'text/plain', 'Not Found');
   }
 
   private scrollToTargetLine(): void {
@@ -231,14 +330,41 @@ struct FilePreviewPage {
       if (res.resolvedPath.length > 0) {
         this.subtitle = res.resolvedPath;
       }
+
+      if (this.previewKind === 'html') {
+        const effectivePath = res.resolvedPath.length > 0 ? res.resolvedPath : this.parsedLink.hostPath;
+        this.htmlEntryVirtualPath = this.buildVirtualEntryPath(effectivePath);
+        this.htmlAssetMap = await FilePreviewService.loadHtmlRelativeAssets(
+          rpc,
+          this.worktreeSelector,
+          this.worktreePath,
+          effectivePath,
+          res.content,
+          this.sessionId
+        );
+        this.webController = new webview.WebviewController();
+        this.webEntryUrl = this.buildVirtualOriginUrl(this.htmlEntryVirtualPath);
+      }
+
       this.phase = 'ready';
+
+      if (this.previewKind === 'markdown' && res.content.length > 0) {
+        const inlineImgs = MarkdownParser.extractInlineImageRefs(res.content);
+        const ctx = getContext(this);
+        for (let k = 0; k < inlineImgs.length; k++) {
+          const imgUrl = inlineImgs[k].url;
+          ImagePreviewCache.fetchPreviewUri(ctx, rpc, imgUrl, this.worktreeSelector, this.worktreePath)
+            .then(() => {
+              this.imageCacheRevision += 1;
+            })
+            .catch(() => {
+              this.imageCacheRevision += 1;
+            });
+        }
+      }
 
       if (this.isShowingCodeView()) {
         this.scrollToTargetLine();
-      } else if (this.previewKind === 'html') {
-        setTimeout(() => {
-          this.loadHtmlIntoWebView();
-        }, 60);
       }
     } catch (e) {
       this.phase = 'error';
@@ -248,6 +374,32 @@ struct FilePreviewPage {
 
   private openNestedLink(url: string, label: string): void {
     const parsed = FilePreviewService.parseLink(url, label, this.worktreePath);
+    if (parsed.previewKind === 'image' || ImagePreviewCache.isImageUrlOrPath(url)) {
+      const ctx = getContext(this);
+      const cached = ImagePreviewCache.getCachedUri(ctx, url, this.worktreePath);
+      if (cached.length > 0) {
+        this.lightboxImageTitle = label || parsed.displayTitle;
+        this.lightboxImageUri = cached;
+        return;
+      }
+      const rpc = HostSessionManager.getInstance().getActiveRpc(this.hostId);
+      if (rpc) {
+        this.showToast('正在加载图片...');
+        ImagePreviewCache.fetchPreviewUri(ctx, rpc, url, this.worktreeSelector, this.worktreePath, true)
+          .then((uri: string) => {
+            if (uri.length > 0) {
+              this.lightboxImageTitle = label || parsed.displayTitle;
+              this.lightboxImageUri = uri;
+            } else {
+              this.showToast('无法加载该图片');
+            }
+          })
+          .catch(() => {
+            this.showToast('加载图片失败');
+          });
+      }
+      return;
+    }
     if (!parsed.supported) {
       this.showToast('暂不支持预览该类型链接');
       return;
@@ -304,172 +456,230 @@ struct FilePreviewPage {
   private gutterWidthVp(): number {
     const total = this.codeLines.length;
     if (total >= 10000) {
-      return 50;
+      return 56;
     }
     if (total >= 1000) {
-      return 44;
+      return 50;
     }
     if (total >= 100) {
-      return 38;
+      return 44;
     }
-    return 32;
+    return 40;
   }
 
   private togglePreviewSource(): void {
-    this.showSource = !this.showSource;
+    const nextShowSource = !this.showSource;
+    if (!nextShowSource && this.previewKind === 'html') {
+      // Allocate a fresh WebviewController before re-mounting the Web component
+      this.webController = new webview.WebviewController();
+      this.webLoadingProgress = 0;
+    }
+    this.showSource = nextShowSource;
     if (this.showSource) {
       this.scrollToTargetLine();
-    } else if (this.previewKind === 'html') {
-      this.webAttached = false;
+    }
+  }
+
+  @Builder
+  private buildHighlightedCodeText(line: CodeLineItem, wrap: boolean) {
+    if (wrap) {
+      Text() {
+        ForEach(line.tokens, (tok: SyntaxToken, idx: number) => {
+          Span(tok.text)
+            .fontColor(CodeSyntaxHighlighter.colorForToken(tok.kind, this.theme()))
+            .fontWeight(tok.kind === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
+            .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
+        }, (_tok: SyntaxToken, idx: number) => `${line.num}_${idx}_${this.colorScheme}`)
+      }
+      .fontSize(12.5)
+      .fontFamily('monospace')
+      .lineHeight(21)
+      .layoutWeight(1)
+      .padding({ left: 12, right: 14, top: 1, bottom: 1 })
+      .wordBreak(WordBreak.BREAK_WORD)
+      .copyOption(CopyOptions.LocalDevice)
+    } else {
+      Text() {
+        ForEach(line.tokens, (tok: SyntaxToken, idx: number) => {
+          Span(tok.text)
+            .fontColor(CodeSyntaxHighlighter.colorForToken(tok.kind, this.theme()))
+            .fontWeight(tok.kind === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
+            .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
+        }, (_tok: SyntaxToken, idx: number) => `h_${line.num}_${idx}_${this.colorScheme}`)
+      }
+      .fontSize(12.5)
+      .fontFamily('monospace')
+      .lineHeight(21)
+      .maxLines(1)
+      .padding({ left: 12, right: 18, top: 1, bottom: 1 })
+      .copyOption(CopyOptions.LocalDevice)
     }
   }
 
   @Builder
   private buildCodeLineRow(line: CodeLineItem) {
     Row({ space: 0 }) {
-      Column()
-        .width(3)
-        .height('100%')
-        .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().accent : Color.Transparent)
-
       Text(`${line.num}`)
         .width(this.gutterWidthVp())
         .fontSize(11)
         .fontFamily('monospace')
-        .fontColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftText : this.theme().textMuted)
+        .fontWeight(this.isHighlightedLine(line.num) ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftText : this.theme().codeGutterText)
+        .lineHeight(21)
         .textAlign(TextAlign.End)
-        .padding({ right: 10, top: 2, bottom: 2 })
+        .padding({ left: 4, right: 10, top: 1, bottom: 1 })
+        .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftBg : this.theme().codeGutterBg)
+        .border({ width: { right: 1 }, color: this.theme().divider })
 
-      if (this.wrapLines) {
-        Text(line.text.length > 0 ? line.text : ' ')
-          .fontSize(12)
-          .fontFamily('monospace')
-          .fontColor(this.theme().codeText)
-          .lineHeight(19)
-          .layoutWeight(1)
-          .padding({ right: 12, top: 2, bottom: 2 })
-          .wordBreak(WordBreak.BREAK_WORD)
-          .copyOption(CopyOptions.LocalDevice)
-      } else {
-        Text(line.text.length > 0 ? line.text : ' ')
-          .fontSize(12)
-          .fontFamily('monospace')
-          .fontColor(this.theme().codeText)
-          .lineHeight(19)
-          .padding({ right: 16, top: 2, bottom: 2 })
-          .copyOption(CopyOptions.LocalDevice)
-      }
+      this.buildHighlightedCodeText(line, this.wrapLines)
     }
     .width(this.wrapLines ? '100%' : undefined)
-    .constraintSize({ minWidth: '100%', minHeight: 22 })
-    .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftBg : Color.Transparent)
+    .border({
+      width: { left: 3 },
+      color: this.isHighlightedLine(line.num) ? this.theme().accent : Color.Transparent
+    })
+    .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().codeMarkBg : Color.Transparent)
     .alignItems(VerticalAlign.Top)
   }
 
-  build() {
-    Column() {
-      // Top Navigation Bar
-      Row({ space: 8 }) {
-        Button('‹')
-          .fontSize(22)
+  @Builder
+  private buildTopBar() {
+    Row({ space: 8 }) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
+          .fontSize(18)
+          .fontColor([this.theme().textPrimary])
+      }
+      .width(40)
+      .height(40)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+      .onClick(() => {
+        router.back();
+      })
+
+      Column({ space: 2 }) {
+        Text(this.title)
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Bold)
           .fontColor(this.theme().textPrimary)
-          .backgroundColor(this.theme().buttonSecondaryBg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Text(this.metaSubtitleText())
+          .fontSize(11)
+          .fontColor(this.theme().textMuted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .padding({ left: 14, right: 12, top: 6, bottom: 6 })
+      .borderRadius(20)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+
+      if (this.phase === 'ready' && (this.previewKind === 'html' || this.previewKind === 'markdown')) {
+        Button(this.showSource ? (this.previewKind === 'html' ? '预览' : '渲染') : '源码')
+          .fontSize(12)
+          .fontColor(this.theme().accentSoftText)
+          .backgroundColor(Color.Transparent)
           .borderRadius(18)
-          .width(34)
-          .height(34)
-          .padding(0)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
           .onClick(() => {
-            router.back();
+            this.togglePreviewSource();
           })
+      }
 
-        Column({ space: 2 }) {
-          Text(this.title)
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.theme().textPrimary)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.phase === 'ready' && this.isShowingCodeView()) {
+        Button(this.wrapLines ? '横滚' : '换行')
+          .fontSize(12)
+          .fontColor(this.theme().textPrimary)
+          .backgroundColor(Color.Transparent)
+          .borderRadius(18)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+          .onClick(() => {
+            this.wrapLines = !this.wrapLines;
+          })
+      }
 
-          Text(this.metaSubtitleText())
-            .fontSize(11)
-            .fontColor(this.theme().textMuted)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+      if (this.phase === 'ready') {
+        Button('复制')
+          .fontSize(12)
+          .fontColor(this.theme().textPrimary)
+          .backgroundColor(Color.Transparent)
+          .borderRadius(18)
+          .height(36)
+          .padding({ left: 10, right: 10 })
+          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+          .onClick(() => {
+            if (this.previewKind === 'web') {
+              this.copyText(this.rawUrl, '链接已复制');
+            } else {
+              this.copyText(this.fileContent, '文件内容已复制');
+            }
+          })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+  }
 
-        if (this.phase === 'ready' && (this.previewKind === 'html' || this.previewKind === 'markdown')) {
-          Button(this.showSource ? (this.previewKind === 'html' ? '预览' : '渲染') : '源码')
-            .fontSize(12)
-            .fontColor(this.theme().accentSoftText)
-            .backgroundColor(this.theme().accentSoftBg)
-            .borderRadius(9)
-            .height(30)
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              this.togglePreviewSource();
-            })
-        }
+  build() {
+    Stack() {
+      // Unified HarmonyOS Immersive Light seamless atmospheric backdrop
+      CalmLightBackdrop({ colorScheme: this.colorScheme })
 
-        if (this.phase === 'ready' && this.isShowingCodeView()) {
-          Button(this.wrapLines ? '横滚' : '换行')
-            .fontSize(12)
-            .fontColor(this.theme().textSecondary)
-            .backgroundColor(this.theme().buttonSecondaryBg)
-            .borderRadius(9)
-            .height(30)
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              this.wrapLines = !this.wrapLines;
-            })
-        }
+      Navigation(this.navStack) {
+        Column() {
+          // Code metadata strip (language pill, line count, truncated warning, target line jump)
+          if (this.phase === 'ready' && (this.isShowingCodeView() || this.truncated)) {
+            Row({ space: 8 }) {
+              if (this.isShowingCodeView()) {
+                Text(CodeSyntaxHighlighter.languageLabelFor(this.extension))
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontFamily('monospace')
+                  .fontColor(this.theme().accentSoftText)
+                  .backgroundColor(this.theme().accentSoftBg)
+                  .borderRadius(6)
+                  .padding({ left: 8, right: 8, top: 2, bottom: 2 })
 
-        if (this.phase === 'ready') {
-          Button('复制')
-            .fontSize(12)
-            .fontColor(this.theme().textSecondary)
-            .backgroundColor(this.theme().buttonSecondaryBg)
-            .borderRadius(9)
-            .height(30)
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              if (this.previewKind === 'web') {
-                this.copyText(this.rawUrl, '链接已复制');
-              } else {
-                this.copyText(this.fileContent, '文件内容已复制');
+                Text(`${this.codeLines.length} 行`)
+                  .fontSize(11)
+                  .fontColor(this.theme().textMuted)
               }
-            })
-        }
-      }
-      .width('100%')
-      .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 8, bottom: 10 })
-      .backgroundColor(this.theme().headerBg)
-      .border({ width: { bottom: 1 }, color: this.theme().divider })
-
-      // Optional info strip (truncated notice or target line jump)
-      if (this.phase === 'ready' && (this.truncated || (this.startLine > 0 && this.isShowingCodeView()))) {
-        Row({ space: 8 }) {
-          if (this.truncated) {
-            Text('文件较大，仅展示前段内容')
-              .fontSize(11)
-              .fontColor('#D29922')
+              if (this.truncated) {
+                Text('仅展示前段内容')
+                  .fontSize(11)
+                  .fontColor('#D29922')
+              }
+              Blank()
+              if (this.startLine > 0 && this.isShowingCodeView()) {
+                Text(`定位 ${this.lineRangeBadgeText()}`)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().accentSoftText)
+                  .backgroundColor(this.theme().accentSoftBg)
+                  .borderRadius(8)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .onClick(() => {
+                    this.scrollToTargetLine();
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .border({ width: { bottom: 1 }, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .alignItems(VerticalAlign.Center)
           }
-          Blank()
-          if (this.startLine > 0 && this.isShowingCodeView()) {
-            Text(`定位 ${this.lineRangeBadgeText()}`)
-              .fontSize(11)
-              .fontColor(this.theme().accentSoftText)
-              .onClick(() => {
-                this.scrollToTargetLine();
-              })
-          }
-        }
-        .width('100%')
-        .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-        .backgroundColor(this.theme().subCardBg)
-        .border({ width: { bottom: 1 }, color: this.theme().divider })
-      }
 
       // Main Preview Area
       if (this.phase === 'loading') {
@@ -538,7 +748,7 @@ struct FilePreviewPage {
           }
 
           Web({
-            src: this.previewKind === 'web' ? this.rawUrl : '',
+            src: this.webEntryUrl.length > 0 ? this.webEntryUrl : this.rawUrl,
             controller: this.webController
           })
             .javaScriptAccess(true)
@@ -549,15 +759,26 @@ struct FilePreviewPage {
             .backgroundColor(this.theme().pageBg)
             .width('100%')
             .layoutWeight(1)
-            .onControllerAttached(() => {
-              this.webAttached = true;
-              if (this.previewKind === 'html') {
-                this.loadHtmlIntoWebView();
+            .onInterceptRequest((event) => {
+              if (event && this.previewKind === 'html') {
+                return this.handleWebInterceptRequest(event.request);
               }
+              return null;
             })
             .onProgressChange((event) => {
               if (event) {
                 this.webLoadingProgress = event.newProgress;
+              }
+            })
+            .onErrorReceive((event) => {
+              if (event) {
+                hilog.warn(
+                  0xFF00,
+                  'OrcaPreview',
+                  'Web error: %{public}s (code=%{public}d)',
+                  event.error.getErrorInfo(),
+                  event.error.getErrorCode()
+                );
               }
             })
         }
@@ -565,25 +786,48 @@ struct FilePreviewPage {
         .layoutWeight(1)
         .padding({ bottom: this.navBarHeightVp })
       } else if (this.previewKind === 'markdown' && !this.showSource) {
-        // Native rendered Markdown viewer
+        // Native rendered Markdown viewer inside translucent glass card
         Scroll() {
           Column() {
             MarkdownView({
               content: this.fileContent,
               baseFontSize: 15,
+              worktreePath: this.worktreePath,
+              imageCacheRevision: this.imageCacheRevision,
               onLinkClick: (url: string, label: string) => {
                 this.openNestedLink(url, label);
+              },
+              onImageClick: (_rawUrl: string, resolvedUri: string, alt: string) => {
+                if (resolvedUri.length > 0) {
+                  this.lightboxImageTitle = alt;
+                  this.lightboxImageUri = resolvedUri;
+                }
               }
             })
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 14, bottom: Math.max(24, this.navBarHeightVp + 16) })
+          .padding(16)
+          .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+          .borderRadius(18)
+          .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+          .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
           .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
         .layoutWeight(1)
-        .backgroundColor(this.theme().cardBg)
+        .padding({ left: 12, right: 12, top: 8, bottom: Math.max(24, this.navBarHeightVp + 16) })
         .align(Alignment.TopStart)
+      } else if (this.codeLines.length === 0) {
+        Column({ space: 8 }) {
+          Text('文件为空')
+            .fontSize(14)
+            .fontColor(this.theme().textMuted)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .backgroundColor(this.theme().codeBlockBg)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
       } else if (this.wrapLines) {
         // Line-numbered Code / Text viewer (word-wrap mode with smooth List virtualization)
         List({ scroller: this.codeScroller }) {
@@ -606,6 +850,7 @@ struct FilePreviewPage {
                 this.buildCodeLineRow(line)
               }, (line: CodeLineItem) => `h_${line.num}_${line.text.length}_${this.isHighlightedLine(line.num) ? '1' : '0'}_${this.colorScheme}`)
             }
+            .constraintSize({ minWidth: '100%' })
             .alignItems(HorizontalAlign.Start)
             .padding({ top: 8, bottom: Math.max(20, this.navBarHeightVp + 12) })
           }
@@ -618,6 +863,55 @@ struct FilePreviewPage {
         .layoutWeight(1)
         .backgroundColor(this.theme().codeBlockBg)
         .align(Alignment.TopStart)
+      }
+        }
+        .width('100%')
+        .height('100%')
+      }
+      .mode(NavigationMode.Stack)
+      .titleMode(NavigationTitleMode.Mini)
+      .hideBackButton(true)
+      .title(
+        { builder: this.buildTopBar(), height: this.statusBarHeightVp + 66 },
+        {
+          barStyle: BarStyle.STANDARD,
+          backgroundColor: Color.Transparent,
+          paddingStart: LengthMetrics.vp(0),
+          paddingEnd: LengthMetrics.vp(0),
+          systemMaterial: ImmersiveMaterialHelper.floatingButton(this.theme().isDark)
+        }
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+
+      if (this.lightboxImageUri.length > 0) {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Image(this.lightboxImageUri)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Contain)
+            .backgroundColor('#F2060A12')
+            .onClick(() => {
+              this.lightboxImageUri = '';
+            })
+
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(16)
+              .fontColor(['#FFFFFF'])
+          }
+          .width(36)
+          .height(36)
+          .backgroundColor('#661A2233')
+          .border({ width: 1, color: '#40FFFFFF' })
+          .margin({ top: this.statusBarHeightVp + 10, right: 16 })
+          .onClick(() => {
+            this.lightboxImageUri = '';
+          })
+        }
+        .width('100%')
+        .height('100%')
       }
     }
     .width('100%')

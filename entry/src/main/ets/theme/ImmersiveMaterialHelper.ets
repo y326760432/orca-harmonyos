@@ -1,0 +1,184 @@
+import { uiMaterial } from '@kit.ArkUI';
+import { hdsEffect } from '@kit.UIDesignKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+
+const LOG_DOMAIN = 0xFF00;
+const LOG_TAG = 'OrcaMaterial';
+
+/**
+ * Unified HarmonyOS 7.0 (API 26) Immersive Light & Glass Material System.
+ * - In-scope system containers (`Navigation` title bar, `bindSheet`) use official `uiMaterial.ImmersiveMaterial`.
+ * - Page-level floating surfaces (Drawer, Composer, Glass Cards, Icon Pills) use GPU optical `backgroundEffect`
+ *   with calibrated specular rim borders, ambient light shadows, and `hdsEffect.pointLight` so the entire app
+ *   shares one consistent translucent glass language.
+ */
+export class ImmersiveMaterialHelper {
+  private static loggedOnce: boolean = false;
+  private static supportedCache: boolean | null = null;
+
+  static isSupported(): boolean {
+    if (ImmersiveMaterialHelper.supportedCache !== null) {
+      return ImmersiveMaterialHelper.supportedCache;
+    }
+    let supported = false;
+    try {
+      supported = uiMaterial.isImmersiveMaterialSupported();
+      if (!ImmersiveMaterialHelper.loggedOnce) {
+        ImmersiveMaterialHelper.loggedOnce = true;
+        const info = uiMaterial.getMaterialInfo();
+        const level = uiMaterial.getGlobalMaterialLevel();
+        hilog.info(
+          LOG_DOMAIN,
+          LOG_TAG,
+          'ImmersiveMaterial supported=%{public}s, state=%{public}d, type=%{public}d, level=%{public}d',
+          supported ? 'true' : 'false',
+          info.state,
+          info.type,
+          level
+        );
+      }
+    } catch (e) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'ImmersiveMaterial check failed: %{public}s', (e as Error).message);
+      supported = false;
+    }
+    ImmersiveMaterialHelper.supportedCache = supported;
+    return supported;
+  }
+
+  /**
+   * Native `Navigation` title-bar circular glass button or action pill.
+   */
+  static floatingButton(isDark: boolean): uiMaterial.Material | undefined {
+    if (!ImmersiveMaterialHelper.isSupported()) {
+      return undefined;
+    }
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.THIN,
+      applyShadow: true,
+      interactive: true,
+      lightEffect: {
+        color: isDark ? '#D8E8FF' : Color.White
+      }
+    });
+  }
+
+  /**
+   * Native `Navigation` title-bar floating header capsule.
+   */
+  static floatingCapsule(isDark: boolean): uiMaterial.Material | undefined {
+    if (!ImmersiveMaterialHelper.isSupported()) {
+      return undefined;
+    }
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.THIN,
+      applyShadow: true,
+      interactive: true,
+      lightEffect: {
+        color: isDark ? '#C8E0FF' : Color.White
+      }
+    });
+  }
+
+  /**
+   * Native `bindSheet` semi-modal glass material.
+   */
+  static floatingSheet(isDark: boolean = false): uiMaterial.Material | undefined {
+    if (!ImmersiveMaterialHelper.isSupported()) {
+      return undefined;
+    }
+    return new uiMaterial.ImmersiveMaterial({
+      style: uiMaterial.ImmersiveStyle.THICK,
+      materialColor: isDark ? '#24141B26' : '#32FFFFFF',
+      applyShadow: true,
+      interactive: false
+    });
+  }
+
+  /**
+   * Translucent frosted glass backdrop for the slide-over Drawer (allows chat bubbles behind to glow softly).
+   */
+  static drawerGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 48,
+      saturation: 1.85,
+      brightness: isDark ? 1.12 : 1.06,
+      color: isDark ? '#A6111824' : '#9EF4F8FF'
+    };
+  }
+
+  /**
+   * Translucent frosted glass backdrop for the floating bottom WorkBuddy Composer & Voice Pill.
+   */
+  static composerGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 42,
+      saturation: 1.75,
+      brightness: isDark ? 1.14 : 1.06,
+      color: isDark ? '#AB141D2B' : '#ADFFFFFF'
+    };
+  }
+
+  /**
+   * Calm luminous glass backdrop for message bubbles, activity pills, dialogs, Settings & Pair cards.
+   */
+  static cardGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 26,
+      saturation: 1.5,
+      brightness: isDark ? 1.08 : 1.04,
+      color: isDark ? '#B0161E2C' : '#BFFFFFFF'
+    };
+  }
+
+  /**
+   * Translucent glass backdrop for circular icon buttons outside Navigation title bar (Drawer gear / + / Sheet X).
+   */
+  static iconGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 22,
+      saturation: 1.6,
+      brightness: isDark ? 1.12 : 1.06,
+      color: isDark ? '#38A5BADB' : '#80FFFFFF'
+    };
+  }
+
+  /**
+   * Luminous specular glass rim border color.
+   */
+  static specularBorderColor(isDark: boolean): string {
+    return isDark ? '#3CD4E4FF' : '#EBFFFFFF';
+  }
+
+  /**
+   * Soft ambient glass shadow for elevated glass cards & floating controls.
+   */
+  static glassShadow(isDark: boolean, elevated: boolean = false): ShadowOptions {
+    return {
+      radius: elevated ? 26 : 16,
+      color: isDark ? (elevated ? '#66000000' : '#40000000') : (elevated ? '#1F2B4A73' : '#142B4A73'),
+      offsetX: 0,
+      offsetY: elevated ? 8 : 4
+    };
+  }
+
+  /**
+   * Subtle HDS point-light border illumination (HarmonyOS 6/7 UIDesignKit).
+   */
+  static softBorderLight(isDark: boolean): VisualEffect | undefined {
+    try {
+      return new hdsEffect.HdsEffectBuilder()
+        .pointLight({
+          sourceType: hdsEffect.PointLightSourceType.SOFT,
+          illuminatedType: hdsEffect.PointLightIlluminatedType.DEFAULT_FEATHERING_BORDER,
+          options: {
+            color: isDark ? '#8AB8FF' : Color.White,
+            intensity: isDark ? 6 : 8,
+            height: 120
+          }
+        })
+        .buildEffect();
+    } catch {
+      return undefined;
+    }
+  }
+}

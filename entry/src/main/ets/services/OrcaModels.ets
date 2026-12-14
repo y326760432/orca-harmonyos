@@ -226,3 +226,16 @@ export interface AgentSessionSnapshotResult {
   items: NativeChatItem[];
   isWorking: boolean;
 }
+
+export interface AgentModelOption {
+  id: string;
+  label: string;
+  detail: string;
+  isDefault: boolean;
+}
+
+export interface AgentSessionOptionsSnapshot {
+  currentModelId: string;
+  currentModelLabel: string;
+  models: AgentModelOption[];
+}

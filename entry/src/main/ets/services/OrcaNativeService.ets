@@ -2,7 +2,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OrcaRpcClient, RpcErrorPayload, RpcResponse } from '../transport/rpc/OrcaRpcClient';
 import { randomBytes, sha256, toHex, utf8Encode } from '../transport/crypto/CryptoPrimitives';
 import {
+  AgentModelOption,
   AgentSessionCursor,
+  AgentSessionOptionsSnapshot,
   AgentSessionSnapshotResult,
   ChatApprovalPayload,
   ChatAttachmentChip,
@@ -326,17 +328,58 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
         if (t.length > 0) {
           textParts.push(t);
         }
-      } else if (bType === 'image-ref') {
-        const p = getStr(blk, 'path') || getStr(blk, 'url');
-        const alt = getStr(blk, 'alt');
-        const name = alt.length > 0 ? alt : sanitizeUploadFileName(p || 'image.png');
-        attachments.push({
-          name,
-          path: p,
-          isImage: true,
-          localUri: '',
-          byteLength: 0
-        });
+      } else if (bType === 'image-ref' || bType === 'image') {
+        let p =
+          getStr(blk, 'path') ||
+          getStr(blk, 'filePath') ||
+          getStr(blk, 'url') ||
+          getStr(blk, 'uri') ||
+          getStr(blk, 'src') ||
+          getStr(blk, 'dataUrl');
+        if (p.length === 0) {
+          const rawData = getStr(blk, 'data') || getStr(blk, 'base64');
+          const mime = getStr(blk, 'mimeType') || getStr(blk, 'mediaType') || getStr(blk, 'media_type') || 'image/png';
+          if (rawData.length > 0) {
+            p = rawData.startsWith('data:') ? rawData : `data:${mime};base64,${rawData}`;
+          } else {
+            const srcObj = asRecord(blk['source']);
+            const srcData = getStr(srcObj, 'data');
+            const srcMime = getStr(srcObj, 'media_type') || getStr(srcObj, 'mimeType') || 'image/png';
+            if (srcData.length > 0) {
+              p = srcData.startsWith('data:') ? srcData : `data:${srcMime};base64,${srcData}`;
+            } else {
+              const srcUrl = getStr(srcObj, 'url') || getStr(srcObj, 'path');
+              if (srcUrl.length > 0) {
+                p = srcUrl;
+              }
+            }
+          }
+        }
+        const alt = getStr(blk, 'alt') || getStr(blk, 'name') || getStr(blk, 'caption');
+        const name = alt.length > 0 ? alt : sanitizeUploadFileName(p.startsWith('data:') ? 'image.png' : (p || 'image.png'));
+        if (p.length > 0) {
+          attachments.push({
+            name,
+            path: p,
+            isImage: true,
+            localUri: '',
+            byteLength: getNum(blk, 'byteLength', 0)
+          });
+        }
+      } else if (bType === 'file-ref' || bType === 'attachment' || bType === 'media') {
+        const p = getStr(blk, 'path') || getStr(blk, 'filePath') || getStr(blk, 'url') || getStr(blk, 'uri');
+        const rawName = getStr(blk, 'name') || getStr(blk, 'alt') || sanitizeUploadFileName(p || 'file');
+        const mime = getStr(blk, 'mimeType') || getStr(blk, 'mediaType') || getStr(blk, 'kind');
+        const isImg = mime.toLowerCase().startsWith('image/') || mime.toLowerCase() === 'image' || isImageFileName(rawName) || isImageFileName(p);
+        if (p.length > 0) {
+          attachments.push({
+            name: rawName,
+            path: p,
+            isImage: isImg,
+            localUri: '',
+            byteLength: getNum(blk, 'byteLength', 0)
+          });
+        }
       } else if (bType === 'tool-call') {
         const name = getStr(blk, 'name', 'tool');
         if (toolResultName.length === 0) {
@@ -2050,6 +2093,134 @@ export class OrcaNativeService {
       }
     }
 
+    return OrcaNativeService.parsePromptMutationResult(resp);
+  }
+
+  private static parseModelsArray(rawModels: Object[]): AgentModelOption[] {
+    const out: AgentModelOption[] = [];
+    const seen: Set<string> = new Set();
+    for (let i = 0; i < rawModels.length; i++) {
+      const mRec = asRecord(rawModels[i]);
+      if (!mRec) {
+        continue;
+      }
+      const id = getStr(mRec, 'id') || getStr(mRec, 'value') || getStr(mRec, 'model');
+      if (id.length === 0 || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      const label = getStr(mRec, 'label') || getStr(mRec, 'name') || getStr(mRec, 'displayName') || id;
+      const detail = getStr(mRec, 'description') || getStr(mRec, 'detail') || (label !== id ? id : '');
+      const isDefault = getBool(mRec, 'isDefault', false);
+      out.push({ id, label, detail, isDefault });
+    }
+    return out;
+  }
+
+  /**
+   * Loads the current model & available model list for a structured agent session
+   * via `agentSession.options` (with fallback to `agentSession.modelCatalog`).
+   */
+  static async loadSessionOptions(
+    rpc: OrcaRpcClient,
+    sessionId: string,
+    worktreeSelector: string = '',
+    agent: string = ''
+  ): Promise<AgentSessionOptionsSnapshot> {
+    let currentModelId = '';
+    let models: AgentModelOption[] = [];
+
+    if (sessionId.length > 0) {
+      try {
+        const resp = await rpc.sendRequest('agentSession.options', {
+          'sessionId': sessionId
+        } as Record<string, Object>, 12000);
+        if (resp.ok && resp.result) {
+          const rec = asRecord(resp.result);
+          const curRec = asRecord(rec ? rec['current'] : undefined);
+          currentModelId = getStr(curRec, 'model') || getStr(rec, 'model');
+          models = OrcaNativeService.parseModelsArray(getArr(rec, 'models'));
+        }
+      } catch (e) {
+        hilog.warn(0xFF00, 'OrcaNative', 'agentSession.options failed: %{public}s', (e as Error).message);
+      }
+    }
+
+    // Fallback to modelCatalog if options did not return models
+    if (models.length === 0 && worktreeSelector.length > 0 && agent.length > 0) {
+      try {
+        const catParams: Record<string, Object> = {
+          'worktree': worktreeSelector,
+          'agent': agent
+        };
+        if (sessionId.length > 0) {
+          catParams['sessionId'] = sessionId;
+        }
+        const catResp = await rpc.sendRequest('agentSession.modelCatalog', catParams, 12000);
+        if (catResp.ok && catResp.result) {
+          const rec = asRecord(catResp.result);
+          models = OrcaNativeService.parseModelsArray(getArr(rec, 'models'));
+          if (currentModelId.length === 0) {
+            currentModelId = getStr(rec, 'defaultModelId') || getStr(rec, 'currentModel');
+          }
+        }
+      } catch (e) {
+        hilog.warn(0xFF00, 'OrcaNative', 'agentSession.modelCatalog failed: %{public}s', (e as Error).message);
+      }
+    }
+
+    let currentModelLabel = '';
+    for (let i = 0; i < models.length; i++) {
+      if (models[i].id === currentModelId) {
+        currentModelLabel = models[i].label;
+        break;
+      }
+    }
+    if (currentModelLabel.length === 0 && currentModelId.length > 0) {
+      currentModelLabel = currentModelId;
+    }
+    if (currentModelLabel.length === 0) {
+      for (let i = 0; i < models.length; i++) {
+        if (models[i].isDefault) {
+          currentModelId = models[i].id;
+          currentModelLabel = models[i].label;
+          break;
+        }
+      }
+    }
+
+    return {
+      currentModelId,
+      currentModelLabel,
+      models
+    };
+  }
+
+  /**
+   * Updates the active model of a structured agent session (`agentSession.setOption`).
+   */
+  static async setSessionModel(
+    rpc: OrcaRpcClient,
+    sessionId: string,
+    modelId: string,
+    expectedFence: number
+  ): Promise<PromptResponseResult> {
+    const opId = `hm_opt_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const fields: Record<string, Object> = {
+      'key': 'model',
+      'value': modelId
+    };
+    const fp = computeAgentSessionFingerprint('agentSession.setOption', sessionId, fields);
+    const resp = await rpc.sendRequest('agentSession.setOption', {
+      'envelope': {
+        'sessionId': sessionId,
+        'clientOperationId': opId,
+        'expectedRuntimeFence': expectedFence > 0 ? expectedFence : 1,
+        'payloadFingerprint': fp
+      } as Record<string, Object>,
+      'key': 'model',
+      'value': modelId
+    } as Record<string, Object>, 15000);
     return OrcaNativeService.parsePromptMutationResult(resp);
   }
 

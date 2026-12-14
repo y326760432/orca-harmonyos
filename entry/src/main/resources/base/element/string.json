@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "Orca"
+    },
+    {
+      "name": "reason_microphone",
+      "value": "用于调用华为系统语音识别，将语音实时转为文字消息"
     }
   ]
 }

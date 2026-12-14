@@ -1,9 +1,12 @@
-import { KeyboardAvoidMode, promptAction, router, window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, LengthMetrics, promptAction, router, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import { HostStore, PairedHostRecord } from '../storage/HostStore';
+import { V2_DEFAULT_GROUP_ID, V2_DEFAULT_GROUP_NAME, V2DrawerStore } from '../storage/V2DrawerStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from '../transport/rpc/OrcaRpcClient';
 import {
+  AgentModelOption,
   AgentSessionCursor,
   AgentSessionSnapshotResult,
   ChatActivityGroupPayload,
@@ -16,17 +19,32 @@ import {
   FilePreviewRouteParams,
   NativeChatItem,
   NativeChatRouteParams,
+  NativeSessionSummary,
+  NativeWorkspaceGroup,
+  NativeWorktreeInfo,
   PendingLocalAttachment
 } from '../services/OrcaModels';
 import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
 import { FilePreviewService } from '../services/FilePreviewService';
 import { LocalNotificationService } from '../services/LocalNotificationService';
-import { OrcaNativeService } from '../services/OrcaNativeService';
+import { AgentStatusUpdate, OrcaNativeService } from '../services/OrcaNativeService';
+import { V2DrawerGroup, V2WorkspaceHelper } from '../services/V2WorkspaceHelper';
+import { VoiceInputService } from '../services/VoiceInputService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { TerminalTranscriptParser } from '../services/TerminalTranscriptParser';
+import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
+import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
+import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
+import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
+
+interface CachedWorkspaceSnapshot {
+  groups: NativeWorkspaceGroup[];
+  worktrees: NativeWorktreeInfo[];
+  totalSessions: number;
+}
 
 @Entry
 @Component
@@ -36,6 +54,8 @@ struct NativeChatPage {
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
   @StorageProp('keyboardVisible') keyboardVisible: boolean = false;
   @StorageLink('pendingNotificationChatJson') @Watch('onPendingNotifyChat') pendingNotificationChatJson: string = '';
+  @StorageLink('v2PendingHostId') @Watch('onPendingHostIdChange') v2PendingHostId: string = '';
+  @StorageLink('pendingPairUri') @Watch('onPendingPairUri') pendingPairUri: string = '';
 
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
@@ -52,6 +72,7 @@ struct NativeChatPage {
   @State sessionId: string = '';
   @State terminalHandle: string = '';
   @State agentName: string = '';
+  @State activeSessionKey: string = '';
 
   @State phase: 'loading' | 'ready' | 'error' = 'loading';
   @State errorMessage: string = '';
@@ -61,6 +82,52 @@ struct NativeChatPage {
   @State loadingOlder: boolean = false;
   @State messages: NativeChatItem[] = [];
   @State expandedCardIds: string[] = [];
+
+  // V2 Home & Drawer state
+  @State v2HomeState: 'chat' | 'empty-hosts' | 'host-loading' | 'host-offline' | 'no-sessions' = 'host-loading';
+  @State v2Hosts: PairedHostRecord[] = [];
+  @State v2HostName: string = '未选择主机';
+  @State v2ActivePath: string = 'lan';
+  @State v2HostStageText: string = '正在建立加密连接...';
+  @State v2HostErrorMessage: string = '';
+  @State v2IsRefreshingHost: boolean = false;
+  @State v2RecentSessions: NativeSessionSummary[] = [];
+  @State v2DrawerGroups: V2DrawerGroup[] = [];
+  @State v2SelectableGroups: V2DrawerGroup[] = [];
+  @State v2RecentExpanded: boolean = true;
+  @State v2GroupsExpanded: boolean = true;
+  @State v2ShowMoreRecent: boolean = false;
+  @State v2PinnedRevision: number = 0;
+
+  // V2 Blank Draft state
+  @State isDraftSession: boolean = false;
+  @State draftGroupId: string = V2_DEFAULT_GROUP_ID;
+  @State draftAgent: string = 'antigravity';
+
+  // V2 Drawer, Sheets & Modals state
+  @State showDrawer: boolean = false;
+  @State showTaskSettingsSheet: boolean = false;
+  @State taskSheetView: 'main' | 'host' | 'group' | 'agent' | 'create-group' = 'main';
+  @State showCreateGroupModal: boolean = false;
+  @State newGroupNameInput: string = '';
+  @State newGroupError: string = '';
+  @State showHostPickerSheet: boolean = false;
+  @State hostManageMode: boolean = false;
+  @State hostPendingDelete: PairedHostRecord | null = null;
+  @State showAddProjectSheet: boolean = false;
+
+  // V2 Long-press Context Menu & Mutations
+  @State showContextMenu: boolean = false;
+  @State contextMenuKind: 'session' | 'group' = 'session';
+  @State contextSession: NativeSessionSummary | null = null;
+  @State contextGroup: V2DrawerGroup | null = null;
+  @State showRenameModal: boolean = false;
+  @State renameTargetKind: 'session' | 'group' = 'session';
+  @State renameInputText: string = '';
+  @State renameError: string = '';
+  @State showDeleteSessionModal: boolean = false;
+  @State showRemoveGroupModal: boolean = false;
+  @State isMutatingDrawerItem: boolean = false;
 
   // Terminal raw console toggle
   @State terminalRawMode: boolean = false;
@@ -74,10 +141,36 @@ struct NativeChatPage {
   @State sendStatusHint: string = '';
   @State respondingItemId: string = '';
   @State questionDraftRevision: number = 0;
+  @State imageCacheRevision: number = 0;
   @State fullScreenImageUri: string = '';
+  @State fullScreenImageTitle: string = '';
+  @State fullScreenImageRawUrl: string = '';
+  @State fullScreenImageLoading: boolean = false;
+  @State fullScreenImageError: string = '';
+  @State lightboxScale: number = 1;
+  @State lightboxOffsetX: number = 0;
+  @State lightboxOffsetY: number = 0;
+  private lightboxPinchStartScale: number = 1;
+  private lightboxPanStartX: number = 0;
+  private lightboxPanStartY: number = 0;
+
+  // WorkBuddy model picker & Huawei CoreSpeechKit voice input state
+  @State voiceMode: boolean = false;
+  @State voiceRecording: boolean = false;
+  @State voiceCancelling: boolean = false;
+  @State voiceTranscript: string = '';
+  @State showModelSheet: boolean = false;
+  @State availableModels: AgentModelOption[] = [];
+  @State currentModelId: string = '';
+  @State currentModelLabel: string = '默认模型';
+  @State loadingModels: boolean = false;
+  @State switchingModel: boolean = false;
+
+  private voiceTouchStartY: number = 0;
 
   private listScroller: Scroller = new Scroller();
   private rawScroller: Scroller = new Scroller();
+  private v2NavStack: NavPathStack = new NavPathStack();
   private rpcClient: OrcaRpcClient | null = null;
   private activeSubId: string = '';
   private connListener: ConnectionListener | null = null;
@@ -88,6 +181,26 @@ struct NativeChatPage {
   private questionSelectedOptions: Map<string, string[]> = new Map();
   private questionOtherText: Map<string, string> = new Map();
 
+  // V2 Workspace & Drawer internal caches
+  private v2RawWorkspaceGroups: NativeWorkspaceGroup[] = [];
+  private v2Worktrees: NativeWorktreeInfo[] = [];
+  private v2DefaultWorktree: NativeWorktreeInfo | null = null;
+  private v2SessionGroupByKey: Map<string, V2DrawerGroup> = new Map();
+  private v2StatusSubId: string = '';
+  private v2TabsSubId: string = '';
+  private v2TabsRefreshTimer: number = -1;
+  private v2RefreshInFlight: boolean = false;
+  private v2PendingRefreshAfterReconnect: boolean = false;
+  private v2LastConnectedGeneration: number = -1;
+  private v2LiveStatusBySessionId: Map<string, AgentStatusUpdate> = new Map();
+  private v2ConvNameBySessionId: Map<string, string> = new Map();
+  private v2HostLoadToken: number = 0;
+  private v2SuppressRowClickUntil: number = 0;
+  private pendingDraftSessionId: string = '';
+  private pendingDraftSessionHostId: string = '';
+  private pendingDraftSessionWorktree: string = '';
+  private pendingDraftSessionTabId: string = '';
+
   // Terminal streaming state
   private terminalActiveReplyId: string = '';
   private terminalActiveRawChunks: string = '';
@@ -96,67 +209,207 @@ struct NativeChatPage {
 
   aboutToAppear(): void {
     this.setupKeyboardResize();
+    this.v2Hosts = HostStore.getInstance().getHosts();
+
     const params = router.getParams() as NativeChatRouteParams | undefined;
-    if (!params || !params.hostId) {
-      this.phase = 'error';
-      this.errorMessage = '缺少会话参数';
-      return;
+    if (params && params.hostId && params.hostId.length > 0 && (params.sessionId.length > 0 || params.terminalHandle.length > 0)) {
+      // Opened directly with explicit chat params (e.g. legacy entry or direct jump)
+      this.openFromExplicitRouteParams(params);
+    } else {
+      // V2 Home: open directly into the active/selected host's most recently updated session
+      this.bootV2Home();
     }
-    this.hostId = params.hostId;
-    this.sessionKind = params.kind === 'terminal' ? 'terminal' : 'agent-chat';
-    this.title = params.title || (this.sessionKind === 'agent-chat' ? 'Agent 对话' : '终端会话');
-    this.worktreeId = params.worktreeId || '';
-    this.worktreeSelector = params.worktreeSelector || '';
-    this.worktreeName = params.worktreeName || '';
-    this.worktreePath = params.worktreePath || '';
-    this.repoName = params.repoName || '';
-    this.sessionId = params.sessionId || '';
-    this.terminalHandle = params.terminalHandle || '';
-    this.agentName = params.agent || '';
-    this.subtitle = this.repoName.length > 0 && this.worktreeName.length > 0
-      ? `${this.repoName} · ${this.worktreeName}`
-      : (this.worktreeName || this.repoName || this.agentName);
-
-    const host = HostSessionManager.getInstance().getActiveHost(this.hostId);
-    if (host && host.deviceId) {
-      this.deviceClientId = host.deviceId;
-    }
-
-    this.initSession();
-    LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
+    this.consumePendingPairUriIfNeeded();
+    this.consumeV2NotificationNavigation();
   }
 
   aboutToDisappear(): void {
     LocalNotificationService.getInstance().setActiveChatSession('');
+    VoiceInputService.getInstance().shutdown();
     this.clearTerminalFlushTimer();
+    this.teardownHostWorkspaceSubscriptions();
     this.teardownSubscriptions();
   }
 
   onPageShow(): void {
-    LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
-    LocalNotificationService.getInstance().consumePendingNotificationNavigation(this.sessionId);
-    if (this.rpcClient && this.phase === 'ready') {
+    LocalNotificationService.getInstance().setActiveChatSession(this.isDraftSession ? '' : this.sessionId);
+    this.v2Hosts = HostStore.getInstance().getHosts();
+    this.consumePendingPairUriIfNeeded();
+    if (this.consumePendingPairedHostIfNeeded()) {
+      return;
+    }
+    if (this.consumeV2NotificationNavigation()) {
+      return;
+    }
+    if (this.v2Hosts.length === 0) {
+      this.v2HomeState = 'empty-hosts';
+      return;
+    }
+    if (this.hostId.length === 0) {
+      this.bootV2Home();
+      return;
+    }
+    const activeRpc = HostSessionManager.getInstance().getActiveRpc(this.hostId);
+    if (activeRpc !== null && activeRpc !== this.rpcClient) {
+      this.selectAndConnectHost(this.hostId, this.isDraftSession);
+      return;
+    }
+    if (this.rpcClient) {
+      const snap = this.rpcClient.getSnapshot();
+      this.connectionState = snap.state;
+      this.v2ActivePath = snap.activePath;
       this.rpcClient.probeOrReconnect();
+      if (snap.state === 'connected') {
+        if (snap.generation !== this.v2LastConnectedGeneration) {
+          this.v2LastConnectedGeneration = snap.generation;
+          this.startV2WorkspaceSubscriptions();
+        }
+        this.refreshV2Workspaces(true);
+      } else {
+        this.v2PendingRefreshAfterReconnect = true;
+      }
     }
   }
 
   onPageHide(): void {
     LocalNotificationService.getInstance().setActiveChatSession('');
+    if (this.voiceRecording) {
+      this.voiceRecording = false;
+      this.voiceCancelling = false;
+      this.voiceTranscript = '';
+      VoiceInputService.getInstance().cancelListening();
+    }
   }
 
   onPendingNotifyChat(): void {
     if (this.pendingNotificationChatJson.length > 0) {
-      LocalNotificationService.getInstance().consumePendingNotificationNavigation(this.sessionId);
+      this.consumeV2NotificationNavigation();
+    }
+  }
+
+  onPendingHostIdChange(): void {
+    this.consumePendingPairedHostIfNeeded();
+  }
+
+  onPendingPairUri(): void {
+    this.consumePendingPairUriIfNeeded();
+  }
+
+  private consumePendingPairUriIfNeeded(): void {
+    if (this.pendingPairUri.length > 0) {
+      const uri = this.pendingPairUri;
+      this.pendingPairUri = '';
+      router.pushUrl({
+        url: 'pages/PairPage',
+        params: { initialCode: uri }
+      }).catch(() => {});
+    }
+  }
+
+  private consumePendingPairedHostIfNeeded(): boolean {
+    if (this.v2PendingHostId.length === 0) {
+      return false;
+    }
+    const targetId = this.v2PendingHostId;
+    this.v2PendingHostId = '';
+    this.v2Hosts = HostStore.getInstance().getHosts();
+    this.showHostPickerSheet = false;
+    this.showDrawer = false;
+    this.selectAndConnectHost(targetId, false);
+    return true;
+  }
+
+  private consumeV2NotificationNavigation(): boolean {
+    const raw = this.pendingNotificationChatJson;
+    if (!raw || raw.length === 0) {
+      return false;
+    }
+    this.pendingNotificationChatJson = '';
+    try {
+      const params = JSON.parse(raw) as NativeChatRouteParams;
+      if (!params || !params.hostId || params.hostId.length === 0) {
+        return false;
+      }
+      if (params.sessionId.length > 0 && params.sessionId === this.sessionId && !this.isDraftSession && params.hostId === this.hostId) {
+        return true;
+      }
+      this.showDrawer = false;
+      this.showTaskSettingsSheet = false;
+      this.showHostPickerSheet = false;
+      if (params.sessionId.length > 0) {
+        this.openFromExplicitRouteParams(params);
+      } else {
+        this.selectAndConnectHost(params.hostId, false);
+      }
+      return true;
+    } catch {
+      return false;
     }
   }
 
   onBackPress(): boolean {
-    if (this.fullScreenImageUri.length > 0) {
-      this.fullScreenImageUri = '';
+    if (this.isImageLightboxOpen()) {
+      this.closeImageViewer();
+      return true;
+    }
+    if (this.hostPendingDelete !== null) {
+      this.hostPendingDelete = null;
+      return true;
+    }
+    if (this.showDeleteSessionModal) {
+      if (!this.isMutatingDrawerItem) {
+        this.showDeleteSessionModal = false;
+      }
+      return true;
+    }
+    if (this.showRemoveGroupModal) {
+      this.showRemoveGroupModal = false;
+      return true;
+    }
+    if (this.showRenameModal) {
+      if (!this.isMutatingDrawerItem) {
+        this.showRenameModal = false;
+      }
+      return true;
+    }
+    if (this.showCreateGroupModal) {
+      this.showCreateGroupModal = false;
+      this.newGroupError = '';
+      return true;
+    }
+    if (this.showContextMenu) {
+      this.showContextMenu = false;
+      return true;
+    }
+    if (this.showAddProjectSheet) {
+      this.showAddProjectSheet = false;
+      return true;
+    }
+    if (this.showTaskSettingsSheet) {
+      if (this.taskSheetView !== 'main') {
+        this.taskSheetView = 'main';
+      } else {
+        this.showTaskSettingsSheet = false;
+      }
+      return true;
+    }
+    if (this.showHostPickerSheet) {
+      this.showHostPickerSheet = false;
+      this.hostManageMode = false;
+      return true;
+    }
+    if (this.showModelSheet) {
+      if (!this.switchingModel) {
+        this.showModelSheet = false;
+      }
       return true;
     }
     if (this.showAttachMenu) {
       this.showAttachMenu = false;
+      return true;
+    }
+    if (this.showDrawer) {
+      this.showDrawer = false;
       return true;
     }
     return false;
@@ -182,10 +435,25 @@ struct NativeChatPage {
   }
 
   private teardownSubscriptions(): void {
+    if (this.rpcClient && this.activeSubId.length > 0) {
+      this.rpcClient.unsubscribe(this.activeSubId);
+      this.activeSubId = '';
+    }
+  }
+
+  private teardownHostWorkspaceSubscriptions(): void {
+    if (this.v2TabsRefreshTimer >= 0) {
+      clearTimeout(this.v2TabsRefreshTimer);
+      this.v2TabsRefreshTimer = -1;
+    }
     if (this.rpcClient) {
-      if (this.activeSubId.length > 0) {
-        this.rpcClient.unsubscribe(this.activeSubId);
-        this.activeSubId = '';
+      if (this.v2StatusSubId.length > 0) {
+        this.rpcClient.unsubscribe(this.v2StatusSubId);
+        this.v2StatusSubId = '';
+      }
+      if (this.v2TabsSubId.length > 0) {
+        this.rpcClient.unsubscribe(this.v2TabsSubId);
+        this.v2TabsSubId = '';
       }
       if (this.connListener) {
         this.rpcClient.removeListener(this.connListener);
@@ -194,7 +462,1010 @@ struct NativeChatPage {
     }
   }
 
+  // ─── V2 Home, Host Switching & Drawer Sync ─────────────────────────────────
+
+  private bootV2Home(): void {
+    this.v2Hosts = HostStore.getInstance().getHosts();
+    if (this.v2Hosts.length === 0) {
+      this.hostId = '';
+      this.v2HostName = '未配对主机';
+      this.v2HomeState = 'empty-hosts';
+      this.phase = 'ready';
+      return;
+    }
+    const savedId = V2DrawerStore.getInstance().getLastSelectedHostId();
+    let targetHost: PairedHostRecord | null = null;
+    if (savedId.length > 0) {
+      for (let i = 0; i < this.v2Hosts.length; i++) {
+        if (this.v2Hosts[i].id === savedId) {
+          targetHost = this.v2Hosts[i];
+          break;
+        }
+      }
+    }
+    if (!targetHost) {
+      targetHost = this.v2Hosts[0];
+    }
+    this.selectAndConnectHost(targetHost.id, false);
+  }
+
+  private openFromExplicitRouteParams(params: NativeChatRouteParams): void {
+    this.hostId = params.hostId;
+    const hostRec = HostStore.getInstance().getHostById(params.hostId);
+    this.v2HostName = hostRec ? hostRec.name : 'Orca';
+    if (hostRec && hostRec.deviceId) {
+      this.deviceClientId = hostRec.deviceId;
+    }
+    V2DrawerStore.getInstance().setLastSelectedHostId(params.hostId);
+    this.isDraftSession = false;
+    this.v2HomeState = 'chat';
+    this.applySessionParams(params);
+    this.hydrateV2CachedSnapshot(params.hostId);
+    this.connectHostAndOpenExplicit(params);
+  }
+
+  private applySessionParams(params: NativeChatRouteParams): void {
+    this.sessionKind = params.kind === 'terminal' ? 'terminal' : 'agent-chat';
+    this.title = params.title || (this.sessionKind === 'agent-chat' ? 'Agent 对话' : '终端会话');
+    this.worktreeId = params.worktreeId || '';
+    this.worktreeSelector = params.worktreeSelector || '';
+    this.worktreeName = params.worktreeName || '';
+    this.worktreePath = params.worktreePath || '';
+    this.repoName = params.repoName || '';
+    this.sessionId = params.sessionId || '';
+    this.terminalHandle = params.terminalHandle || '';
+    this.agentName = params.agent || '';
+    this.activeSessionKey = params.sessionId.length > 0
+      ? `agent-chat:${params.sessionId}`
+      : (params.terminalHandle.length > 0 ? `terminal:${params.terminalHandle}` : '');
+    this.subtitle = this.repoName.length > 0 && this.worktreeName.length > 0
+      ? `${this.repoName} · ${this.worktreeName}`
+      : (this.worktreeName || this.repoName || this.agentName);
+  }
+
+  private async connectHostAndOpenExplicit(params: NativeChatRouteParams): Promise<void> {
+    const loadToken = ++this.v2HostLoadToken;
+    this.teardownHostWorkspaceSubscriptions();
+    this.teardownSubscriptions();
+    this.phase = 'loading';
+    this.errorMessage = '';
+    try {
+      const bundle = await HostSessionManager.getInstance().ensureConnected(this.hostId);
+      if (loadToken !== this.v2HostLoadToken) {
+        return;
+      }
+      this.attachHostConnection(bundle.host, bundle.rpc);
+      this.startActiveSessionStream(bundle.rpc);
+      this.startV2WorkspaceSubscriptions();
+      this.refreshV2Workspaces(true);
+    } catch (e) {
+      if (loadToken !== this.v2HostLoadToken) {
+        return;
+      }
+      this.phase = 'error';
+      this.errorMessage = (e as Error).message;
+    }
+  }
+
+  private hydrateV2CachedSnapshot(hostId: string): boolean {
+    const meta = V2DrawerStore.getInstance().getHostMeta(hostId);
+    this.v2RecentExpanded = meta.recentExpanded;
+    this.v2GroupsExpanded = meta.groupsExpanded;
+    try {
+      const raw = HostStore.getInstance().getWorkspaceSnapshotJson(hostId);
+      if (raw && raw.length > 2) {
+        const parsed = JSON.parse(raw) as CachedWorkspaceSnapshot;
+        if (parsed && Array.isArray(parsed.groups)) {
+          this.v2RawWorkspaceGroups = parsed.groups;
+          this.v2Worktrees = Array.isArray(parsed.worktrees) ? parsed.worktrees : [];
+          this.recomputeV2Projection();
+          return parsed.groups.length > 0;
+        }
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    this.v2RawWorkspaceGroups = [];
+    this.v2Worktrees = [];
+    this.recomputeV2Projection();
+    return false;
+  }
+
+  private recomputeV2Projection(): void {
+    const meta = V2DrawerStore.getInstance().getHostMeta(this.hostId);
+    const proj = V2WorkspaceHelper.buildProjection(this.v2RawWorkspaceGroups, this.v2Worktrees, meta);
+    this.v2RecentSessions = proj.recentSessions;
+    this.v2DrawerGroups = proj.drawerGroups;
+    this.v2SelectableGroups = proj.selectableGroups;
+    this.v2SessionGroupByKey = proj.sessionGroupByKey;
+    this.v2DefaultWorktree = proj.defaultWorktree;
+    this.v2PinnedRevision += 1;
+  }
+
+  private attachHostConnection(host: PairedHostRecord, rpc: OrcaRpcClient): void {
+    this.v2HostName = host.name;
+    if (host.deviceId) {
+      this.deviceClientId = host.deviceId;
+    }
+    this.rpcClient = rpc;
+    const snap = rpc.getSnapshot();
+    this.connectionState = snap.state;
+    this.v2ActivePath = snap.activePath;
+    this.v2LastConnectedGeneration = snap.generation;
+
+    const listener: ConnectionListener = {
+      onStateChange: (s: RpcConnectionSnapshot) => {
+        if (this.rpcClient !== rpc) {
+          return;
+        }
+        const prev = this.connectionState;
+        this.connectionState = s.state;
+        this.v2ActivePath = s.activePath;
+        if (s.state === 'connected') {
+          const reconnected = prev !== 'connected' || s.generation !== this.v2LastConnectedGeneration;
+          if (reconnected) {
+            this.v2LastConnectedGeneration = s.generation;
+            this.startV2WorkspaceSubscriptions();
+            if (!this.isDraftSession && this.v2HomeState === 'chat' && this.phase === 'ready') {
+              this.resubscribeActiveStream();
+            }
+          }
+          if (reconnected || this.v2PendingRefreshAfterReconnect) {
+            this.v2PendingRefreshAfterReconnect = false;
+            this.refreshV2Workspaces(true);
+          }
+        }
+      }
+    };
+    this.connListener = listener;
+    rpc.addListener(listener);
+  }
+
+  private async selectAndConnectHost(targetHostId: string, preserveDraft: boolean): Promise<void> {
+    const hostRec = HostStore.getInstance().getHostById(targetHostId);
+    if (!hostRec) {
+      this.bootV2Home();
+      return;
+    }
+    const loadToken = ++this.v2HostLoadToken;
+    this.teardownHostWorkspaceSubscriptions();
+    if (!preserveDraft) {
+      this.teardownSubscriptions();
+      this.clearTerminalFlushTimer();
+      this.isDraftSession = false;
+      this.pendingDraftSessionId = '';
+      this.pendingDraftSessionHostId = '';
+      this.pendingDraftSessionWorktree = '';
+      this.pendingDraftSessionTabId = '';
+      this.sessionId = '';
+      this.terminalHandle = '';
+      this.activeSessionKey = '';
+      this.messages = [];
+      this.rawAgentItems.clear();
+      this.isWorking = false;
+    } else {
+      this.teardownSubscriptions();
+      this.pendingDraftSessionId = '';
+      this.pendingDraftSessionHostId = '';
+      this.pendingDraftSessionWorktree = '';
+      this.pendingDraftSessionTabId = '';
+      this.draftGroupId = V2_DEFAULT_GROUP_ID;
+      this.v2HomeState = 'chat';
+      this.phase = 'ready';
+    }
+
+    this.hostId = targetHostId;
+    this.v2HostName = hostRec.name;
+    this.v2HostErrorMessage = '';
+    this.v2HostStageText = '正在建立 E2EE v2 加密连接...';
+    this.v2LiveStatusBySessionId.clear();
+    this.v2ConvNameBySessionId.clear();
+    V2DrawerStore.getInstance().setLastSelectedHostId(targetHostId);
+
+    const hasCached = this.hydrateV2CachedSnapshot(targetHostId);
+    if (!preserveDraft) {
+      if (hasCached && this.v2RecentSessions.length > 0) {
+        // Optimistically show header for latest cached session while connecting
+        const latestCached = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
+        if (latestCached) {
+          this.title = latestCached.title;
+          this.activeSessionKey = latestCached.key;
+          this.sessionId = latestCached.sessionId;
+          this.v2HomeState = 'chat';
+          this.phase = 'loading';
+        }
+      } else {
+        this.v2HomeState = 'host-loading';
+      }
+    }
+
+    try {
+      const bundle = await HostSessionManager.getInstance().ensureConnected(
+        targetHostId,
+        (stage: string) => {
+          if (loadToken === this.v2HostLoadToken) {
+            this.v2HostStageText = stage;
+          }
+        }
+      );
+      if (loadToken !== this.v2HostLoadToken) {
+        return;
+      }
+      this.attachHostConnection(bundle.host, bundle.rpc);
+      this.v2HostStageText = '正在同步会话与分组...';
+      await this.refreshV2Workspaces(false);
+      if (loadToken !== this.v2HostLoadToken) {
+        return;
+      }
+      this.startV2WorkspaceSubscriptions();
+
+      if (preserveDraft) {
+        // Stay on blank draft on the newly switched host (keeping inputText & pendingAttachments!)
+        this.draftGroupId = V2_DEFAULT_GROUP_ID;
+        this.v2HomeState = 'chat';
+        this.phase = 'ready';
+        this.loadDraftModels();
+        return;
+      }
+
+      const latest = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
+      if (latest) {
+        this.openSessionInPlace(latest);
+      } else {
+        this.v2HomeState = 'no-sessions';
+        this.phase = 'ready';
+        this.title = '暂无会话';
+      }
+    } catch (e) {
+      if (loadToken !== this.v2HostLoadToken) {
+        return;
+      }
+      const msg = (e as Error).message || '连接桌面主机失败';
+      this.connectionState = 'disconnected';
+      this.v2HostErrorMessage = msg;
+      if (preserveDraft) {
+        this.showToast(`切换主机连接失败：${msg}`);
+      } else {
+        this.v2HomeState = 'host-offline';
+        this.phase = 'error';
+        this.errorMessage = msg;
+      }
+    }
+  }
+
+  private persistV2WorkspaceSnapshot(groups: NativeWorkspaceGroup[], worktrees: NativeWorktreeInfo[], total: number): void {
+    const snap: CachedWorkspaceSnapshot = {
+      groups,
+      worktrees,
+      totalSessions: total
+    };
+    HostStore.getInstance().setWorkspaceSnapshotJson(this.hostId, JSON.stringify(snap)).catch(() => {});
+  }
+
+  private mergeLiveStatusIntoV2Groups(groups: NativeWorkspaceGroup[]): NativeWorkspaceGroup[] {
+    const merged: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        const u = s.sessionId.length > 0 ? this.v2LiveStatusBySessionId.get(s.sessionId) : undefined;
+        const liveName = s.sessionId.length > 0 ? (this.v2ConvNameBySessionId.get(s.sessionId) ?? '') : '';
+        if (u || liveName.length > 0) {
+          const resolvedTitle = liveName.length > 0
+            ? liveName
+            : (u && u.title.length > 0 ? u.title : s.title);
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: resolvedTitle,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: u && u.agent.length > 0 ? u.agent : s.agent,
+            status: u ? u.status : s.status,
+            preview: u && u.preview.length > 0 ? u.preview : s.preview,
+            updatedAt: u && u.updatedAt > 0 ? u.updatedAt : s.updatedAt,
+            unread: s.unread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      merged.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    return merged;
+  }
+
+  private async refreshV2Workspaces(silent: boolean): Promise<void> {
+    if (!this.rpcClient) {
+      return;
+    }
+    if (this.rpcClient.getSnapshot().state !== 'connected') {
+      this.v2PendingRefreshAfterReconnect = true;
+      this.v2IsRefreshingHost = false;
+      return;
+    }
+    if (this.v2RefreshInFlight) {
+      this.v2PendingRefreshAfterReconnect = true;
+      return;
+    }
+    this.v2RefreshInFlight = true;
+    const reqGen = this.rpcClient.getSnapshot().generation;
+    const reqHostId = this.hostId;
+    if (!silent) {
+      this.v2IsRefreshingHost = true;
+    }
+    try {
+      const data = await OrcaNativeService.loadWorkspacesAndSessions(this.rpcClient);
+      if (this.hostId !== reqHostId || !this.rpcClient) {
+        return;
+      }
+      const curSnap = this.rpcClient.getSnapshot();
+      if (curSnap.state !== 'connected' || curSnap.generation !== reqGen) {
+        this.v2PendingRefreshAfterReconnect = true;
+        return;
+      }
+      const merged = this.mergeLiveStatusIntoV2Groups(data.groups);
+      HostSessionManager.getInstance().rememberSessionMetas(data.sessions);
+      this.v2RawWorkspaceGroups = merged;
+      this.v2Worktrees = data.worktrees;
+      this.v2PendingRefreshAfterReconnect = false;
+      this.recomputeV2Projection();
+      this.persistV2WorkspaceSnapshot(merged, data.worktrees, data.sessions.length);
+    } catch {
+      if (this.rpcClient && this.rpcClient.getSnapshot().state !== 'connected') {
+        this.v2PendingRefreshAfterReconnect = true;
+      }
+    } finally {
+      this.v2RefreshInFlight = false;
+      this.v2IsRefreshingHost = false;
+      if (this.v2PendingRefreshAfterReconnect && this.rpcClient && this.rpcClient.getSnapshot().state === 'connected') {
+        this.v2PendingRefreshAfterReconnect = false;
+        this.refreshV2Workspaces(true);
+      }
+    }
+  }
+
+  private scheduleV2TabsRefresh(): void {
+    if (this.v2TabsRefreshTimer >= 0) {
+      clearTimeout(this.v2TabsRefreshTimer);
+    }
+    this.v2TabsRefreshTimer = setTimeout(() => {
+      this.v2TabsRefreshTimer = -1;
+      if (this.rpcClient && this.rpcClient.getSnapshot().state === 'connected') {
+        this.refreshV2Workspaces(true);
+      }
+    }, 450);
+  }
+
+  private startV2WorkspaceSubscriptions(): void {
+    if (!this.rpcClient) {
+      return;
+    }
+    if (this.v2StatusSubId.length > 0) {
+      this.rpcClient.unsubscribe(this.v2StatusSubId);
+      this.v2StatusSubId = '';
+    }
+    if (this.v2TabsSubId.length > 0) {
+      this.rpcClient.unsubscribe(this.v2TabsSubId);
+      this.v2TabsSubId = '';
+    }
+    this.v2StatusSubId = OrcaNativeService.subscribeAgentSessionStatus(this.rpcClient, {
+      onSnapshot: (updates: AgentStatusUpdate[]) => {
+        this.applyV2StatusUpdates(updates);
+      },
+      onStatus: (update: AgentStatusUpdate) => {
+        this.applyV2StatusUpdates([update]);
+      },
+      onRemoved: (sessionIds: string[]) => {
+        this.removeV2SessionsByIds(sessionIds);
+      },
+      onConversationNames: (namesBySessionId: Map<string, string>) => {
+        this.applyV2ConversationNames(namesBySessionId);
+      }
+    });
+    this.v2TabsSubId = OrcaNativeService.subscribeAllSessionTabs(this.rpcClient, () => {
+      this.scheduleV2TabsRefresh();
+    });
+  }
+
+  private applyV2ConversationNames(namesBySessionId: Map<string, string>): void {
+    if (namesBySessionId.size === 0) {
+      return;
+    }
+    namesBySessionId.forEach((name: string, sid: string) => {
+      if (sid.length > 0 && name.length > 0) {
+        this.v2ConvNameBySessionId.set(sid, name);
+        if (!this.isDraftSession && this.sessionId === sid) {
+          this.title = name;
+        }
+      }
+    });
+    this.v2RawWorkspaceGroups = this.mergeLiveStatusIntoV2Groups(this.v2RawWorkspaceGroups);
+    this.recomputeV2Projection();
+  }
+
+  private applyV2StatusUpdates(updates: AgentStatusUpdate[]): void {
+    if (updates.length === 0) {
+      return;
+    }
+    for (let i = 0; i < updates.length; i++) {
+      this.v2LiveStatusBySessionId.set(updates[i].sessionId, updates[i]);
+    }
+    this.v2RawWorkspaceGroups = this.mergeLiveStatusIntoV2Groups(this.v2RawWorkspaceGroups);
+    this.recomputeV2Projection();
+  }
+
+  private removeV2SessionsByIds(sessionIds: string[]): void {
+    if (sessionIds.length === 0) {
+      return;
+    }
+    const idSet: Set<string> = new Set(sessionIds);
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: g.sessions.filter((s: NativeSessionSummary) => !idSet.has(s.sessionId)),
+        expanded: g.expanded
+      });
+    }
+    this.v2RawWorkspaceGroups = nextGroups;
+    this.recomputeV2Projection();
+  }
+
+  private markV2SessionReadLocally(sessionKey: string): void {
+    let changed = false;
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        if (s.key === sessionKey && s.unread) {
+          changed = true;
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: s.title,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: s.agent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread: false
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    if (changed) {
+      this.v2RawWorkspaceGroups = nextGroups;
+      this.recomputeV2Projection();
+    }
+  }
+
+  private openSessionInPlace(session: NativeSessionSummary): void {
+    this.showDrawer = false;
+    this.showTaskSettingsSheet = false;
+    this.showContextMenu = false;
+    this.teardownSubscriptions();
+    this.clearTerminalFlushTimer();
+
+    this.isDraftSession = false;
+    this.pendingDraftSessionId = '';
+    this.pendingDraftSessionHostId = '';
+    this.pendingDraftSessionWorktree = '';
+    this.pendingDraftSessionTabId = '';
+    this.v2HomeState = 'chat';
+
+    this.sessionKind = session.kind;
+    this.title = session.title;
+    this.worktreeId = session.worktreeId;
+    this.worktreeSelector = session.worktreeSelector;
+    this.worktreeName = session.worktreeName;
+    this.worktreePath = session.worktreePath;
+    this.repoName = session.repoName;
+    this.sessionId = session.sessionId;
+    this.terminalHandle = session.terminalHandle;
+    this.agentName = session.agent;
+    this.activeSessionKey = session.key;
+    this.subtitle = this.repoName.length > 0 && this.worktreeName.length > 0
+      ? `${this.repoName} · ${this.worktreeName}`
+      : (this.worktreeName || this.repoName || this.agentName);
+
+    this.messages = [];
+    this.rawAgentItems.clear();
+    this.expandedCardIds = [];
+    this.hasOlder = false;
+    this.oldestCursor = null;
+    this.isWorking = session.status === 'working';
+    this.terminalRawMode = false;
+    this.terminalRawText = '';
+    this.availableModels = [];
+    this.currentModelId = '';
+    this.currentModelLabel = '默认模型';
+    this.phase = 'loading';
+    this.errorMessage = '';
+
+    // Auto mark read on enter
+    if (session.unread) {
+      this.markV2SessionReadLocally(session.key);
+    }
+    if (this.rpcClient) {
+      const pk = session.paneKey || (session.sessionId.length > 0 ? `agent-session:${session.sessionId}` : (session.tabId || session.terminalHandle));
+      if (pk.length > 0) {
+        OrcaNativeService.setSessionsRead(this.rpcClient, [pk], true, Date.now()).catch(() => {});
+      }
+      this.startActiveSessionStream(this.rpcClient);
+    } else {
+      this.initSession();
+    }
+    LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
+  }
+
+  private startDraftSession(targetGroupId: string = V2_DEFAULT_GROUP_ID): void {
+    this.showDrawer = false;
+    this.showTaskSettingsSheet = false;
+    this.showContextMenu = false;
+    this.teardownSubscriptions();
+    this.clearTerminalFlushTimer();
+
+    this.isDraftSession = true;
+    this.v2HomeState = 'chat';
+    this.phase = 'ready';
+    this.errorMessage = '';
+    this.draftGroupId = targetGroupId.length > 0 ? targetGroupId : V2_DEFAULT_GROUP_ID;
+    this.draftAgent = 'antigravity';
+    this.pendingDraftSessionId = '';
+    this.pendingDraftSessionHostId = '';
+    this.pendingDraftSessionWorktree = '';
+    this.pendingDraftSessionTabId = '';
+
+    this.sessionKind = 'agent-chat';
+    this.title = '新会话';
+    this.sessionId = '';
+    this.terminalHandle = '';
+    this.activeSessionKey = '';
+    this.agentName = this.draftAgent;
+    this.messages = [];
+    this.rawAgentItems.clear();
+    this.expandedCardIds = [];
+    this.hasOlder = false;
+    this.oldestCursor = null;
+    this.isWorking = false;
+    this.inputText = '';
+    this.pendingAttachments = [];
+    this.availableModels = [];
+    this.currentModelId = '';
+    this.currentModelLabel = '默认模型';
+    this.syncDraftWorktreeFields();
+    this.loadDraftModels();
+    LocalNotificationService.getInstance().setActiveChatSession('');
+  }
+
+  private syncDraftWorktreeFields(): void {
+    const grp = this.findSelectableGroupById(this.draftGroupId);
+    if (grp && !grp.isDefault && !grp.isCustom && grp.worktreeSelector.length > 0) {
+      this.worktreeId = grp.worktreeId;
+      this.worktreeSelector = grp.worktreeSelector;
+      this.worktreeName = grp.worktreeName;
+      this.worktreePath = grp.worktreePath;
+      this.repoName = grp.repoName;
+    } else if (this.v2DefaultWorktree) {
+      this.worktreeId = this.v2DefaultWorktree.id;
+      this.worktreeSelector = this.v2DefaultWorktree.selector;
+      this.worktreeName = this.v2DefaultWorktree.name;
+      this.worktreePath = this.v2DefaultWorktree.path;
+      this.repoName = this.v2DefaultWorktree.repoName;
+    } else {
+      this.worktreeId = '';
+      this.worktreeSelector = '';
+      this.worktreeName = '';
+      this.worktreePath = '';
+      this.repoName = '';
+    }
+  }
+
+  private findSelectableGroupById(groupId: string): V2DrawerGroup | null {
+    for (let i = 0; i < this.v2SelectableGroups.length; i++) {
+      if (this.v2SelectableGroups[i].id === groupId) {
+        return this.v2SelectableGroups[i];
+      }
+    }
+    return null;
+  }
+
+  private resolveCurrentHeaderGroupId(): string {
+    if (this.isDraftSession) {
+      return this.draftGroupId.length > 0 ? this.draftGroupId : V2_DEFAULT_GROUP_ID;
+    }
+    if (this.activeSessionKey.length > 0) {
+      const grp = this.v2SessionGroupByKey.get(this.activeSessionKey);
+      if (grp) {
+        return grp.id;
+      }
+    }
+    if (this.sessionId.length > 0) {
+      const grp = this.v2SessionGroupByKey.get(this.sessionId);
+      if (grp) {
+        return grp.id;
+      }
+    }
+    if (this.worktreeId.length > 0) {
+      const grp = this.findSelectableGroupById(this.worktreeId);
+      if (grp) {
+        return grp.id;
+      }
+    }
+    return V2_DEFAULT_GROUP_ID;
+  }
+
+  private resolveCurrentHeaderGroupName(): string {
+    const gid = this.resolveCurrentHeaderGroupId();
+    const grp = this.findSelectableGroupById(gid);
+    if (grp) {
+      return grp.name;
+    }
+    if (gid === V2_DEFAULT_GROUP_ID) {
+      return V2_DEFAULT_GROUP_NAME;
+    }
+    if (this.repoName.length > 0) {
+      return this.repoName;
+    }
+    if (this.worktreeName.length > 0) {
+      return this.worktreeName;
+    }
+    return V2_DEFAULT_GROUP_NAME;
+  }
+
+  private handleHeaderNewChatClick(): void {
+    const curGroupId = this.resolveCurrentHeaderGroupId();
+    this.startDraftSession(curGroupId);
+  }
+
+  private openTaskSettingsSheet(): void {
+    this.taskSheetView = 'main';
+    this.showTaskSettingsSheet = true;
+  }
+
+  private switchDraftHost(targetHostId: string): void {
+    if (targetHostId === this.hostId) {
+      this.taskSheetView = 'main';
+      return;
+    }
+    // Preserve draft text & attachments, reset to new host's default group!
+    this.draftGroupId = V2_DEFAULT_GROUP_ID;
+    this.taskSheetView = 'main';
+    this.selectAndConnectHost(targetHostId, true);
+  }
+
+  private selectDraftGroup(groupId: string): void {
+    if (this.draftGroupId !== groupId) {
+      this.draftGroupId = groupId;
+      this.pendingDraftSessionId = '';
+      this.syncDraftWorktreeFields();
+      this.loadDraftModels();
+    }
+    this.taskSheetView = 'main';
+  }
+
+  private selectDraftAgent(agent: string): void {
+    if (this.draftAgent !== agent) {
+      this.draftAgent = agent;
+      this.agentName = agent;
+      this.pendingDraftSessionId = '';
+      this.availableModels = [];
+      this.currentModelId = '';
+      this.currentModelLabel = '默认模型';
+      this.loadDraftModels();
+    }
+    this.taskSheetView = 'main';
+  }
+
+  private handleConfirmCreateGroup(): void {
+    const trimmed = this.newGroupNameInput.trim();
+    if (trimmed.length === 0) {
+      this.newGroupError = '请输入分组名称';
+      return;
+    }
+    if (V2WorkspaceHelper.isDuplicateGroupName(trimmed, this.v2SelectableGroups)) {
+      this.newGroupError = '已存在同名分组，请更换名称';
+      return;
+    }
+    const created = V2DrawerStore.getInstance().addCustomGroup(this.hostId, trimmed);
+    this.recomputeV2Projection();
+    this.draftGroupId = created.id;
+    this.pendingDraftSessionId = '';
+    this.syncDraftWorktreeFields();
+    this.showCreateGroupModal = false;
+    this.newGroupNameInput = '';
+    this.newGroupError = '';
+    this.taskSheetView = 'main';
+    this.showToast(`已创建并选中「${created.name}」`);
+  }
+
+  // ─── Drawer Interactions (Pin / Rename / Delete / Remove Group / Host Manage) ──
+
+  private isDrawerSessionPinned(sessionKey: string): boolean {
+    const meta = V2DrawerStore.getInstance().getHostMeta(this.hostId);
+    return V2DrawerStore.getInstance().isSessionPinned(meta, sessionKey);
+  }
+
+  private toggleRecentSection(): void {
+    this.v2RecentExpanded = !this.v2RecentExpanded;
+    const meta = V2DrawerStore.getInstance().getHostMeta(this.hostId);
+    meta.recentExpanded = this.v2RecentExpanded;
+    V2DrawerStore.getInstance().saveHostMeta(this.hostId, meta);
+  }
+
+  private toggleGroupsSection(): void {
+    this.v2GroupsExpanded = !this.v2GroupsExpanded;
+    const meta = V2DrawerStore.getInstance().getHostMeta(this.hostId);
+    meta.groupsExpanded = this.v2GroupsExpanded;
+    V2DrawerStore.getInstance().saveHostMeta(this.hostId, meta);
+  }
+
+  private toggleDrawerGroupExpanded(groupId: string): void {
+    V2DrawerStore.getInstance().toggleGroupExpanded(this.hostId, groupId);
+    this.recomputeV2Projection();
+  }
+
+  private openSessionContextMenu(session: NativeSessionSummary): void {
+    this.v2SuppressRowClickUntil = Date.now() + 450;
+    this.contextMenuKind = 'session';
+    this.contextSession = session;
+    this.contextGroup = null;
+    this.showContextMenu = true;
+  }
+
+  private openGroupContextMenu(group: V2DrawerGroup): void {
+    this.v2SuppressRowClickUntil = Date.now() + 450;
+    this.contextMenuKind = 'group';
+    this.contextGroup = group;
+    this.contextSession = null;
+    this.showContextMenu = true;
+  }
+
+  private handleContextTogglePin(): void {
+    if (this.contextMenuKind === 'session' && this.contextSession) {
+      const pinned = V2DrawerStore.getInstance().toggleSessionPin(this.hostId, this.contextSession.key);
+      this.recomputeV2Projection();
+      this.showContextMenu = false;
+      this.showToast(pinned ? '已置顶会话' : '已取消置顶');
+    } else if (this.contextMenuKind === 'group' && this.contextGroup) {
+      const pinned = V2DrawerStore.getInstance().toggleGroupPin(this.hostId, this.contextGroup.id);
+      this.recomputeV2Projection();
+      this.showContextMenu = false;
+      this.showToast(pinned ? '已置顶分组' : '已取消置顶');
+    }
+  }
+
+  private openContextRenameModal(): void {
+    this.renameError = '';
+    if (this.contextMenuKind === 'session' && this.contextSession) {
+      this.renameTargetKind = 'session';
+      this.renameInputText = this.contextSession.title;
+      this.showContextMenu = false;
+      this.showRenameModal = true;
+    } else if (this.contextMenuKind === 'group' && this.contextGroup && !this.contextGroup.isDefault) {
+      this.renameTargetKind = 'group';
+      this.renameInputText = this.contextGroup.name;
+      this.showContextMenu = false;
+      this.showRenameModal = true;
+    }
+  }
+
+  private async handleConfirmRenameModal(): Promise<void> {
+    if (this.isMutatingDrawerItem) {
+      return;
+    }
+    const trimmed = this.renameInputText.trim();
+    if (trimmed.length === 0) {
+      this.renameError = this.renameTargetKind === 'session' ? '请输入新的会话名称' : '请输入分组名称';
+      return;
+    }
+    if (this.renameTargetKind === 'group' && this.contextGroup) {
+      if (V2WorkspaceHelper.isDuplicateGroupName(trimmed, this.v2SelectableGroups, this.contextGroup.id)) {
+        this.renameError = '已存在同名分组';
+        return;
+      }
+      V2DrawerStore.getInstance().renameGroup(this.hostId, this.contextGroup.id, trimmed);
+      this.recomputeV2Projection();
+      this.showRenameModal = false;
+      this.renameError = '';
+      this.showToast('已重命名分组');
+      return;
+    }
+    if (this.renameTargetKind === 'session' && this.contextSession) {
+      if (!this.rpcClient) {
+        this.renameError = '当前主机未连接';
+        return;
+      }
+      const target = this.contextSession;
+      this.isMutatingDrawerItem = true;
+      this.renameError = '';
+      try {
+        await OrcaNativeService.renameSession(this.rpcClient, target, trimmed);
+        if (target.sessionId.length > 0) {
+          this.v2ConvNameBySessionId.set(target.sessionId, trimmed);
+        }
+        if (!this.isDraftSession && (this.activeSessionKey === target.key || (target.sessionId.length > 0 && this.sessionId === target.sessionId))) {
+          this.title = trimmed;
+        }
+        this.v2RawWorkspaceGroups = this.mergeLiveStatusIntoV2Groups(this.v2RawWorkspaceGroups);
+        this.recomputeV2Projection();
+        this.showRenameModal = false;
+        this.showToast('已重命名会话');
+      } catch (e) {
+        this.renameError = `重命名失败：${(e as Error).message}`;
+      } finally {
+        this.isMutatingDrawerItem = false;
+      }
+    }
+  }
+
+  private async handleConfirmDeleteSession(): Promise<void> {
+    if (!this.rpcClient || !this.contextSession || this.isMutatingDrawerItem) {
+      return;
+    }
+    const target = this.contextSession;
+    this.isMutatingDrawerItem = true;
+    try {
+      await OrcaNativeService.deleteAgentSession(this.rpcClient, target);
+      if (target.sessionId.length > 0) {
+        this.v2LiveStatusBySessionId.delete(target.sessionId);
+        this.v2ConvNameBySessionId.delete(target.sessionId);
+        this.removeV2SessionsByIds([target.sessionId]);
+      }
+      const deletedActive = !this.isDraftSession && (this.activeSessionKey === target.key || this.sessionId === target.sessionId);
+      this.showDeleteSessionModal = false;
+      this.contextSession = null;
+      this.showToast('已删除会话');
+      if (deletedActive) {
+        const nextLatest = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
+        if (nextLatest) {
+          this.openSessionInPlace(nextLatest);
+        } else {
+          this.teardownSubscriptions();
+          this.sessionId = '';
+          this.activeSessionKey = '';
+          this.v2HomeState = 'no-sessions';
+        }
+      }
+      this.refreshV2Workspaces(true);
+    } catch (e) {
+      this.showToast(`删除失败：${(e as Error).message}`);
+    } finally {
+      this.isMutatingDrawerItem = false;
+    }
+  }
+
+  private handleConfirmRemoveGroup(): void {
+    if (!this.contextGroup || this.contextGroup.isDefault) {
+      this.showRemoveGroupModal = false;
+      return;
+    }
+    const gid = this.contextGroup.id;
+    V2DrawerStore.getInstance().hideGroup(this.hostId, gid);
+    if (this.isDraftSession && this.draftGroupId === gid) {
+      this.draftGroupId = V2_DEFAULT_GROUP_ID;
+      this.syncDraftWorktreeFields();
+    }
+    this.recomputeV2Projection();
+    this.showRemoveGroupModal = false;
+    this.contextGroup = null;
+    this.showToast('已移除分组，会话仍保留在「最近」');
+  }
+
+  private async handleConfirmRemoveHost(): Promise<void> {
+    const target = this.hostPendingDelete;
+    if (!target) {
+      return;
+    }
+    this.hostPendingDelete = null;
+    HostSessionManager.getInstance().disconnectHostIfActive(target.id);
+    await HostStore.getInstance().removeHost(target.id);
+    V2DrawerStore.getInstance().clearHostMeta(target.id);
+    this.v2Hosts = HostStore.getInstance().getHosts();
+    this.showToast(`已移除主机「${target.name}」`);
+    if (this.v2Hosts.length === 0) {
+      this.showHostPickerSheet = false;
+      this.hostManageMode = false;
+      this.showDrawer = false;
+      this.hostId = '';
+      this.v2HostName = '未配对主机';
+      this.v2RecentSessions = [];
+      this.v2DrawerGroups = [];
+      this.v2SelectableGroups = [];
+      this.v2HomeState = 'empty-hosts';
+      return;
+    }
+    if (target.id === this.hostId) {
+      this.selectAndConnectHost(this.v2Hosts[0].id, false);
+    }
+  }
+
+  private hostConnectionCaption(): string {
+    if (this.v2Hosts.length === 0 || this.hostId.length === 0) {
+      return '未配对';
+    }
+    if (this.connectionState !== 'connected') {
+      return '离线';
+    }
+    return this.v2ActivePath === 'relay' ? 'Cloud Relay · 在线' : '局域网 · 在线';
+  }
+
+  private getDisplayedRecentSessions(): NativeSessionSummary[] {
+    if (this.v2ShowMoreRecent || this.v2RecentSessions.length <= 5) {
+      return this.v2RecentSessions;
+    }
+    return this.v2RecentSessions.slice(0, 5);
+  }
+
+  private startActiveSessionStream(rpc: OrcaRpcClient): void {
+    if (this.sessionKind === 'agent-chat' && this.sessionId.length > 0) {
+      this.startAgentChatStream(rpc);
+      this.loadSessionModels();
+    } else if (this.terminalHandle.length > 0) {
+      this.sessionKind = 'terminal';
+      this.startTerminalStream(rpc).catch((e: Error) => {
+        this.phase = 'error';
+        this.errorMessage = e.message;
+      });
+    } else {
+      this.phase = 'error';
+      this.errorMessage = '该会话缺少有效的 sessionId 或 terminalHandle';
+    }
+  }
+
   private async initSession(): Promise<void> {
+    if (this.isDraftSession) {
+      this.phase = 'ready';
+      return;
+    }
     this.teardownSubscriptions();
     this.phase = 'loading';
     this.errorMessage = '';
@@ -204,30 +1475,16 @@ struct NativeChatPage {
       if (!rpc || rpc.getSnapshot().state !== 'connected') {
         const bundle = await HostSessionManager.getInstance().ensureConnected(this.hostId);
         rpc = bundle.rpc;
-      }
-      this.rpcClient = rpc;
-      this.connectionState = rpc.getSnapshot().state;
-
-      const listener: ConnectionListener = {
-        onStateChange: (snap: RpcConnectionSnapshot) => {
-          const prev = this.connectionState;
-          this.connectionState = snap.state;
-          if (prev !== 'connected' && snap.state === 'connected' && this.phase === 'ready' && this.rpcClient) {
-            this.resubscribeActiveStream();
-          }
+        this.attachHostConnection(bundle.host, bundle.rpc);
+      } else if (this.rpcClient !== rpc) {
+        const hostRec = HostStore.getInstance().getHostById(this.hostId);
+        if (hostRec) {
+          this.attachHostConnection(hostRec, rpc);
+        } else {
+          this.rpcClient = rpc;
         }
-      };
-      this.connListener = listener;
-      rpc.addListener(listener);
-
-      if (this.sessionKind === 'agent-chat' && this.sessionId.length > 0) {
-        this.startAgentChatStream(rpc);
-      } else if (this.terminalHandle.length > 0) {
-        this.sessionKind = 'terminal';
-        await this.startTerminalStream(rpc);
-      } else {
-        throw new Error('该会话缺少有效的 sessionId 或 terminalHandle');
       }
+      this.startActiveSessionStream(rpc);
     } catch (e) {
       this.phase = 'error';
       this.errorMessage = (e as Error).message;
@@ -592,16 +1849,17 @@ struct NativeChatPage {
     const out: NativeChatItem[] = [];
     for (let i = 0; i < items.length; i++) {
       const m = items[i];
-      if (m.attachments.length === 0) {
-        out.push(m);
-        continue;
-      }
-      let anyUpdated = false;
       const nextAtts: ChatAttachmentChip[] = [];
+      const seenImageKeys = new Set<string>();
+      let anyUpdated = false;
+
       for (let j = 0; j < m.attachments.length; j++) {
         const c = m.attachments[j];
+        if (c.isImage && c.path.length > 0) {
+          seenImageKeys.add(ImagePreviewCache.normalizeImageTarget(c.path, this.worktreePath));
+        }
         if (c.isImage && c.localUri.length === 0 && c.path.length > 0) {
-          const cached = ImagePreviewCache.getCachedUri(ctx, c.path);
+          const cached = ImagePreviewCache.getCachedUri(ctx, c.path, this.worktreePath);
           if (cached.length > 0) {
             anyUpdated = true;
             nextAtts.push({
@@ -616,6 +1874,30 @@ struct NativeChatPage {
         }
         nextAtts.push(c);
       }
+
+      // Also surface image file links ([img.jpg](file:///...) or bare file:///.../img.png)
+      // in assistant messages directly as inline gallery previews (skipping images already rendered via ![alt](url))
+      if (m.kind === 'assistant' && m.text.length > 0) {
+        const linkedImgs = MarkdownParser.extractLinkedOnlyImageRefs(m.text);
+        for (let k = 0; k < linkedImgs.length; k++) {
+          const ref = linkedImgs[k];
+          const normKey = ImagePreviewCache.normalizeImageTarget(ref.url, this.worktreePath);
+          if (normKey.length === 0 || seenImageKeys.has(normKey)) {
+            continue;
+          }
+          seenImageKeys.add(normKey);
+          const cached = ImagePreviewCache.getCachedUri(ctx, ref.url, this.worktreePath);
+          anyUpdated = true;
+          nextAtts.push({
+            name: ref.alt.length > 0 ? ref.alt : FilePreviewService.extractBasename(normKey),
+            path: ref.url,
+            isImage: true,
+            localUri: cached,
+            byteLength: 0
+          });
+        }
+      }
+
       if (anyUpdated) {
         out.push({
           id: m.id,
@@ -648,30 +1930,79 @@ struct NativeChatPage {
     const rpc = this.rpcClient;
     const ctx = getContext(this);
     const pathsToFetch: string[] = [];
+    const seenNormalized = new Set<string>();
+
+    const queueImagePath = (rawPath: string): void => {
+      if (!rawPath || rawPath.length === 0) {
+        return;
+      }
+      const norm = ImagePreviewCache.normalizeImageTarget(rawPath, this.worktreePath);
+      if (norm.length === 0 || seenNormalized.has(norm)) {
+        return;
+      }
+      if (ImagePreviewCache.getCachedUri(ctx, rawPath, this.worktreePath).length > 0) {
+        return;
+      }
+      if (ImagePreviewCache.hasFailed(rawPath, this.worktreePath)) {
+        return;
+      }
+      seenNormalized.add(norm);
+      pathsToFetch.push(rawPath);
+    };
+
     for (let i = 0; i < items.length; i++) {
-      const atts = items[i].attachments;
-      for (let j = 0; j < atts.length; j++) {
-        const c = atts[j];
+      const m = items[i];
+      for (let j = 0; j < m.attachments.length; j++) {
+        const c = m.attachments[j];
         if (c.isImage && c.localUri.length === 0 && c.path.length > 0) {
-          if (!pathsToFetch.includes(c.path)) {
-            pathsToFetch.push(c.path);
-          }
+          queueImagePath(c.path);
+        }
+      }
+      if (m.kind === 'assistant' && m.text.length > 0) {
+        const inlineImgs = MarkdownParser.extractInlineImageRefs(m.text);
+        for (let k = 0; k < inlineImgs.length; k++) {
+          queueImagePath(inlineImgs[k].url);
         }
       }
     }
+
     for (let i = 0; i < pathsToFetch.length; i++) {
-      const hostPath = pathsToFetch[i];
-      ImagePreviewCache.fetchPreviewUri(ctx, rpc, hostPath, this.worktreeSelector)
+      const targetPath = pathsToFetch[i];
+      ImagePreviewCache.fetchPreviewUri(ctx, rpc, targetPath, this.worktreeSelector, this.worktreePath)
         .then((uri: string) => {
           if (uri.length > 0) {
-            this.applyResolvedImageUri(hostPath, uri);
+            this.applyResolvedImageUri(targetPath, uri);
           }
+          this.imageCacheRevision += 1;
         })
-        .catch(() => {});
+        .catch(() => {
+          this.imageCacheRevision += 1;
+        });
     }
   }
 
+  private retryRemoteImage(rawUrl: string): void {
+    if (!this.rpcClient || !rawUrl || rawUrl.length === 0) {
+      return;
+    }
+    const rpc = this.rpcClient;
+    const ctx = getContext(this);
+    ImagePreviewCache.clearFailure(rawUrl, this.worktreePath);
+    this.imageCacheRevision += 1;
+    ImagePreviewCache.fetchPreviewUri(ctx, rpc, rawUrl, this.worktreeSelector, this.worktreePath, true)
+      .then((uri: string) => {
+        if (uri.length > 0) {
+          this.applyResolvedImageUri(rawUrl, uri);
+        }
+        this.imageCacheRevision += 1;
+      })
+      .catch(() => {
+        this.imageCacheRevision += 1;
+      });
+  }
+
   private applyResolvedImageUri(hostPath: string, resolvedUri: string): void {
+    const targetNorm = ImagePreviewCache.normalizeImageTarget(hostPath, this.worktreePath);
     let changed = false;
     const nextList: NativeChatItem[] = [];
     for (let i = 0; i < this.messages.length; i++) {
@@ -680,7 +2011,8 @@ struct NativeChatPage {
       const nextAtts: ChatAttachmentChip[] = [];
       for (let j = 0; j < m.attachments.length; j++) {
         const c = m.attachments[j];
-        if (c.isImage && c.path === hostPath && c.localUri !== resolvedUri) {
+        const chipNorm = ImagePreviewCache.normalizeImageTarget(c.path, this.worktreePath);
+        if (c.isImage && (c.path === hostPath || (targetNorm.length > 0 && chipNorm === targetNorm)) && c.localUri !== resolvedUri) {
           itemChanged = true;
           changed = true;
           nextAtts.push({
@@ -803,7 +2135,8 @@ struct NativeChatPage {
     const exp = this.isCardExpanded(item.id) ? '1' : '0';
     const busy = this.respondingItemId === item.id ? '1' : '0';
     const qDraft = item.kind === 'question' ? `_${this.questionDraftRevision}` : '';
-    return `${item.id}_${item.revision ?? 0}_${item.text.length}_${item.deliveryState}_${tcKey}_${diffLen}_${this.attachmentsRenderKey(item.attachments)}_${item.approval?.resolutionState ?? ''}_${item.question?.resolutionState ?? ''}_${busy}_${exp}${qDraft}_${this.colorScheme}`;
+    const imgRev = item.kind === 'assistant' || item.attachments.length > 0 ? `_i${this.imageCacheRevision}` : '';
+    return `${item.id}_${item.revision ?? 0}_${item.text.length}_${item.deliveryState}_${tcKey}_${diffLen}_${this.attachmentsRenderKey(item.attachments)}_${item.approval?.resolutionState ?? ''}_${item.question?.resolutionState ?? ''}_${busy}_${exp}${qDraft}${imgRev}_${this.colorScheme}`;
   }
 
   private attachmentsRenderKey(atts: ChatAttachmentChip[]): string {
@@ -855,7 +2188,7 @@ struct NativeChatPage {
         if (this.terminalRawMode) {
           this.rawScroller.scrollEdge(Edge.Bottom);
         } else if (this.messages.length > 0) {
-          this.listScroller.scrollToIndex(this.messages.length - 1, true, ScrollAlign.END);
+          this.listScroller.scrollEdge(Edge.Bottom);
         }
       } catch {
         // ignore
@@ -978,8 +2311,114 @@ struct NativeChatPage {
 
   // ─── Sending Message & Files ───────────────────────────────────────────────
 
+  private formatFirstMessageTitle(text: string): string {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length === 0) {
+      return '新对话';
+    }
+    return clean.length > 36 ? `${clean.slice(0, 36)}...` : clean;
+  }
+
+  private commitDraftSessionAfterFirstSend(
+    createdSessionId: string,
+    createdTabId: string,
+    firstMessageText: string
+  ): void {
+    const targetGroupId = this.draftGroupId.length > 0 ? this.draftGroupId : V2_DEFAULT_GROUP_ID;
+    const targetGroup = this.findSelectableGroupById(targetGroupId);
+    const sessionKey = `agent-chat:${createdSessionId}`;
+    const firstTitle = this.formatFirstMessageTitle(firstMessageText);
+
+    this.isDraftSession = false;
+    this.pendingDraftSessionId = '';
+    this.pendingDraftSessionHostId = '';
+    this.pendingDraftSessionWorktree = '';
+    this.pendingDraftSessionTabId = '';
+    this.sessionId = createdSessionId;
+    this.activeSessionKey = sessionKey;
+    this.title = firstTitle;
+    this.agentName = this.draftAgent;
+
+    if (targetGroup && (targetGroup.isDefault || targetGroup.isCustom)) {
+      V2DrawerStore.getInstance().setSessionGroupOverride(this.hostId, sessionKey, createdSessionId, targetGroupId);
+    } else {
+      V2DrawerStore.getInstance().setGroupExpanded(this.hostId, targetGroupId, true);
+    }
+
+    const newSummary: NativeSessionSummary = {
+      key: sessionKey,
+      kind: 'agent-chat',
+      title: firstTitle,
+      subtitle: '原生对话',
+      worktreeId: this.worktreeId,
+      worktreeSelector: this.worktreeSelector,
+      worktreeName: this.worktreeName,
+      worktreePath: this.worktreePath,
+      repoName: this.repoName,
+      sessionId: createdSessionId,
+      terminalHandle: '',
+      tabId: createdTabId || `agent-session:${createdSessionId}`,
+      paneKey: `agent-session:${createdSessionId}`,
+      agent: this.draftAgent,
+      status: 'working',
+      preview: firstMessageText.slice(0, 80),
+      updatedAt: Date.now(),
+      unread: false
+    };
+
+    // Optimistically insert into raw workspace groups so drawer Recent & Group update immediately
+    let inserted = false;
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      const matches = (this.worktreeId.length > 0 && g.worktreeId === this.worktreeId) ||
+        (this.worktreeSelector.length > 0 && g.worktreeSelector === this.worktreeSelector);
+      if (matches && !inserted) {
+        inserted = true;
+        const filtered = g.sessions.filter((s: NativeSessionSummary) => s.sessionId !== createdSessionId);
+        nextGroups.push({
+          worktreeId: g.worktreeId,
+          worktreeSelector: g.worktreeSelector,
+          repoName: g.repoName,
+          worktreeName: g.worktreeName,
+          branch: g.branch,
+          worktreePath: g.worktreePath,
+          sessions: [newSummary, ...filtered],
+          expanded: true
+        });
+      } else {
+        nextGroups.push(g);
+      }
+    }
+    if (!inserted) {
+      nextGroups.unshift({
+        worktreeId: this.worktreeId,
+        worktreeSelector: this.worktreeSelector,
+        repoName: this.repoName,
+        worktreeName: this.worktreeName,
+        branch: '',
+        worktreePath: this.worktreePath,
+        sessions: [newSummary],
+        expanded: true
+      });
+    }
+    this.v2RawWorkspaceGroups = nextGroups;
+    this.recomputeV2Projection();
+    this.persistV2WorkspaceSnapshot(nextGroups, this.v2Worktrees, this.v2RecentSessions.length);
+
+    LocalNotificationService.getInstance().setActiveChatSession(createdSessionId);
+    if (this.rpcClient) {
+      this.startAgentChatStream(this.rpcClient);
+      this.refreshV2Workspaces(true);
+    }
+  }
+
   private async handleSend(): Promise<void> {
-    if (!this.rpcClient || this.isSending) {
+    if (this.isSending) {
+      return;
+    }
+    if (!this.rpcClient || this.rpcClient.getSnapshot().state !== 'connected') {
+      this.showToast('发送失败：当前主机未连接，请重连后重试');
       return;
     }
     const text = this.inputText.trim();
@@ -990,12 +2429,68 @@ struct NativeChatPage {
 
     this.showAttachMenu = false;
     this.isSending = true;
-    this.sendStatusHint = attachmentsToSend.length > 0 ? '正在上传附件...' : '正在发送...';
+    this.sendStatusHint = this.isDraftSession
+      ? '正在创建会话...'
+      : (attachmentsToSend.length > 0 ? '正在上传附件...' : '正在发送...');
 
     const uploaded: UploadedFileResult[] = [];
     const chipList: ChatAttachmentChip[] = [];
+    const wasDraft = this.isDraftSession;
+    let draftSessionIdToCommit = '';
+    let draftTabIdToCommit = '';
 
     try {
+      // 0. If sending from a blank draft, create the real Orca session first (reusing if retrying after send failure)
+      if (wasDraft) {
+        this.syncDraftWorktreeFields();
+        if (this.worktreeSelector.length === 0) {
+          throw new Error('当前主机暂无可用工作区目录，请先在抽屉「分组 +」添加项目');
+        }
+        const canReusePending =
+          this.pendingDraftSessionId.length > 0 &&
+          this.pendingDraftSessionHostId === this.hostId &&
+          this.pendingDraftSessionWorktree === this.worktreeSelector;
+
+        if (canReusePending) {
+          draftSessionIdToCommit = this.pendingDraftSessionId;
+          draftTabIdToCommit = this.pendingDraftSessionTabId;
+        } else {
+          const created = await OrcaNativeService.createNewSession(
+            this.rpcClient,
+            this.worktreeSelector,
+            this.draftAgent
+          );
+          if (created.sessionId.length === 0) {
+            throw new Error('桌面主机未返回有效的会话标识');
+          }
+          draftSessionIdToCommit = created.sessionId;
+          draftTabIdToCommit = created.tabId;
+          this.pendingDraftSessionId = created.sessionId;
+          this.pendingDraftSessionHostId = this.hostId;
+          this.pendingDraftSessionWorktree = this.worktreeSelector;
+          this.pendingDraftSessionTabId = created.tabId;
+          this.currentFence = 1;
+        }
+
+        // Apply pre-selected model if user picked one in draft
+        if (this.currentModelId.length > 0) {
+          try {
+            const mRes = await OrcaNativeService.setSessionModel(
+              this.rpcClient,
+              draftSessionIdToCommit,
+              this.currentModelId,
+              this.currentFence
+            );
+            if (mRes.fence !== null && mRes.fence > 0) {
+              this.currentFence = mRes.fence;
+            }
+          } catch {
+            // best effort model preference
+          }
+        }
+        this.sessionId = draftSessionIdToCommit;
+      }
+
       // 1. Upload every attached image/file over E2EE v2 RPC
       for (let i = 0; i < attachmentsToSend.length; i++) {
         const att = attachmentsToSend[i];
@@ -1054,9 +2549,19 @@ struct NativeChatPage {
         await this.dispatchTerminalMessage(text, uploaded, chipList);
       }
 
+      // 3. Commit blank draft into Recent & selected group ONLY AFTER first send succeeds!
+      if (wasDraft && draftSessionIdToCommit.length > 0) {
+        this.commitDraftSessionAfterFirstSend(draftSessionIdToCommit, draftTabIdToCommit, text);
+      }
+
       this.inputText = '';
       this.pendingAttachments = [];
     } catch (e) {
+      if (wasDraft) {
+        // Keep draft editable and preserve inputText & pendingAttachments for retry!
+        this.sessionId = '';
+        this.isDraftSession = true;
+      }
       this.showToast(`发送失败：${(e as Error).message}`);
     } finally {
       this.isSending = false;
@@ -1482,8 +2987,289 @@ struct NativeChatPage {
     }
   }
 
+  private async loadDraftModels(): Promise<void> {
+    if (!this.rpcClient || !this.isDraftSession) {
+      return;
+    }
+    this.syncDraftWorktreeFields();
+    this.loadingModels = true;
+    try {
+      const opts = await OrcaNativeService.loadSessionOptions(
+        this.rpcClient,
+        '',
+        this.worktreeSelector,
+        this.draftAgent
+      );
+      if (!this.isDraftSession) {
+        return;
+      }
+      this.availableModels = opts.models;
+      if (this.currentModelId.length === 0) {
+        if (opts.currentModelId.length > 0) {
+          this.currentModelId = opts.currentModelId;
+        }
+        if (opts.currentModelLabel.length > 0) {
+          this.currentModelLabel = opts.currentModelLabel;
+        }
+      }
+    } catch {
+      // keep default model label
+    } finally {
+      this.loadingModels = false;
+    }
+  }
+
+  private async loadSessionModels(): Promise<void> {
+    if (this.isDraftSession) {
+      await this.loadDraftModels();
+      return;
+    }
+    if (!this.rpcClient || this.sessionKind !== 'agent-chat' || this.sessionId.length === 0) {
+      return;
+    }
+    this.loadingModels = true;
+    try {
+      const opts = await OrcaNativeService.loadSessionOptions(
+        this.rpcClient,
+        this.sessionId,
+        this.worktreeSelector,
+        this.agentName
+      );
+      this.availableModels = opts.models;
+      if (opts.currentModelId.length > 0) {
+        this.currentModelId = opts.currentModelId;
+      }
+      if (opts.currentModelLabel.length > 0) {
+        this.currentModelLabel = opts.currentModelLabel;
+      }
+    } catch {
+      // keep existing model label if host does not expose options
+    } finally {
+      this.loadingModels = false;
+    }
+  }
+
+  private openModelPicker(): void {
+    if (this.phase !== 'ready' || this.isSending) {
+      return;
+    }
+    this.showAttachMenu = false;
+    this.showModelSheet = true;
+    if (this.availableModels.length === 0 && !this.loadingModels) {
+      this.loadSessionModels();
+    }
+  }
+
+  private async handleSelectModel(option: AgentModelOption): Promise<void> {
+    if (this.switchingModel) {
+      return;
+    }
+    if (this.isDraftSession) {
+      this.currentModelId = option.id;
+      this.currentModelLabel = option.label;
+      this.showModelSheet = false;
+      this.showToast(`已预选模型：${option.label}`);
+      return;
+    }
+    if (!this.rpcClient || this.sessionId.length === 0) {
+      return;
+    }
+    if (option.id === this.currentModelId) {
+      this.showModelSheet = false;
+      return;
+    }
+    this.switchingModel = true;
+    try {
+      let res = await OrcaNativeService.setSessionModel(
+        this.rpcClient,
+        this.sessionId,
+        option.id,
+        this.currentFence
+      );
+      if (!res.ok && res.fence !== null && res.fence > 0 && res.fence !== this.currentFence) {
+        this.currentFence = res.fence;
+        res = await OrcaNativeService.setSessionModel(
+          this.rpcClient,
+          this.sessionId,
+          option.id,
+          this.currentFence
+        );
+      }
+      if (res.fence !== null && res.fence > 0) {
+        this.currentFence = res.fence;
+      }
+      if (!res.ok) {
+        this.showToast(`切换模型失败：${res.errorMessage || '桌面主机拒绝请求'}`);
+        return;
+      }
+      this.currentModelId = option.id;
+      this.currentModelLabel = option.label;
+      this.showModelSheet = false;
+      this.showToast(`已切换模型：${option.label}`);
+    } catch (e) {
+      this.showToast(`切换模型失败：${(e as Error).message}`);
+    } finally {
+      this.switchingModel = false;
+    }
+  }
+
+  private handleVoiceButtonTouch(event: TouchEvent): void {
+    if (this.phase !== 'ready' || this.isSending || event.touches.length === 0) {
+      return;
+    }
+    const touch = event.touches[0];
+    if (event.type === TouchType.Down) {
+      this.voiceTouchStartY = touch.windowY;
+      this.voiceRecording = true;
+      this.voiceCancelling = false;
+      this.voiceTranscript = '';
+      const abilityCtx = getContext(this) as common.UIAbilityContext;
+      VoiceInputService.getInstance().startListening(abilityCtx, {
+        onPartialResult: (text: string) => {
+          this.voiceTranscript = text;
+        },
+        onComplete: (finalText: string) => {
+          this.voiceRecording = false;
+          this.voiceCancelling = false;
+          this.voiceTranscript = '';
+          const cleaned = finalText.trim();
+          if (cleaned.length === 0) {
+            this.showToast('未识别到语音内容，请按住说话重试');
+            return;
+          }
+          this.inputText = cleaned;
+          this.handleSend();
+        },
+        onError: (message: string) => {
+          this.voiceRecording = false;
+          this.voiceCancelling = false;
+          this.voiceTranscript = '';
+          this.showToast(message);
+        }
+      }).then((started: boolean) => {
+        if (!started) {
+          this.voiceRecording = false;
+          this.voiceCancelling = false;
+          this.voiceTranscript = '';
+        }
+      }).catch(() => {
+        this.voiceRecording = false;
+        this.voiceCancelling = false;
+        this.voiceTranscript = '';
+      });
+    } else if (event.type === TouchType.Move) {
+      if (!this.voiceRecording) {
+        return;
+      }
+      const dy = this.voiceTouchStartY - touch.windowY;
+      this.voiceCancelling = dy > 56;
+    } else if (event.type === TouchType.Up) {
+      if (!this.voiceRecording) {
+        return;
+      }
+      if (this.voiceCancelling) {
+        this.voiceRecording = false;
+        this.voiceCancelling = false;
+        this.voiceTranscript = '';
+        VoiceInputService.getInstance().cancelListening();
+        this.showToast('已取消语音发送');
+      } else {
+        this.voiceRecording = false;
+        this.voiceCancelling = false;
+        VoiceInputService.getInstance().finishListening();
+      }
+    } else if (event.type === TouchType.Cancel) {
+      if (this.voiceRecording) {
+        this.voiceRecording = false;
+        this.voiceCancelling = false;
+        this.voiceTranscript = '';
+        VoiceInputService.getInstance().cancelListening();
+      }
+    }
+  }
+
+  private isImageLightboxOpen(): boolean {
+    return this.fullScreenImageUri.length > 0 || this.fullScreenImageLoading || this.fullScreenImageError.length > 0;
+  }
+
+  private closeImageViewer(): void {
+    this.fullScreenImageUri = '';
+    this.fullScreenImageTitle = '';
+    this.fullScreenImageRawUrl = '';
+    this.fullScreenImageLoading = false;
+    this.fullScreenImageError = '';
+    this.lightboxScale = 1;
+    this.lightboxOffsetX = 0;
+    this.lightboxOffsetY = 0;
+  }
+
+  private openImageViewer(rawUrl: string, resolvedUri: string, title: string): void {
+    this.lightboxScale = 1;
+    this.lightboxOffsetX = 0;
+    this.lightboxOffsetY = 0;
+    this.fullScreenImageRawUrl = rawUrl;
+    const fallbackName = FilePreviewService.extractBasename(
+      ImagePreviewCache.normalizeImageTarget(rawUrl, this.worktreePath) || rawUrl
+    );
+    this.fullScreenImageTitle = title.trim().length > 0 ? title.trim() : fallbackName;
+    this.fullScreenImageError = '';
+
+    const normalizedResolved = resolvedUri.startsWith('/') ? `file://${resolvedUri}` : resolvedUri;
+    if (normalizedResolved.length > 0) {
+      this.fullScreenImageLoading = false;
+      this.fullScreenImageUri = normalizedResolved;
+      return;
+    }
+
+    const ctx = getContext(this);
+    const cached = ImagePreviewCache.getCachedUri(ctx, rawUrl, this.worktreePath);
+    if (cached.length > 0) {
+      this.fullScreenImageLoading = false;
+      this.fullScreenImageUri = cached;
+      return;
+    }
+
+    if (!this.rpcClient) {
+      this.fullScreenImageUri = '';
+      this.fullScreenImageLoading = false;
+      this.fullScreenImageError = '当前未连接到桌面主机，无法加载图片';
+      return;
+    }
+
+    this.fullScreenImageUri = '';
+    this.fullScreenImageLoading = true;
+    const reqUrl = rawUrl;
+    ImagePreviewCache.fetchPreviewUri(ctx, this.rpcClient, reqUrl, this.worktreeSelector, this.worktreePath, true)
+      .then((uri: string) => {
+        if (this.fullScreenImageRawUrl !== reqUrl) {
+          return;
+        }
+        this.fullScreenImageLoading = false;
+        if (uri.length > 0) {
+          this.fullScreenImageUri = uri;
+          this.applyResolvedImageUri(reqUrl, uri);
+          this.imageCacheRevision += 1;
+        } else {
+          this.fullScreenImageError = '无法从主机读取该图片（文件可能不存在或不在授权目录内）';
+          this.imageCacheRevision += 1;
+        }
+      })
+      .catch((err: Error) => {
+        if (this.fullScreenImageRawUrl !== reqUrl) {
+          return;
+        }
+        this.fullScreenImageLoading = false;
+        this.fullScreenImageError = `加载图片失败：${err.message}`;
+        this.imageCacheRevision += 1;
+      });
+  }
+
   private openFilePreview(url: string, label: string): void {
     const parsed = FilePreviewService.parseLink(url, label, this.worktreePath);
+    if (parsed.previewKind === 'image' || ImagePreviewCache.isImageUrlOrPath(url)) {
+      this.openImageViewer(url, '', label || parsed.displayTitle);
+      return;
+    }
     if (!parsed.supported) {
       this.showToast('暂不支持预览该类型链接');
       return;
@@ -1518,25 +3304,47 @@ struct NativeChatPage {
 
   @Builder
   private buildImagePreviews(images: ChatAttachmentChip[], alignEnd: boolean) {
-    Flex({
-      wrap: FlexWrap.Wrap,
-      justifyContent: alignEnd ? FlexAlign.End : FlexAlign.Start
-    }) {
-      ForEach(images, (chip: ChatAttachmentChip, idx: number) => {
-        if (chip.localUri.length > 0) {
-          Image(chip.localUri.startsWith('/') ? `file://${chip.localUri}` : chip.localUri)
-            .width(images.length === 1 ? 210 : 124)
-            .height(images.length === 1 ? 220 : 124)
-            .borderRadius(14)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor(this.theme().cardBg)
-            .border({ width: 1, color: this.theme().border })
-            .margin({ left: alignEnd ? 6 : 0, right: alignEnd ? 0 : 6, bottom: 6 })
+    if (!alignEnd && images.length === 1) {
+      Column({ space: 4 }) {
+        if (images[0].localUri.length > 0) {
+          Image(images[0].localUri.startsWith('/') ? `file://${images[0].localUri}` : images[0].localUri)
+            .width('100%')
+            .constraintSize({ minHeight: 110, maxHeight: 300 })
+            .borderRadius(12)
+            .objectFit(ImageFit.Contain)
+            .autoResize(true)
+            .backgroundColor(this.theme().subCardBg)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
             .onClick(() => {
-              this.fullScreenImageUri = chip.localUri.startsWith('/')
-                ? `file://${chip.localUri}`
-                : chip.localUri;
+              this.openImageViewer(images[0].path, images[0].localUri, images[0].name);
             })
+        } else if (ImagePreviewCache.hasFailed(images[0].path, this.worktreePath)) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.picture'))
+              .fontSize(18)
+              .fontColor([this.theme().textMuted])
+            Column({ space: 2 }) {
+              Text(images[0].name || '图片')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text('图片加载失败 · 点击重试')
+                .fontSize(11)
+                .fontColor(this.theme().accentSoftText)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+          .backgroundColor(this.theme().subCardBg)
+          .borderRadius(12)
+          .border({ width: 1, color: this.theme().border })
+          .onClick(() => {
+            this.retryRemoteImage(images[0].path);
+          })
         } else {
           Column({ space: 6 }) {
             LoadingProgress()
@@ -1544,21 +3352,84 @@ struct NativeChatPage {
               .height(24)
               .color(this.theme().accent)
             Text('加载图片中...')
-              .fontSize(11)
+              .fontSize(11.5)
               .fontColor(this.theme().textMuted)
           }
-          .width(images.length === 1 ? 180 : 124)
-          .height(images.length === 1 ? 150 : 124)
-          .borderRadius(14)
-          .backgroundColor(this.theme().cardBg)
+          .width('100%')
+          .height(148)
+          .borderRadius(12)
+          .backgroundColor(this.theme().subCardBg)
           .border({ width: 1, color: this.theme().border })
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
-          .margin({ left: alignEnd ? 6 : 0, right: alignEnd ? 0 : 6, bottom: 6 })
         }
-      }, (chip: ChatAttachmentChip, idx: number) => `${chip.path}_${chip.localUri.length}_${idx}_${this.colorScheme}`)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    } else {
+      Flex({
+        wrap: FlexWrap.Wrap,
+        justifyContent: alignEnd ? FlexAlign.End : FlexAlign.Start
+      }) {
+        ForEach(images, (chip: ChatAttachmentChip, idx: number) => {
+          if (chip.localUri.length > 0) {
+            Image(chip.localUri.startsWith('/') ? `file://${chip.localUri}` : chip.localUri)
+              .width(images.length === 1 ? 210 : (alignEnd ? 124 : 138))
+              .height(images.length === 1 ? 220 : (alignEnd ? 124 : 138))
+              .borderRadius(14)
+              .objectFit(ImageFit.Cover)
+              .backgroundColor(this.theme().subCardBg)
+              .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+              .margin({ left: alignEnd ? 6 : 0, right: alignEnd ? 0 : 8, bottom: 8 })
+              .onClick(() => {
+                this.openImageViewer(chip.path, chip.localUri, chip.name);
+              })
+          } else if (ImagePreviewCache.hasFailed(chip.path, this.worktreePath)) {
+            Column({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.picture'))
+                .fontSize(20)
+                .fontColor([this.theme().textMuted])
+              Text('加载失败')
+                .fontSize(11)
+                .fontColor(this.theme().textMuted)
+              Text('点击重试')
+                .fontSize(10.5)
+                .fontColor(this.theme().accentSoftText)
+            }
+            .width(images.length === 1 ? 180 : (alignEnd ? 124 : 138))
+            .height(images.length === 1 ? 150 : (alignEnd ? 124 : 138))
+            .borderRadius(14)
+            .backgroundColor(this.theme().subCardBg)
+            .border({ width: 1, color: this.theme().border })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .margin({ left: alignEnd ? 6 : 0, right: alignEnd ? 0 : 8, bottom: 8 })
+            .onClick(() => {
+              this.retryRemoteImage(chip.path);
+            })
+          } else {
+            Column({ space: 6 }) {
+              LoadingProgress()
+                .width(24)
+                .height(24)
+                .color(this.theme().accent)
+              Text('加载图片中...')
+                .fontSize(11)
+                .fontColor(this.theme().textMuted)
+            }
+            .width(images.length === 1 ? 180 : (alignEnd ? 124 : 138))
+            .height(images.length === 1 ? 150 : (alignEnd ? 124 : 138))
+            .borderRadius(14)
+            .backgroundColor(this.theme().subCardBg)
+            .border({ width: 1, color: this.theme().border })
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .margin({ left: alignEnd ? 6 : 0, right: alignEnd ? 0 : 8, bottom: 8 })
+          }
+        }, (chip: ChatAttachmentChip, idx: number) => `${chip.path}_${chip.localUri.length}_${this.imageCacheRevision}_${idx}_${this.colorScheme}`)
+      }
+      .width('100%')
     }
-    .width('100%')
   }
 
   @Builder
@@ -1803,9 +3674,10 @@ struct NativeChatPage {
     }
     .width('94%')
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .backgroundColor(this.theme().reasoningBg)
-    .borderRadius(12)
-    .border({ width: 1, color: this.theme().border })
+    .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+    .borderRadius(14)
+    .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+    .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -2000,9 +3872,15 @@ struct NativeChatPage {
     }
     .width('94%')
     .padding(14)
-    .backgroundColor(this.theme().questionCardBg)
-    .borderRadius(14)
+    .backgroundEffect({
+      radius: 28,
+      saturation: 1.55,
+      brightness: this.theme().isDark ? 1.08 : 1.04,
+      color: this.theme().isDark ? '#B8132238' : '#C4EEF5FF'
+    })
+    .borderRadius(16)
     .border({ width: 1, color: this.theme().questionCardBorder })
+    .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -2049,8 +3927,20 @@ struct NativeChatPage {
             }
             .constraintSize({ maxWidth: '84%' })
             .padding({ left: 14, right: 14, top: 10, bottom: 8 })
-            .backgroundColor(this.theme().userBubbleBg)
-            .borderRadius({ topLeft: 16, topRight: 4, bottomLeft: 16, bottomRight: 16 })
+            .linearGradient({
+              angle: 135,
+              colors: this.theme().isDark
+                ? [['#2D7EF7', 0.0], ['#1A5ED8', 1.0]]
+                : [['#3388FF', 0.0], ['#1B66E8', 1.0]]
+            })
+            .borderRadius({ topLeft: 18, topRight: 5, bottomLeft: 18, bottomRight: 18 })
+            .border({ width: 1, color: '#4DFFFFFF' })
+            .shadow({
+              radius: 16,
+              color: this.theme().isDark ? '#451D6CF2' : '#2E1D6CF2',
+              offsetX: 0,
+              offsetY: 5
+            })
             .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
@@ -2081,20 +3971,28 @@ struct NativeChatPage {
       // Left-aligned assistant bubble with explicit width('94%') and native Markdown rendering
       Row() {
         Column({ space: 8 }) {
+          if (item.text.length > 0) {
+            MarkdownView({
+              content: item.text,
+              baseFontSize: 15,
+              worktreePath: this.worktreePath,
+              imageCacheRevision: this.imageCacheRevision,
+              onLinkClick: (url: string, label: string) => {
+                this.openFilePreview(url, label);
+              },
+              onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => {
+                this.openImageViewer(rawUrl, resolvedUri, alt);
+              },
+              onImageRetry: (rawUrl: string) => {
+                this.retryRemoteImage(rawUrl);
+              }
+            })
+          }
           if (this.getImageAttachments(item.attachments).length > 0) {
             this.buildImagePreviews(this.getImageAttachments(item.attachments), false)
           }
           if (this.getFileAttachments(item.attachments).length > 0) {
             this.buildFileChips(this.getFileAttachments(item.attachments), false)
-          }
-          if (item.text.length > 0) {
-            MarkdownView({
-              content: item.text,
-              baseFontSize: 15,
-              onLinkClick: (url: string, label: string) => {
-                this.openFilePreview(url, label);
-              }
-            })
           }
           Row({ space: 10 }) {
             Text(this.formatMsgTime(item.timestamp))
@@ -2113,9 +4011,10 @@ struct NativeChatPage {
         }
         .width('94%')
         .padding({ left: 14, right: 14, top: 12, bottom: 10 })
-        .backgroundColor(this.theme().assistantBubbleBg)
-        .borderRadius({ topLeft: 4, topRight: 16, bottomLeft: 16, bottomRight: 16 })
-        .border({ width: 1, color: this.theme().assistantBubbleBorder })
+        .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+        .borderRadius({ topLeft: 5, topRight: 18, bottomLeft: 18, bottomRight: 18 })
+        .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+        .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
@@ -2146,9 +4045,10 @@ struct NativeChatPage {
       }
       .width('94%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-      .backgroundColor(this.theme().reasoningBg)
-      .borderRadius(12)
-      .border({ width: 1, color: this.theme().border })
+      .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+      .borderRadius(14)
+      .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
       .alignItems(HorizontalAlign.Start)
     } else if (item.kind === 'tool' && item.toolCall) {
       // Compact expandable tool call card
@@ -2224,9 +4124,10 @@ struct NativeChatPage {
       }
       .width('94%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-      .backgroundColor(this.theme().cardBg)
-      .borderRadius(12)
-      .border({ width: 1, color: this.theme().border })
+      .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+      .borderRadius(14)
+      .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
       .alignItems(HorizontalAlign.Start)
     } else if (item.kind === 'diff' && item.diff) {
       Column({ space: 6 }) {
@@ -2263,9 +4164,15 @@ struct NativeChatPage {
       }
       .width('94%')
       .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-      .backgroundColor(this.theme().questionCardBg)
-      .borderRadius(12)
+      .backgroundEffect({
+        radius: 26,
+        saturation: 1.5,
+        brightness: this.theme().isDark ? 1.08 : 1.04,
+        color: this.theme().isDark ? '#B8132238' : '#C4EEF5FF'
+      })
+      .borderRadius(14)
       .border({ width: 1, color: this.theme().questionCardBorder })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
       .alignItems(HorizontalAlign.Start)
     } else if (item.kind === 'approval' && item.approval) {
       // Interactive Approval Card
@@ -2321,9 +4228,15 @@ struct NativeChatPage {
       }
       .width('94%')
       .padding(14)
-      .backgroundColor(this.theme().warningCardBg)
-      .borderRadius(14)
+      .backgroundEffect({
+        radius: 28,
+        saturation: 1.5,
+        brightness: this.theme().isDark ? 1.08 : 1.04,
+        color: this.theme().isDark ? '#BF2A2010' : '#CCFFF8EA'
+      })
+      .borderRadius(16)
       .border({ width: 1, color: this.theme().warningCardBorder })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
       .alignItems(HorizontalAlign.Start)
     } else if (item.kind === 'question' && item.question) {
       // Interactive Question Card (single-question, multi-question, multi-select, free-text)
@@ -2363,9 +4276,10 @@ struct NativeChatPage {
       }
       .width('94%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-      .backgroundColor(this.theme().cardBg)
-      .borderRadius(12)
-      .border({ width: 1, color: this.theme().border })
+      .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+      .borderRadius(14)
+      .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
       .alignItems(HorizontalAlign.Start)
     } else {
       // Short single-line system status pill
@@ -2375,8 +4289,9 @@ struct NativeChatPage {
           .fontColor(this.theme().textMuted)
           .textAlign(TextAlign.Center)
           .padding({ left: 12, right: 12, top: 4, bottom: 4 })
-          .backgroundColor(this.theme().cardBg)
-          .borderRadius(10)
+          .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+          .borderRadius(12)
+          .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
       }
       .width('100%')
       .justifyContent(FlexAlign.Center)
@@ -2397,73 +4312,2172 @@ struct NativeChatPage {
       })
   }
 
-  build() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Column() {
-      // Top Navigation Bar
-      Row({ space: 8 }) {
-        Button('‹')
-          .fontSize(22)
-          .fontColor(this.theme().textPrimary)
-          .backgroundColor(this.theme().buttonSecondaryBg)
+  // ─── V2 Calm-Light UI Builders ─────────────────────────────────────────────
+
+  @Builder
+  private buildAgentBrandIcon(agent: string, size: number = 16) {
+    if (V2WorkspaceHelper.sessionAgentKey(agent) === 'antigravity') {
+      Image($r('app.media.ic_agent_antigravity'))
+        .width(size)
+        .height(size)
+        .objectFit(ImageFit.Contain)
+        .accessibilityText('Antigravity')
+    } else if (V2WorkspaceHelper.sessionAgentKey(agent) === 'codex') {
+      Image($r('app.media.ic_agent_codex'))
+        .width(size)
+        .height(size)
+        .objectFit(ImageFit.Contain)
+        .fillColor(this.theme().textPrimary)
+        .accessibilityText('Codex')
+    }
+  }
+
+  @Builder
+  private buildV2CloseCircleButton(onCloseAction: () => void, enabledFlag: boolean = true) {
+    Button({ type: ButtonType.Circle }) {
+      SymbolGlyph($r('sys.symbol.xmark'))
+        .fontSize(14)
+        .fontColor([this.theme().textSecondary])
+    }
+    .width(32)
+    .height(32)
+    .backgroundColor(Color.Transparent)
+    .backgroundEffect(ImmersiveMaterialHelper.iconGlassEffect(this.theme().isDark))
+    .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+    .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+    .enabled(enabledFlag)
+    .onClick(() => {
+      onCloseAction();
+    })
+  }
+
+  @Builder
+  private buildV2Header() {
+    Row({ space: 10 }) {
+      // In-scope Navigation Title Bar circular glass button (Real HarmonyOS 7.0 ImmersiveMaterial!)
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.text_alignleft'))
+          .fontSize(18)
+          .fontColor([this.theme().textPrimary])
+      }
+      .width(40)
+      .height(40)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+      .onClick(() => {
+        this.showDrawer = true;
+      })
+
+      // In-scope Navigation Title Bar floating glass capsule (Real HarmonyOS 7.0 ImmersiveMaterial!)
+      Column({ space: 2 }) {
+        Row({ space: 6 }) {
+          Text(
+            this.v2HomeState === 'chat'
+              ? this.title
+              : (this.v2HomeState === 'empty-hosts' ? 'Orca' : this.v2HostName)
+          )
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+
+          if (this.v2HomeState === 'chat' && (this.connectionState !== 'connected' || this.isWorking)) {
+            Circle({ width: 6, height: 6 })
+              .fill(this.connectionState !== 'connected' ? '#F85149' : '#3FB950')
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.v2HomeState === 'chat') {
+          Row({ space: 5 }) {
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.pc'))
+                .fontSize(11)
+                .fontColor([this.theme().textMuted])
+              Text(this.v2HostName)
+                .fontSize(11.5)
+                .fontColor(this.theme().textSecondary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 102 })
+            }
+            .alignItems(VerticalAlign.Center)
+
+            Row({ space: 3 }) {
+              SymbolGlyph($r('sys.symbol.folder'))
+                .fontSize(11)
+                .fontColor([this.theme().textMuted])
+              Text(this.resolveCurrentHeaderGroupName())
+                .fontSize(11.5)
+                .fontColor(this.theme().textSecondary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 118 })
+            }
+            .alignItems(VerticalAlign.Center)
+
+            SymbolGlyph($r('sys.symbol.chevron_down'))
+              .fontSize(10.5)
+              .fontColor([this.theme().textMuted])
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .padding({ left: 14, right: 12, top: 6, bottom: 6 })
+      .borderRadius(22)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+      .onClick(() => {
+        if (this.v2HomeState === 'chat') {
+          this.openTaskSettingsSheet();
+        }
+      })
+
+      if (this.v2HomeState === 'chat' && this.sessionKind === 'terminal' && !this.isDraftSession) {
+        Button(this.terminalRawMode ? '对话' : '终端')
+          .fontSize(12)
+          .fontColor(this.theme().purpleSoftText)
+          .backgroundColor(Color.Transparent)
           .borderRadius(18)
+          .height(36)
+          .padding({ left: 11, right: 11 })
+          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+          .onClick(() => {
+            this.terminalRawMode = !this.terminalRawMode;
+            this.scrollToBottom();
+          })
+      }
+
+      if (this.v2Hosts.length > 0 && this.v2HomeState !== 'empty-hosts') {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.message_badge_plus'))
+            .fontSize(18)
+            .fontColor([this.theme().textPrimary])
+        }
+        .width(40)
+        .height(40)
+        .backgroundColor(Color.Transparent)
+        .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+        .onClick(() => {
+          this.handleHeaderNewChatClick();
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  private buildV2HomeStateBody() {
+    if (this.v2HomeState === 'empty-hosts') {
+      Column({ space: 16 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.pc'))
+            .fontSize(30)
+            .fontColor([this.theme().accentSoftText])
+        }
+        .width(64)
+        .height(64)
+        .borderRadius(32)
+        .backgroundColor(this.theme().accentSoftBg)
+        .border({ width: 1, color: this.theme().glassBorder })
+
+        Column({ space: 6 }) {
+          Text('还没有配对桌面主机')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+          Text('扫码或粘贴桌面端 Orca 配对码，即可通过端到端加密通道管理会话与工作区。')
+            .fontSize(13)
+            .lineHeight(20)
+            .fontColor(this.theme().textMuted)
+            .textAlign(TextAlign.Center)
+            .padding({ left: 28, right: 28 })
+        }
+        .alignItems(HorizontalAlign.Center)
+
+        Button('配对桌面主机')
+          .height(44)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.theme().buttonPrimaryText)
+          .backgroundColor(this.theme().buttonPrimaryBg)
+          .borderRadius(14)
+          .padding({ left: 28, right: 28 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+          .onClick(() => {
+            router.pushUrl({ url: 'pages/PairPage' }).catch(() => {});
+          })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    } else if (this.v2HomeState === 'host-loading') {
+      Column({ space: 14 }) {
+        LoadingProgress()
           .width(34)
           .height(34)
-          .padding(0)
+          .color(this.theme().accent)
+        Text(this.v2HostStageText)
+          .fontSize(14)
+          .fontColor(this.theme().textMuted)
+          .textAlign(TextAlign.Center)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    } else if (this.v2HomeState === 'host-offline') {
+      Column({ space: 14 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.pc'))
+            .fontSize(28)
+            .fontColor([this.theme().dangerSoftText])
+        }
+        .width(60)
+        .height(60)
+        .borderRadius(30)
+        .backgroundColor(this.theme().dangerSoftBg)
+
+        Text(`主机「${this.v2HostName}」当前离线`)
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.theme().textPrimary)
+
+        if (this.v2HostErrorMessage.length > 0) {
+          Text(this.v2HostErrorMessage)
+            .fontSize(13)
+            .fontColor(this.theme().dangerSoftText)
+            .textAlign(TextAlign.Center)
+            .padding(14)
+            .backgroundColor(this.theme().dangerSoftBg)
+            .borderRadius(12)
+            .width('86%')
+        }
+
+        Row({ space: 10 }) {
+          Button('重新连接')
+            .height(42)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().buttonPrimaryText)
+            .backgroundColor(this.theme().buttonPrimaryBg)
+            .borderRadius(12)
+            .padding({ left: 22, right: 22 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .onClick(() => {
+              this.selectAndConnectHost(this.hostId, false);
+            })
+
+          Button('选择其他主机')
+            .height(42)
+            .fontSize(14)
+            .fontColor(this.theme().textPrimary)
+            .backgroundColor(this.theme().glassIconBg)
+            .border({ width: 1, color: this.theme().glassIconBorder })
+            .borderRadius(12)
+            .padding({ left: 18, right: 18 })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+            .onClick(() => {
+              this.hostManageMode = false;
+              this.showHostPickerSheet = true;
+            })
+        }
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    } else {
+      // no-sessions
+      Column({ space: 14 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.message_badge_plus'))
+            .fontSize(28)
+            .fontColor([this.theme().accentSoftText])
+        }
+        .width(60)
+        .height(60)
+        .borderRadius(30)
+        .backgroundColor(this.theme().accentSoftBg)
+        .border({ width: 1, color: this.theme().glassBorder })
+
+        Text('当前主机还没有会话')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.theme().textPrimary)
+
+        Text('点击下方按钮直接发起新对话，发送前可在标题栏切换主机与分组。')
+          .fontSize(13)
+          .lineHeight(20)
+          .fontColor(this.theme().textMuted)
+          .textAlign(TextAlign.Center)
+          .padding({ left: 32, right: 32 })
+
+        Button('新建会话')
+          .height(42)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.theme().buttonPrimaryText)
+          .backgroundColor(this.theme().buttonPrimaryBg)
+          .borderRadius(12)
+          .padding({ left: 26, right: 26 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
           .onClick(() => {
-            router.back();
+            this.startDraftSession(V2_DEFAULT_GROUP_ID);
+          })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    }
+  }
+
+  @Builder
+  private buildDrawerSessionRow(sess: NativeSessionSummary) {
+    Row({ space: 8 }) {
+      Text(sess.title)
+        .fontSize(13.5)
+        .fontWeight(
+          !this.isDraftSession && this.activeSessionKey === sess.key
+            ? FontWeight.Medium
+            : FontWeight.Normal
+        )
+        .fontColor(
+          !this.isDraftSession && this.activeSessionKey === sess.key
+            ? this.theme().accentSoftText
+            : this.theme().textPrimary
+        )
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      if (sess.kind === 'agent-chat') {
+        this.buildAgentBrandIcon(sess.agent, 16)
+      }
+      if (this.isDrawerSessionPinned(sess.key)) {
+        SymbolGlyph($r('sys.symbol.pin'))
+          .fontSize(13)
+          .fontColor([this.theme().textMuted])
+      }
+      if (sess.unread) {
+        Circle({ width: 6, height: 6 })
+          .fill(this.theme().accent)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 40 })
+    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .backgroundColor(
+      !this.isDraftSession && this.activeSessionKey === sess.key
+        ? this.theme().accentSoftBg
+        : Color.Transparent
+    )
+    .borderRadius(8)
+    .alignItems(VerticalAlign.Center)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+    .onClick(() => {
+      if (Date.now() < this.v2SuppressRowClickUntil) {
+        return;
+      }
+      this.openSessionInPlace(sess);
+    })
+    .gesture(
+      LongPressGesture({ duration: 420 })
+        .onAction(() => {
+          this.openSessionContextMenu(sess);
+        })
+    )
+  }
+
+  @Builder
+  private buildV2DrawerOverlay() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // Scrim backdrop
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.theme().scrimBg)
+        .onClick(() => {
+          this.showDrawer = false;
+        })
+
+      // Edge-to-edge full-height slide-over drawer matching V2 prototype + HarmonyOS calm frosted glass
+      Column({ space: 0 }) {
+        // Fixed Drawer Top: Host Trigger + Settings button + New Session CTA
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Row({ space: 9 }) {
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Stack({ alignContent: Alignment.Center }) {
+                  SymbolGlyph($r('sys.symbol.pc'))
+                    .fontSize(19)
+                    .fontColor([this.theme().accentSoftText])
+                }
+                .width(24)
+                .height(24)
+
+                Circle({ width: 7, height: 7 })
+                  .fill(this.connectionState === 'connected' && this.hostId.length > 0 ? '#46BC68' : this.theme().textMuted)
+                  .stroke(this.theme().pageBg)
+                  .strokeWidth(1)
+              }
+              .width(24)
+              .height(24)
+
+              Column({ space: 2 }) {
+                Text(this.v2HostName)
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.theme().textPrimary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(this.hostConnectionCaption())
+                  .fontSize(11)
+                  .fontColor(this.theme().textMuted)
+                  .maxLines(1)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(14)
+                .fontColor([this.theme().textMuted])
+            }
+            .layoutWeight(1)
+            .constraintSize({ minHeight: 48 })
+            .padding({ left: 7, right: 7, top: 5, bottom: 5 })
+            .borderRadius(9)
+            .alignItems(VerticalAlign.Center)
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+            .onClick(() => {
+              this.hostManageMode = false;
+              this.showHostPickerSheet = true;
+            })
+
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.gearshape'))
+                .fontSize(16)
+                .fontColor([this.theme().textSecondary])
+            }
+            .width(30)
+            .height(30)
+            .backgroundColor(Color.Transparent)
+            .backgroundEffect(ImmersiveMaterialHelper.iconGlassEffect(this.theme().isDark))
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.showDrawer = false;
+              router.pushUrl({ url: 'pages/SettingsPage' }).catch(() => {});
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // Full-width New Session button (clean 11vp rounded glass-blue pill, enters blank draft in default group)
+          if (this.v2Hosts.length > 0) {
+            Row({ space: 7 }) {
+              SymbolGlyph($r('sys.symbol.plus'))
+                .fontSize(16)
+                .fontColor([this.theme().accentSoftText])
+              Text('新建会话')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().accentSoftText)
+            }
+            .width('100%')
+            .height(42)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(this.theme().isDark ? '#6613233A' : '#8ADCEBFF')
+            .borderRadius(11)
+            .border({ width: 1, color: this.theme().isDark ? '#3D58A6FF' : '#C7FFFFFF' })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+            .onClick(() => {
+              this.startDraftSession(V2_DEFAULT_GROUP_ID);
+            })
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, bottom: 12 })
+
+        // Scrollable Drawer Body: Recent + Groups
+        Scroll() {
+          Column({ space: 0 }) {
+            if (this.v2Hosts.length === 0) {
+              Column({ space: 10 }) {
+                Text('配对主机后，这里会显示会话和分组。')
+                  .fontSize(12)
+                  .fontColor(this.theme().textMuted)
+                Button('去配对主机')
+                  .height(36)
+                  .fontSize(13)
+                  .fontColor(this.theme().buttonPrimaryText)
+                  .backgroundColor(this.theme().buttonPrimaryBg)
+                  .borderRadius(10)
+                  .padding({ left: 18, right: 18 })
+                  .onClick(() => {
+                    this.showDrawer = false;
+                    router.pushUrl({ url: 'pages/PairPage' }).catch(() => {});
+                  })
+              }
+              .width('100%')
+              .padding({ top: 32 })
+              .alignItems(HorizontalAlign.Center)
+            } else {
+              // Section 1: 最近 (Label first, chevron on the right of label per V2 prototype)
+              Column({ space: 2 }) {
+                Row() {
+                  Row({ space: 6 }) {
+                    Text('最近')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().textMuted)
+                    SymbolGlyph($r('sys.symbol.chevron_down'))
+                      .fontSize(13)
+                      .fontColor([this.theme().textMuted])
+                      .rotate({ angle: this.v2RecentExpanded ? 0 : -90 })
+                  }
+                  .height(36)
+                  .padding({ left: 7, right: 7 })
+                  .borderRadius(8)
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    this.toggleRecentSection();
+                  })
+
+                  Blank()
+
+                  if (this.v2IsRefreshingHost) {
+                    LoadingProgress()
+                      .width(13)
+                      .height(13)
+                      .color(this.theme().textMuted)
+                      .margin({ right: 6 })
+                  }
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                if (this.v2RecentExpanded) {
+                  if (this.v2RecentSessions.length === 0) {
+                    Text('暂无会话')
+                      .fontSize(12)
+                      .fontColor(this.theme().textMuted)
+                      .padding({ left: 8, top: 8, bottom: 8 })
+                  } else {
+                    ForEach(this.getDisplayedRecentSessions(), (sess: NativeSessionSummary) => {
+                      this.buildDrawerSessionRow(sess)
+                    }, (sess: NativeSessionSummary) => `rec_${sess.key}_${sess.title}_${sess.unread ? '1' : '0'}_${this.activeSessionKey === sess.key && !this.isDraftSession ? '1' : '0'}_${this.v2PinnedRevision}_${this.colorScheme}`)
+
+                    if (this.v2RecentSessions.length > 5) {
+                      Row() {
+                        Text(this.v2ShowMoreRecent ? '收起' : '查看更多')
+                          .fontSize(12)
+                          .fontColor(this.theme().accentSoftText)
+                          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+                          .onClick(() => {
+                            this.v2ShowMoreRecent = !this.v2ShowMoreRecent;
+                          })
+                      }
+                      .width('100%')
+                    }
+                  }
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+
+              Divider()
+                .color(this.theme().divider)
+                .strokeWidth(1)
+                .margin({ top: 12, bottom: 10 })
+
+              // Section 2: 分组 (Label + chevron on left, circular + on right)
+              Column({ space: 2 }) {
+                Row() {
+                  Row({ space: 6 }) {
+                    Text('分组')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().textMuted)
+                    SymbolGlyph($r('sys.symbol.chevron_down'))
+                      .fontSize(13)
+                      .fontColor([this.theme().textMuted])
+                      .rotate({ angle: this.v2GroupsExpanded ? 0 : -90 })
+                  }
+                  .height(36)
+                  .padding({ left: 7, right: 7 })
+                  .borderRadius(8)
+                  .alignItems(VerticalAlign.Center)
+                  .onClick(() => {
+                    this.toggleGroupsSection();
+                  })
+
+                  Blank()
+
+                  Button({ type: ButtonType.Circle }) {
+                    SymbolGlyph($r('sys.symbol.plus'))
+                      .fontSize(14)
+                      .fontColor([this.theme().textSecondary])
+                  }
+                  .width(30)
+                  .height(30)
+                  .backgroundColor(Color.Transparent)
+                  .backgroundEffect(ImmersiveMaterialHelper.iconGlassEffect(this.theme().isDark))
+                  .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+                  .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+                  .onClick(() => {
+                    if (!this.rpcClient || this.connectionState !== 'connected') {
+                      this.showToast('当前主机未连接，无法添加主机目录');
+                      return;
+                    }
+                    this.showAddProjectSheet = true;
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                if (this.v2GroupsExpanded) {
+                  if (this.v2DrawerGroups.length === 0) {
+                    Text('暂无分组')
+                      .fontSize(12)
+                      .fontColor(this.theme().textMuted)
+                      .padding({ left: 8, top: 8, bottom: 8 })
+                  } else {
+                    ForEach(this.v2DrawerGroups, (grp: V2DrawerGroup) => {
+                      Column({ space: 0 }) {
+                        // Group Row: [folder] [name] [pin?] [chevron on far right]
+                        Row({ space: 8 }) {
+                          SymbolGlyph($r('sys.symbol.folder'))
+                            .fontSize(17)
+                            .fontColor([this.theme().textSecondary])
+                          Text(grp.name)
+                            .fontSize(13.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(this.theme().textPrimary)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .layoutWeight(1)
+                          if (grp.pinnedOrder > 0) {
+                            SymbolGlyph($r('sys.symbol.pin'))
+                              .fontSize(13)
+                              .fontColor([this.theme().textMuted])
+                          }
+                          SymbolGlyph($r('sys.symbol.chevron_down'))
+                            .fontSize(14)
+                            .fontColor([this.theme().textMuted])
+                            .rotate({ angle: grp.expanded ? 0 : -90 })
+                        }
+                        .width('100%')
+                        .constraintSize({ minHeight: 40 })
+                        .padding({ left: 8, right: 6, top: 5, bottom: 5 })
+                        .borderRadius(8)
+                        .alignItems(VerticalAlign.Center)
+                        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
+                        .onClick(() => {
+                          if (Date.now() < this.v2SuppressRowClickUntil) {
+                            return;
+                          }
+                          this.toggleDrawerGroupExpanded(grp.id);
+                        })
+                        .gesture(
+                          LongPressGesture({ duration: 420 })
+                            .onAction(() => {
+                              this.openGroupContextMenu(grp);
+                            })
+                        )
+
+                        if (grp.expanded) {
+                          Column({ space: 2 }) {
+                            if (grp.sessions.length === 0) {
+                              Text('此分组暂无会话')
+                                .fontSize(12)
+                                .fontColor(this.theme().textMuted)
+                                .padding({ left: 8, top: 8, bottom: 8 })
+                            } else {
+                              ForEach(grp.sessions, (sess: NativeSessionSummary) => {
+                                this.buildDrawerSessionRow(sess)
+                              }, (sess: NativeSessionSummary) => `grp_${grp.id}_${sess.key}_${sess.title}_${sess.unread ? '1' : '0'}_${this.activeSessionKey === sess.key && !this.isDraftSession ? '1' : '0'}_${this.v2PinnedRevision}_${this.colorScheme}`)
+                            }
+                          }
+                          .width('100%')
+                          .padding({ left: 6, top: 2, bottom: 4 })
+                          .margin({ left: 13 })
+                          .border({ width: { left: 1 }, color: this.theme().divider })
+                          .alignItems(HorizontalAlign.Start)
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(HorizontalAlign.Start)
+                    }, (grp: V2DrawerGroup) => `dgrp_${grp.id}_${grp.name}_${grp.expanded ? '1' : '0'}_${grp.sessions.length}_${grp.pinnedOrder}_${this.v2PinnedRevision}_${this.colorScheme}`)
+                  }
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 2, bottom: Math.max(20, this.navBarHeightVp + 10) })
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
+      .width('84%')
+      .constraintSize({ maxWidth: 355 })
+      .height('100%')
+      .padding({ top: this.statusBarHeightVp + 8 })
+      .backgroundEffect(ImmersiveMaterialHelper.drawerGlassEffect(this.theme().isDark))
+      .border({ width: { right: 1 }, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .shadow({
+        radius: 32,
+        color: this.theme().isDark ? '#70000000' : '#261C345E',
+        offsetX: 12,
+        offsetY: 0
+      })
+      .gesture(
+        PanGesture({ direction: PanDirection.Left, distance: 16 })
+          .onActionEnd((event: GestureEvent) => {
+            if (event.offsetX < -44) {
+              this.showDrawer = false;
+            }
+          })
+      )
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  private buildV2TaskSettingsSheet() {
+    Column({ space: 14 }) {
+        if (this.taskSheetView === 'main') {
+          Row({ space: 10 }) {
+            Text('任务运行设置')
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+            this.buildV2CloseCircleButton(() => {
+              this.showTaskSettingsSheet = false;
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Column() {
+            // Row 1: 主机
+            Row({ space: 10 }) {
+              Text('主机')
+                .fontSize(14)
+                .fontColor(this.theme().textSecondary)
+              Blank()
+              SymbolGlyph($r('sys.symbol.pc'))
+                .fontSize(14)
+                .fontColor([this.theme().textMuted])
+              Text(this.v2HostName)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 180 })
+              if (this.isDraftSession) {
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textMuted])
+              }
+            }
+            .width('100%')
+            .height(50)
+            .padding({ left: 14, right: 14 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              if (this.isDraftSession) {
+                this.taskSheetView = 'host';
+              }
+            })
+
+            Divider().color(this.theme().divider).strokeWidth(0.5).margin({ left: 14, right: 14 })
+
+            // Row 2: 分组
+            Row({ space: 10 }) {
+              Text('分组')
+                .fontSize(14)
+                .fontColor(this.theme().textSecondary)
+              Blank()
+              SymbolGlyph($r('sys.symbol.folder'))
+                .fontSize(14)
+                .fontColor([this.theme().textMuted])
+              Text(this.resolveCurrentHeaderGroupName())
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 180 })
+              if (this.isDraftSession) {
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textMuted])
+              }
+            }
+            .width('100%')
+            .height(50)
+            .padding({ left: 14, right: 14 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              if (this.isDraftSession) {
+                this.taskSheetView = 'group';
+              }
+            })
+
+            // Row 3: Agent (ONLY editable in blank draft before first send!)
+            if (this.isDraftSession) {
+              Divider().color(this.theme().divider).strokeWidth(0.5).margin({ left: 14, right: 14 })
+
+              Row({ space: 10 }) {
+                Text('Agent')
+                  .fontSize(14)
+                  .fontColor(this.theme().textSecondary)
+                Blank()
+                this.buildAgentBrandIcon(this.draftAgent, 16)
+                Text(V2WorkspaceHelper.formatAgentDisplayName(this.draftAgent))
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().textPrimary)
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textMuted])
+              }
+              .width('100%')
+              .height(50)
+              .padding({ left: 14, right: 14 })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.taskSheetView = 'agent';
+              })
+            }
+          }
+          .width('100%')
+          .backgroundColor(this.theme().glassCardBg)
+          .borderRadius(16)
+          .border({ width: 1, color: this.theme().glassBorder })
+        } else if (this.taskSheetView === 'host') {
+          Row({ space: 10 }) {
+            Button() {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textSecondary])
+                Text('返回')
+                  .fontSize(13)
+                  .fontColor(this.theme().textSecondary)
+              }
+            }
+            .height(30)
+            .padding({ left: 8, right: 10 })
+            .backgroundColor(this.theme().glassIconBg)
+            .borderRadius(15)
+            .border({ width: 1, color: this.theme().glassIconBorder })
+            .onClick(() => {
+              this.taskSheetView = 'main';
+            })
+
+            Text('选择主机')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+
+            this.buildV2CloseCircleButton(() => {
+              this.showTaskSettingsSheet = false;
+              this.taskSheetView = 'main';
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Scroll() {
+            Column({ space: 8 }) {
+              ForEach(this.v2Hosts, (h: PairedHostRecord) => {
+                Row({ space: 10 }) {
+                  SymbolGlyph($r('sys.symbol.pc'))
+                    .fontSize(16)
+                    .fontColor([h.id === this.hostId ? this.theme().accentSoftText : this.theme().textSecondary])
+                  Column({ space: 2 }) {
+                    Text(h.name)
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().textPrimary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(h.relay ? 'Cloud Relay · 局域网' : h.endpoint)
+                      .fontSize(11)
+                      .fontColor(this.theme().textMuted)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  if (h.id === this.hostId) {
+                    Text('✓')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.theme().accentSoftText)
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .backgroundColor(h.id === this.hostId ? this.theme().accentSoftBg : this.theme().glassCardBg)
+                .borderRadius(14)
+                .border({
+                  width: 1,
+                  color: h.id === this.hostId ? this.theme().accent : this.theme().glassBorder
+                })
+                .onClick(() => {
+                  this.switchDraftHost(h.id);
+                })
+              }, (h: PairedHostRecord) => `th_${h.id}_${h.id === this.hostId ? '1' : '0'}_${this.colorScheme}`)
+            }
+            .width('100%')
+          }
+          .constraintSize({ maxHeight: 320 })
+          .scrollBar(BarState.Off)
+          .width('100%')
+        } else if (this.taskSheetView === 'group') {
+          Row({ space: 10 }) {
+            Button() {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textSecondary])
+                Text('返回')
+                  .fontSize(13)
+                  .fontColor(this.theme().textSecondary)
+              }
+            }
+            .height(30)
+            .padding({ left: 8, right: 10 })
+            .backgroundColor(this.theme().glassIconBg)
+            .borderRadius(15)
+            .border({ width: 1, color: this.theme().glassIconBorder })
+            .onClick(() => {
+              this.taskSheetView = 'main';
+            })
+
+            Text('选择分组')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+
+            this.buildV2CloseCircleButton(() => {
+              this.showTaskSettingsSheet = false;
+              this.taskSheetView = 'main';
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          // Create New Group entry
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(15)
+              .fontColor([this.theme().accentSoftText])
+            Text('新建分组')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().accentSoftText)
+          }
+          .width('100%')
+          .height(44)
+          .padding({ left: 14, right: 14 })
+          .backgroundColor(this.theme().accentSoftBg)
+          .borderRadius(12)
+          .border({ width: 1, color: this.theme().glassBorder })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.newGroupNameInput = '';
+            this.newGroupError = '';
+            this.taskSheetView = 'create-group';
           })
 
-        Column({ space: 2 }) {
-          Text(this.title)
+          Scroll() {
+            Column({ space: 8 }) {
+              ForEach(this.v2SelectableGroups, (grp: V2DrawerGroup) => {
+                Row({ space: 10 }) {
+                  SymbolGlyph($r('sys.symbol.folder'))
+                    .fontSize(15)
+                    .fontColor([grp.id === this.draftGroupId ? this.theme().accentSoftText : this.theme().textSecondary])
+                  Text(grp.name)
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.theme().textPrimary)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  if (grp.id === this.draftGroupId) {
+                    Text('✓')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.theme().accentSoftText)
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .backgroundColor(grp.id === this.draftGroupId ? this.theme().accentSoftBg : this.theme().glassCardBg)
+                .borderRadius(14)
+                .border({
+                  width: 1,
+                  color: grp.id === this.draftGroupId ? this.theme().accent : this.theme().glassBorder
+                })
+                .onClick(() => {
+                  this.selectDraftGroup(grp.id);
+                })
+              }, (grp: V2DrawerGroup) => `tg_${grp.id}_${grp.name}_${grp.id === this.draftGroupId ? '1' : '0'}_${this.colorScheme}`)
+            }
+            .width('100%')
+          }
+          .constraintSize({ maxHeight: 280 })
+          .scrollBar(BarState.Off)
+          .width('100%')
+        } else if (this.taskSheetView === 'create-group') {
+          Row({ space: 10 }) {
+            Button() {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textSecondary])
+                Text('返回')
+                  .fontSize(13)
+                  .fontColor(this.theme().textSecondary)
+              }
+            }
+            .height(30)
+            .padding({ left: 8, right: 10 })
+            .backgroundColor(this.theme().glassIconBg)
+            .borderRadius(15)
+            .border({ width: 1, color: this.theme().glassIconBorder })
+            .onClick(() => {
+              this.newGroupError = '';
+              this.taskSheetView = 'group';
+            })
+
+            Text('新建分组')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+
+            this.buildV2CloseCircleButton(() => {
+              this.showTaskSettingsSheet = false;
+              this.taskSheetView = 'main';
+              this.newGroupError = '';
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          TextInput({ placeholder: '输入分组名称', text: this.newGroupNameInput })
+            .placeholderColor(this.theme().textMuted)
+            .fontColor(this.theme().textPrimary)
+            .fontSize(14)
+            .backgroundColor(this.theme().inputBg)
+            .borderRadius(12)
+            .border({
+              width: 1,
+              color: this.newGroupError.length > 0 ? this.theme().dangerSoftText : this.theme().glassBorder
+            })
+            .height(44)
+            .width('100%')
+            .padding({ left: 12, right: 12 })
+            .onChange((val: string) => {
+              this.newGroupNameInput = val;
+              if (this.newGroupError.length > 0) {
+                this.newGroupError = '';
+              }
+            })
+
+          if (this.newGroupError.length > 0) {
+            Text(this.newGroupError)
+              .fontSize(12)
+              .fontColor(this.theme().dangerSoftText)
+              .width('100%')
+          }
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .backgroundColor(this.theme().buttonSecondaryBg)
+              .borderRadius(12)
+              .onClick(() => {
+                this.newGroupError = '';
+                this.taskSheetView = 'group';
+              })
+
+            Button('创建并选中')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().buttonPrimaryText)
+              .backgroundColor(this.theme().buttonPrimaryBg)
+              .borderRadius(12)
+              .onClick(() => {
+                this.handleConfirmCreateGroup();
+              })
+          }
+          .width('100%')
+        } else {
+          // Agent sub-view
+          Row({ space: 10 }) {
+            Button() {
+              Row({ space: 3 }) {
+                SymbolGlyph($r('sys.symbol.chevron_left'))
+                  .fontSize(14)
+                  .fontColor([this.theme().textSecondary])
+                Text('返回')
+                  .fontSize(13)
+                  .fontColor(this.theme().textSecondary)
+              }
+            }
+            .height(30)
+            .padding({ left: 8, right: 10 })
+            .backgroundColor(this.theme().glassIconBg)
+            .borderRadius(15)
+            .border({ width: 1, color: this.theme().glassIconBorder })
+            .onClick(() => {
+              this.taskSheetView = 'main';
+            })
+
+            Text('选择 Agent')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+
+            this.buildV2CloseCircleButton(() => {
+              this.showTaskSettingsSheet = false;
+              this.taskSheetView = 'main';
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Column({ space: 8 }) {
+            Row({ space: 12 }) {
+              this.buildAgentBrandIcon('antigravity', 22)
+              Column({ space: 2 }) {
+                Text('Antigravity')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().textPrimary)
+                Text('多步规划推理与全栈开发助手')
+                  .fontSize(12)
+                  .fontColor(this.theme().textMuted)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              if (this.draftAgent === 'antigravity') {
+                Text('✓')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.theme().accentSoftText)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .backgroundColor(this.draftAgent === 'antigravity' ? this.theme().accentSoftBg : this.theme().glassCardBg)
+            .borderRadius(14)
+            .border({
+              width: 1,
+              color: this.draftAgent === 'antigravity' ? this.theme().accent : this.theme().glassBorder
+            })
+            .onClick(() => {
+              this.selectDraftAgent('antigravity');
+            })
+
+            Row({ space: 12 }) {
+              this.buildAgentBrandIcon('codex', 22)
+              Column({ space: 2 }) {
+                Text('Codex')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().textPrimary)
+                Text('高效代码生成与命令行执行助手')
+                  .fontSize(12)
+                  .fontColor(this.theme().textMuted)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              if (this.draftAgent === 'codex') {
+                Text('✓')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.theme().accentSoftText)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .backgroundColor(this.draftAgent === 'codex' ? this.theme().accentSoftBg : this.theme().glassCardBg)
+            .borderRadius(14)
+            .border({
+              width: 1,
+              color: this.draftAgent === 'codex' ? this.theme().accent : this.theme().glassBorder
+            })
+            .onClick(() => {
+              this.selectDraftAgent('codex');
+            })
+          }
+          .width('100%')
+        }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+  }
+
+  @Builder
+  private buildV2HostPickerSheet() {
+    Column({ space: 14 }) {
+        Row({ space: 10 }) {
+          Text(this.hostManageMode ? '管理已配对主机' : '选择主机')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+            .layoutWeight(1)
+
+          this.buildV2CloseCircleButton(() => {
+            this.showHostPickerSheet = false;
+            this.hostManageMode = false;
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.v2Hosts.length === 0) {
+          Text('暂无已配对主机')
+            .fontSize(13)
+            .fontColor(this.theme().textMuted)
+            .padding({ top: 16, bottom: 16 })
+        } else {
+          Scroll() {
+            Column({ space: 8 }) {
+              ForEach(this.v2Hosts, (h: PairedHostRecord) => {
+                Row({ space: 10 }) {
+                  Stack({ alignContent: Alignment.BottomEnd }) {
+                    SymbolGlyph($r('sys.symbol.pc'))
+                      .fontSize(18)
+                      .fontColor([h.id === this.hostId ? this.theme().accentSoftText : this.theme().textSecondary])
+                    if (h.id === this.hostId) {
+                      Circle({ width: 7, height: 7 })
+                        .fill(this.connectionState === 'connected' ? '#3FB950' : '#8B95A5')
+                    }
+                  }
+                  .width(24)
+                  .height(24)
+
+                  Column({ space: 2 }) {
+                    Text(h.name)
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().textPrimary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(
+                      h.id === this.hostId
+                        ? this.hostConnectionCaption()
+                        : (h.relay ? 'Cloud Relay' : h.endpoint)
+                    )
+                      .fontSize(11)
+                      .fontColor(this.theme().textMuted)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  if (this.hostManageMode) {
+                    Button('移除')
+                      .fontSize(12)
+                      .fontColor(this.theme().dangerSoftText)
+                      .backgroundColor(this.theme().dangerSoftBg)
+                      .borderRadius(8)
+                      .height(30)
+                      .padding({ left: 12, right: 12 })
+                      .onClick(() => {
+                        this.hostPendingDelete = h;
+                      })
+                  } else if (h.id === this.hostId) {
+                    Text('✓')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(this.theme().accentSoftText)
+                  }
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                .backgroundColor(h.id === this.hostId ? this.theme().accentSoftBg : this.theme().glassCardBg)
+                .borderRadius(14)
+                .border({
+                  width: 1,
+                  color: h.id === this.hostId ? this.theme().accent : this.theme().glassBorder
+                })
+                .onClick(() => {
+                  if (this.hostManageMode) {
+                    return;
+                  }
+                  this.showHostPickerSheet = false;
+                  if (h.id !== this.hostId || this.v2HomeState === 'host-offline') {
+                    this.selectAndConnectHost(h.id, false);
+                  }
+                })
+              }, (h: PairedHostRecord) => `hp_${h.id}_${h.id === this.hostId ? '1' : '0'}_${this.hostManageMode ? 'm' : 'n'}_${this.connectionState}_${this.colorScheme}`)
+            }
+            .width('100%')
+          }
+          .constraintSize({ maxHeight: 300 })
+          .scrollBar(BarState.Off)
+          .width('100%')
+        }
+
+        Row({ space: 10 }) {
+          Button('配对主机')
+            .layoutWeight(1)
+            .height(42)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().buttonPrimaryText)
+            .backgroundColor(this.theme().buttonPrimaryBg)
+            .borderRadius(12)
+            .onClick(() => {
+              this.showHostPickerSheet = false;
+              this.hostManageMode = false;
+              this.showDrawer = false;
+              router.pushUrl({ url: 'pages/PairPage' }).catch(() => {});
+            })
+
+          if (this.v2Hosts.length > 0) {
+            Button(this.hostManageMode ? '完成' : '管理主机')
+              .layoutWeight(1)
+              .height(42)
+              .fontSize(14)
+              .fontColor(this.theme().textPrimary)
+              .backgroundColor(this.theme().glassIconBg)
+              .border({ width: 1, color: this.theme().glassIconBorder })
+              .borderRadius(12)
+              .onClick(() => {
+                this.hostManageMode = !this.hostManageMode;
+              })
+          }
+        }
+        .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+  }
+
+  @Builder
+  private buildV2ContextMenuSheet() {
+    Column({ space: 12 }) {
+        Row({ space: 10 }) {
+          Text(
+            this.contextMenuKind === 'session'
+              ? (this.contextSession ? this.contextSession.title : '会话操作')
+              : (this.contextGroup ? this.contextGroup.name : '分组操作')
+          )
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.theme().textPrimary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
 
-          Row({ space: 6 }) {
-            Circle({ width: 6, height: 6 })
-              .fill(
-                this.connectionState !== 'connected'
-                  ? '#F85149'
-                  : (this.isWorking ? '#3FB950' : '#58A6FF')
-              )
-            Text(
-              this.connectionState !== 'connected'
-                ? '连接断开 · 重连中'
-                : (this.isWorking ? 'Agent 思考中...' : (this.subtitle || '已连接'))
-            )
-              .fontSize(11)
-              .fontColor(this.theme().textMuted)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          this.buildV2CloseCircleButton(() => {
+            this.showContextMenu = false;
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        Column({ space: 8 }) {
+          if (this.contextMenuKind === 'group' && this.contextGroup) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.message_badge_plus'))
+                .fontSize(17)
+                .fontColor([this.theme().accentSoftText])
+              Text('新建会话')
+                .fontSize(15)
+                .fontColor(this.theme().textPrimary)
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(this.theme().glassCardBg)
+            .borderRadius(12)
+            .border({ width: 1, color: this.theme().glassBorder })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              const gid = this.contextGroup ? this.contextGroup.id : V2_DEFAULT_GROUP_ID;
+              this.showContextMenu = false;
+              this.startDraftSession(gid);
+            })
           }
+
+          Row({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.pin'))
+              .fontSize(17)
+              .fontColor([this.theme().textSecondary])
+            Text(
+              this.contextMenuKind === 'session' && this.contextSession
+                ? (this.isDrawerSessionPinned(this.contextSession.key) ? '取消置顶' : '置顶')
+                : (this.contextGroup && this.contextGroup.pinnedOrder > 0 ? '取消置顶' : '置顶')
+            )
+              .fontSize(15)
+              .fontColor(this.theme().textPrimary)
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 14 })
+          .backgroundColor(this.theme().glassCardBg)
+          .borderRadius(12)
+          .border({ width: 1, color: this.theme().glassBorder })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.handleContextTogglePin();
+          })
+
+          if (this.contextMenuKind === 'session' || (this.contextGroup && !this.contextGroup.isDefault)) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.pencil_line'))
+                .fontSize(17)
+                .fontColor([this.theme().textSecondary])
+              Text('重命名')
+                .fontSize(15)
+                .fontColor(this.theme().textPrimary)
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(this.theme().glassCardBg)
+            .borderRadius(12)
+            .border({ width: 1, color: this.theme().glassBorder })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.openContextRenameModal();
+            })
+          }
+
+          if (this.contextMenuKind === 'session' && this.contextSession && this.contextSession.kind === 'agent-chat') {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(17)
+                .fontColor([this.theme().dangerSoftText])
+              Text('删除会话')
+                .fontSize(15)
+                .fontColor(this.theme().dangerSoftText)
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(this.theme().dangerSoftBg)
+            .borderRadius(12)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.showContextMenu = false;
+              this.showDeleteSessionModal = true;
+            })
+          }
+
+          if (this.contextMenuKind === 'group' && this.contextGroup && !this.contextGroup.isDefault) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.trash'))
+                .fontSize(17)
+                .fontColor([this.theme().dangerSoftText])
+              Text('移除分组')
+                .fontSize(15)
+                .fontColor(this.theme().dangerSoftText)
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(this.theme().dangerSoftBg)
+            .borderRadius(12)
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.showContextMenu = false;
+              this.showRemoveGroupModal = true;
+            })
+          }
+        }
+        .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+  }
+
+  @Builder
+  private buildModelSheetContent() {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Column({ space: 2 }) {
+          Text('选择模型')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+          Text(`${this.agentName.length > 0 ? this.agentName : 'Agent'} · 当前使用 ${this.currentModelLabel}`)
+            .fontSize(12)
+            .fontColor(this.theme().textMuted)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        if (this.sessionKind === 'terminal') {
-          Button(this.terminalRawMode ? '对话' : '终端')
-            .fontSize(12)
-            .fontColor(this.theme().purpleSoftText)
-            .backgroundColor(this.theme().purpleSoftBg)
-            .borderRadius(9)
-            .height(30)
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              this.terminalRawMode = !this.terminalRawMode;
-              this.scrollToBottom();
-            })
-        }
+        this.buildV2CloseCircleButton(() => {
+          this.showModelSheet = false;
+        }, !this.switchingModel)
       }
       .width('100%')
-      .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 8, bottom: 10 })
-      .backgroundColor(this.theme().headerBg)
-      .border({ width: { bottom: 1 }, color: this.theme().divider })
 
-      // Body: Loading / Error / Conversation Stream / Raw Terminal View
-      if (this.phase === 'loading') {
+      if (this.loadingModels) {
+        Row({ space: 10 }) {
+          LoadingProgress()
+            .width(20)
+            .height(20)
+            .color(this.theme().accent)
+          Text('正在读取可用模型...')
+            .fontSize(13)
+            .fontColor(this.theme().textMuted)
+        }
+        .width('100%')
+        .padding({ top: 20, bottom: 20 })
+        .justifyContent(FlexAlign.Center)
+      } else if (this.availableModels.length === 0) {
+        Column({ space: 10 }) {
+          Text('当前 Agent 暂未上报可选模型，将使用桌面端默认配置。')
+            .fontSize(13)
+            .fontColor(this.theme().textMuted)
+            .textAlign(TextAlign.Center)
+          Button('刷新列表')
+            .fontSize(13)
+            .fontColor(this.theme().accentSoftText)
+            .backgroundColor(this.theme().accentSoftBg)
+            .borderRadius(10)
+            .height(34)
+            .padding({ left: 14, right: 14 })
+            .onClick(() => {
+              this.loadSessionModels();
+            })
+        }
+        .width('100%')
+        .padding({ top: 16, bottom: 16 })
+        .alignItems(HorizontalAlign.Center)
+      } else {
+        Scroll() {
+          Column({ space: 8 }) {
+            ForEach(this.availableModels, (opt: AgentModelOption) => {
+              Row({ space: 12 }) {
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    Text(opt.label)
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().textPrimary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (opt.isDefault) {
+                      Text('默认')
+                        .fontSize(10)
+                        .fontColor(this.theme().accentSoftText)
+                        .backgroundColor(this.theme().accentSoftBg)
+                        .borderRadius(5)
+                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    }
+                  }
+                  if (opt.detail.length > 0) {
+                    Text(opt.detail)
+                      .fontSize(12)
+                      .fontColor(this.theme().textMuted)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                if (opt.id === this.currentModelId) {
+                  Text('✓')
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.theme().accentSoftText)
+                }
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+              .backgroundColor(opt.id === this.currentModelId ? this.theme().accentSoftBg : this.theme().glassCardBg)
+              .borderRadius(14)
+              .border({
+                width: 1,
+                color: opt.id === this.currentModelId ? this.theme().accent : this.theme().glassBorder
+              })
+              .enabled(!this.switchingModel)
+              .onClick(() => {
+                this.handleSelectModel(opt);
+              })
+            }, (opt: AgentModelOption) => `${opt.id}_${opt.id === this.currentModelId ? '1' : '0'}_${this.colorScheme}`)
+          }
+          .width('100%')
+        }
+        .constraintSize({ maxHeight: 340 })
+        .scrollBar(BarState.Off)
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+  }
+
+  @Builder
+  private buildAttachSheetContent() {
+    Column({ space: 14 }) {
+      Row({ space: 12 }) {
+        Column({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.camera'))
+            .fontSize(28)
+            .fontColor([this.theme().textPrimary])
+          Text('拍照')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().textPrimary)
+        }
+        .layoutWeight(1)
+        .height(104)
+        .backgroundColor(this.theme().glassCardBg)
+        .borderRadius(18)
+        .border({ width: 1, color: this.theme().glassBorder })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .onClick(() => {
+          this.handleTakePhoto();
+        })
+
+        Column({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.picture'))
+            .fontSize(28)
+            .fontColor([this.theme().textPrimary])
+          Text('照片 / 视频')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().textPrimary)
+        }
+        .layoutWeight(1)
+        .height(104)
+        .backgroundColor(this.theme().glassCardBg)
+        .borderRadius(18)
+        .border({ width: 1, color: this.theme().glassBorder })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .onClick(() => {
+          this.handlePickMedia();
+        })
+
+        Column({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.paperclip'))
+            .fontSize(28)
+            .fontColor([this.theme().textPrimary])
+          Text('添加文件')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().textPrimary)
+        }
+        .layoutWeight(1)
+        .height(104)
+        .backgroundColor(this.theme().glassCardBg)
+        .borderRadius(18)
+        .border({ width: 1, color: this.theme().glassBorder })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .onClick(() => {
+          this.handlePickDocuments();
+        })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: Math.max(26, this.navBarHeightVp + 14) })
+  }
+
+  @Builder
+  private buildV2Dialogs() {
+    // 1. Create Group Modal (inside Task Settings -> 选择分组 -> 新建分组)
+    if (this.showCreateGroupModal) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.theme().scrimBg)
+          .onClick(() => {
+            this.showCreateGroupModal = false;
+            this.newGroupError = '';
+          })
+
+        Column({ space: 12 }) {
+          Row() {
+            Text('新建分组')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+            this.buildV2CloseCircleButton(() => {
+              this.showCreateGroupModal = false;
+              this.newGroupError = '';
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          TextInput({ placeholder: '输入分组名称', text: this.newGroupNameInput })
+            .placeholderColor(this.theme().textMuted)
+            .fontColor(this.theme().textPrimary)
+            .fontSize(14)
+            .backgroundColor(this.theme().inputBg)
+            .borderRadius(12)
+            .border({
+              width: 1,
+              color: this.newGroupError.length > 0 ? this.theme().dangerSoftText : this.theme().glassBorder
+            })
+            .height(44)
+            .width('100%')
+            .padding({ left: 12, right: 12 })
+            .onChange((val: string) => {
+              this.newGroupNameInput = val;
+              if (this.newGroupError.length > 0) {
+                this.newGroupError = '';
+              }
+            })
+
+          if (this.newGroupError.length > 0) {
+            Text(this.newGroupError)
+              .fontSize(12)
+              .fontColor(this.theme().dangerSoftText)
+              .width('100%')
+          }
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .backgroundColor(this.theme().buttonSecondaryBg)
+              .borderRadius(12)
+              .onClick(() => {
+                this.showCreateGroupModal = false;
+                this.newGroupError = '';
+              })
+
+            Button('创建并选中')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().buttonPrimaryText)
+              .backgroundColor(this.theme().buttonPrimaryBg)
+              .borderRadius(12)
+              .onClick(() => {
+                this.handleConfirmCreateGroup();
+              })
+          }
+          .width('100%')
+        }
+        .width('86%')
+        .padding(18)
+        .borderRadius(24)
+        .backgroundEffect({
+          radius: 40,
+          saturation: 1.45,
+          brightness: this.theme().isDark ? 1.10 : 1.04,
+          color: this.theme().isDark ? '#D6151C28' : '#E6F9FBFF'
+        })
+        .border({ width: 1, color: this.theme().isDark ? '#3DFFFFFF' : '#EBFFFFFF' })
+        .shadow({
+          radius: 26,
+          color: this.theme().isDark ? '#66000000' : '#240F172A',
+          offsetX: 0,
+          offsetY: 8
+        })
+      }
+      .width('100%')
+      .height('100%')
+    }
+
+    // 2. Rename Session / Group Modal
+    if (this.showRenameModal) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.theme().scrimBg)
+          .onClick(() => {
+            if (!this.isMutatingDrawerItem) {
+              this.showRenameModal = false;
+            }
+          })
+
+        Column({ space: 12 }) {
+          Row() {
+            Text(this.renameTargetKind === 'session' ? '重命名会话' : '重命名分组')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+            this.buildV2CloseCircleButton(() => {
+              this.showRenameModal = false;
+            }, !this.isMutatingDrawerItem)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          TextInput({ placeholder: '输入新名称', text: this.renameInputText })
+            .placeholderColor(this.theme().textMuted)
+            .fontColor(this.theme().textPrimary)
+            .fontSize(14)
+            .backgroundColor(this.theme().inputBg)
+            .borderRadius(12)
+            .border({
+              width: 1,
+              color: this.renameError.length > 0 ? this.theme().dangerSoftText : this.theme().glassBorder
+            })
+            .height(44)
+            .width('100%')
+            .padding({ left: 12, right: 12 })
+            .onChange((val: string) => {
+              this.renameInputText = val;
+              if (this.renameError.length > 0) {
+                this.renameError = '';
+              }
+            })
+
+          if (this.renameError.length > 0) {
+            Text(this.renameError)
+              .fontSize(12)
+              .fontColor(this.theme().dangerSoftText)
+              .width('100%')
+          }
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .backgroundColor(this.theme().buttonSecondaryBg)
+              .borderRadius(12)
+              .enabled(!this.isMutatingDrawerItem)
+              .onClick(() => {
+                this.showRenameModal = false;
+              })
+
+            Button(this.isMutatingDrawerItem ? '保存中...' : '保存')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().buttonPrimaryText)
+              .backgroundColor(this.theme().buttonPrimaryBg)
+              .borderRadius(12)
+              .enabled(!this.isMutatingDrawerItem)
+              .onClick(() => {
+                this.handleConfirmRenameModal();
+              })
+          }
+          .width('100%')
+        }
+        .width('86%')
+        .padding(18)
+        .borderRadius(24)
+        .backgroundEffect({
+          radius: 40,
+          saturation: 1.45,
+          brightness: this.theme().isDark ? 1.10 : 1.04,
+          color: this.theme().isDark ? '#D6151C28' : '#E6F9FBFF'
+        })
+        .border({ width: 1, color: this.theme().isDark ? '#3DFFFFFF' : '#EBFFFFFF' })
+        .shadow({
+          radius: 26,
+          color: this.theme().isDark ? '#66000000' : '#240F172A',
+          offsetX: 0,
+          offsetY: 8
+        })
+      }
+      .width('100%')
+      .height('100%')
+    }
+
+    // 3. Delete Session Confirmation Modal
+    if (this.showDeleteSessionModal && this.contextSession) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.theme().scrimBg)
+          .onClick(() => {
+            if (!this.isMutatingDrawerItem) {
+              this.showDeleteSessionModal = false;
+            }
+          })
+
+        Column({ space: 14 }) {
+          Text('确认删除会话？')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+          Text(`将删除「${this.contextSession.title}」，该操作无法撤销。`)
+            .fontSize(13)
+            .lineHeight(20)
+            .fontColor(this.theme().textSecondary)
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .backgroundColor(this.theme().buttonSecondaryBg)
+              .borderRadius(12)
+              .enabled(!this.isMutatingDrawerItem)
+              .onClick(() => {
+                this.showDeleteSessionModal = false;
+              })
+
+            Button(this.isMutatingDrawerItem ? '删除中...' : '删除')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#DA3633')
+              .borderRadius(12)
+              .enabled(!this.isMutatingDrawerItem)
+              .onClick(() => {
+                this.handleConfirmDeleteSession();
+              })
+          }
+          .width('100%')
+        }
+        .width('84%')
+        .padding(18)
+        .borderRadius(24)
+        .backgroundEffect({
+          radius: 40,
+          saturation: 1.45,
+          brightness: this.theme().isDark ? 1.10 : 1.04,
+          color: this.theme().isDark ? '#D6151C28' : '#E6F9FBFF'
+        })
+        .border({ width: 1, color: this.theme().isDark ? '#3DFFFFFF' : '#EBFFFFFF' })
+        .shadow({
+          radius: 26,
+          color: this.theme().isDark ? '#66000000' : '#240F172A',
+          offsetX: 0,
+          offsetY: 8
+        })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .height('100%')
+    }
+
+    // 4. Remove Group Confirmation Modal
+    if (this.showRemoveGroupModal && this.contextGroup) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.theme().scrimBg)
+          .onClick(() => {
+            this.showRemoveGroupModal = false;
+          })
+
+        Column({ space: 14 }) {
+          Text('移除分组？')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+          Text(`移除「${this.contextGroup.name}」后，分组中的会话仍会保留在「最近」列表。`)
+            .fontSize(13)
+            .lineHeight(20)
+            .fontColor(this.theme().textSecondary)
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .backgroundColor(this.theme().buttonSecondaryBg)
+              .borderRadius(12)
+              .onClick(() => {
+                this.showRemoveGroupModal = false;
+              })
+
+            Button('移除')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#DA3633')
+              .borderRadius(12)
+              .onClick(() => {
+                this.handleConfirmRemoveGroup();
+              })
+          }
+          .width('100%')
+        }
+        .width('84%')
+        .padding(18)
+        .borderRadius(24)
+        .backgroundEffect({
+          radius: 40,
+          saturation: 1.45,
+          brightness: this.theme().isDark ? 1.10 : 1.04,
+          color: this.theme().isDark ? '#D6151C28' : '#E6F9FBFF'
+        })
+        .border({ width: 1, color: this.theme().isDark ? '#3DFFFFFF' : '#EBFFFFFF' })
+        .shadow({
+          radius: 26,
+          color: this.theme().isDark ? '#66000000' : '#240F172A',
+          offsetX: 0,
+          offsetY: 8
+        })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .height('100%')
+    }
+
+    // 5. Remove Paired Host Confirmation Modal
+    if (this.hostPendingDelete !== null) {
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.theme().scrimBg)
+          .onClick(() => {
+            this.hostPendingDelete = null;
+          })
+
+        Column({ space: 14 }) {
+          Text('移除已配对主机？')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+          Text(`移除「${this.hostPendingDelete.name}」后，如需再次访问请重新配对。`)
+            .fontSize(13)
+            .lineHeight(20)
+            .fontColor(this.theme().textSecondary)
+
+          Row({ space: 10 }) {
+            Button('取消')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .backgroundColor(this.theme().buttonSecondaryBg)
+              .borderRadius(12)
+              .onClick(() => {
+                this.hostPendingDelete = null;
+              })
+
+            Button('移除主机')
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#DA3633')
+              .borderRadius(12)
+              .onClick(() => {
+                this.handleConfirmRemoveHost();
+              })
+          }
+          .width('100%')
+        }
+        .width('84%')
+        .padding(18)
+        .borderRadius(24)
+        .backgroundEffect({
+          radius: 40,
+          saturation: 1.45,
+          brightness: this.theme().isDark ? 1.10 : 1.04,
+          color: this.theme().isDark ? '#D6151C28' : '#E6F9FBFF'
+        })
+        .border({ width: 1, color: this.theme().isDark ? '#3DFFFFFF' : '#EBFFFFFF' })
+        .shadow({
+          radius: 26,
+          color: this.theme().isDark ? '#66000000' : '#240F172A',
+          offsetX: 0,
+          offsetY: 8
+        })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .height('100%')
+    }
+  }
+
+  @Builder
+  private buildAddProjectSheetContent() {
+    V2AddProjectSheet({
+      colorScheme: this.colorScheme,
+      navBarHeightVp: this.navBarHeightVp,
+      rpcClient: this.rpcClient,
+      onClose: () => {
+        this.showAddProjectSheet = false;
+      },
+      onProjectAdded: (_addedName: string) => {
+        this.showAddProjectSheet = false;
+        this.refreshV2Workspaces(false);
+      }
+    })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      // Serene HarmonyOS Immersive Light seamless atmospheric backdrop
+      CalmLightBackdrop({ colorScheme: this.colorScheme })
+
+      // Official HarmonyOS 7.0 Navigation with BarStyle.STANDARD + ImmersiveMaterial title bar
+      // Keeps real native uiMaterial.ImmersiveMaterial on header controls while ensuring
+      // scrolling messages NEVER overlap the status bar or title bar.
+      Navigation(this.v2NavStack) {
+        Column() {
+        // Body: Home States OR Conversation View (strictly between header and bottom composer)
+        if (this.v2HomeState !== 'chat') {
+          Column() {
+            this.buildV2HomeStateBody()
+          }
+          .width('100%')
+          .layoutWeight(1)
+        } else if (this.phase === 'loading') {
         Column({ space: 12 }) {
           LoadingProgress()
             .width(34)
@@ -2522,7 +6536,7 @@ struct NativeChatPage {
         .layoutWeight(1)
         .backgroundColor(this.theme().consoleBg)
       } else {
-        // Native Conversational Message Stream
+        // Native Conversational Message Stream (cleanly bounded between title bar & bottom composer)
         List({ space: 12, scroller: this.listScroller }) {
           if (this.sessionKind === 'agent-chat' && this.hasOlder) {
             ListItem() {
@@ -2547,11 +6561,19 @@ struct NativeChatPage {
           if (this.messages.length === 0) {
             ListItem() {
               Column({ space: 8 }) {
-                Text(this.sessionKind === 'agent-chat' ? '开始一段新对话' : '终端已就绪')
+                Text(
+                  this.isDraftSession
+                    ? '新建空白会话'
+                    : (this.sessionKind === 'agent-chat' ? '开始一段新对话' : '终端已就绪')
+                )
                   .fontSize(16)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.theme().textSecondary)
-                Text('在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。')
+                Text(
+                  this.isDraftSession
+                    ? `发送首条消息前，可在顶部切换主机、分组或 Agent（当前：${this.v2HostName} · ${this.resolveCurrentHeaderGroupName()}）。`
+                    : '在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。'
+                )
                   .fontSize(13)
                   .fontColor(this.theme().textMuted)
                   .textAlign(TextAlign.Center)
@@ -2582,15 +6604,16 @@ struct NativeChatPage {
                   .fontColor(this.theme().textMuted)
               }
               .padding({ left: 12, right: 14, top: 8, bottom: 8 })
-              .backgroundColor(this.theme().cardBg)
-              .borderRadius(14)
-              .border({ width: 1, color: this.theme().border })
+              .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+              .borderRadius(16)
+              .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+              .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
             }
           }
         }
         .width('100%')
         .layoutWeight(1)
-        .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
         .onClick(() => {
           if (this.showAttachMenu) {
             this.showAttachMenu = false;
@@ -2598,8 +6621,10 @@ struct NativeChatPage {
         })
       }
 
+      // Bottom Dock (cleanly anchored below message stream inside Column)
+      Column() {
       // Terminal quick-action pills
-      if (this.phase === 'ready' && this.sessionKind === 'terminal') {
+      if (this.v2HomeState === 'chat' && this.phase === 'ready' && this.sessionKind === 'terminal') {
         Scroll() {
           Row({ space: 8 }) {
             this.buildQuickChip('中止 Ctrl+C', 'ctrl-c')
@@ -2608,74 +6633,11 @@ struct NativeChatPage {
             this.buildQuickChip('回车', 'enter')
             this.buildQuickChip('刷新屏幕', 'refresh')
           }
-          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .padding({ left: 12, right: 12, top: 4, bottom: 4 })
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
         .width('100%')
-        .backgroundColor(this.theme().headerBg)
-        .border({ width: { top: 1 }, color: this.theme().divider })
-      }
-
-      // Pending Attachments Tray
-      if (this.pendingAttachments.length > 0) {
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.pendingAttachments, (att: PendingLocalAttachment) => {
-              Row({ space: 8 }) {
-                if (att.isImage) {
-                  Image(att.uri.startsWith('/') ? `file://${att.uri}` : att.uri)
-                    .width(36)
-                    .height(36)
-                    .borderRadius(6)
-                    .objectFit(ImageFit.Cover)
-                } else {
-                  Text('📄')
-                    .fontSize(20)
-                }
-
-                Column({ space: 2 }) {
-                  Text(att.name)
-                    .fontSize(12)
-                    .fontColor(this.theme().textPrimary)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: 130 })
-
-                  if (att.uploading) {
-                    Text(`上传中 ${att.progress}%`)
-                      .fontSize(10)
-                      .fontColor(this.theme().accentSoftText)
-                  } else {
-                    Text(formatFileSize(att.byteLength))
-                      .fontSize(10)
-                      .fontColor(this.theme().textMuted)
-                  }
-                }
-                .alignItems(HorizontalAlign.Start)
-
-                if (!this.isSending) {
-                  Text('✕')
-                    .fontSize(13)
-                    .fontColor(this.theme().textMuted)
-                    .padding({ left: 4, right: 2 })
-                    .onClick(() => {
-                      this.removePendingAttachment(att.id);
-                    })
-                }
-              }
-              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-              .backgroundColor(this.theme().subCardBg)
-              .borderRadius(10)
-              .border({ width: 1, color: this.theme().border })
-            }, (att: PendingLocalAttachment) => `${att.id}_${att.progress}_${att.uploading}_${this.colorScheme}`)
-          }
-          .padding({ left: 12, right: 12, top: 8, bottom: 4 })
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .width('100%')
-        .backgroundColor(this.theme().headerBg)
       }
 
       // Upload / Send Progress Status Strip
@@ -2692,205 +6654,698 @@ struct NativeChatPage {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 4, bottom: 4 })
-        .backgroundColor(this.theme().headerBg)
+        .padding({ left: 16, right: 16, top: 4, bottom: 2 })
       }
 
-      // Bottom Native Composer Bar
-      Row({ space: 8 }) {
-        Button('+')
-          .fontSize(22)
-          .fontColor(this.theme().textPrimary)
-          .backgroundColor(this.theme().buttonSecondaryBg)
-          .borderRadius(20)
-          .width(40)
-          .height(40)
-          .padding(0)
-          .enabled(!this.isSending && this.phase === 'ready')
-          .onClick(() => {
-            this.showAttachMenu = true;
-          })
+      // Floating Huawei System Voice Recognition HUD (shown above pill while holding)
+      if (this.voiceRecording) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Circle({ width: 8, height: 8 })
+              .fill(this.voiceCancelling ? this.theme().dangerSoftText : this.theme().accent)
+            Text(this.voiceCancelling ? '松开手指，取消发送' : '华为系统语音识别 · 正在聆听')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.voiceCancelling ? this.theme().dangerSoftText : this.theme().textMuted)
+              .layoutWeight(1)
+          }
+          .width('100%')
 
-        TextArea({
-          placeholder: this.sessionKind === 'terminal' ? '输入指令或消息发送给终端...' : '发消息给 Agent...',
-          text: this.inputText
+          Text(this.voiceTranscript.length > 0 ? this.voiceTranscript : '请开始说话...')
+            .fontSize(15)
+            .lineHeight(22)
+            .fontColor(this.voiceTranscript.length > 0 ? this.theme().textPrimary : this.theme().textMuted)
+            .width('100%')
+
+          Text(this.voiceCancelling ? '已上滑至取消区域' : '松开发送 · 上滑取消')
+            .fontSize(11)
+            .fontWeight(this.voiceCancelling ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.voiceCancelling ? this.theme().dangerSoftText : this.theme().textMuted)
+            .width('100%')
+        }
+        .width('94%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .margin({ bottom: 8 })
+        .borderRadius(20)
+        .backgroundEffect({
+          radius: 40,
+          saturation: 1.45,
+          brightness: this.theme().isDark ? 1.10 : 1.05,
+          color: this.voiceCancelling
+            ? (this.theme().isDark ? '#CC3A181C' : '#E6FDECEC')
+            : (this.theme().isDark ? '#CC161E2B' : '#E0F8FAFF')
         })
-          .placeholderColor(this.theme().textMuted)
-          .fontColor(this.theme().textPrimary)
-          .fontSize(15)
-          .backgroundColor(this.theme().inputBg)
-          .borderRadius(18)
-          .border({ width: 1, color: this.theme().border })
-          .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-          .constraintSize({ minHeight: 40, maxHeight: 112 })
-          .layoutWeight(1)
-          .onChange((val: string) => {
-            this.inputText = val;
-          })
+        .border({
+          width: 1,
+          color: this.voiceCancelling
+            ? this.theme().dangerSoftText
+            : (this.theme().isDark ? '#3DFFFFFF' : '#EBFFFFFF')
+        })
+        .shadow({
+          radius: 22,
+          color: this.theme().isDark ? '#55000000' : '#1E0F172A',
+          offsetX: 0,
+          offsetY: 6
+        })
+      }
 
-        if (
-          this.sessionKind === 'agent-chat' &&
-          this.isWorking &&
-          this.inputText.trim().length === 0 &&
-          this.pendingAttachments.length === 0
-        ) {
-          Button('停止')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#DA3633')
-            .borderRadius(18)
-            .height(40)
-            .padding({ left: 16, right: 16 })
+      // WorkBuddy-style Floating Bottom Composer (Text Card / Voice Hold Pill)
+      if (this.v2HomeState === 'chat') {
+      Column() {
+        if (this.voiceMode) {
+          // Pending Attachments Tray above Voice Pill when present
+          if (this.pendingAttachments.length > 0) {
+            Scroll() {
+              Row({ space: 8 }) {
+                ForEach(this.pendingAttachments, (att: PendingLocalAttachment) => {
+                  Row({ space: 8 }) {
+                    if (att.isImage) {
+                      Image(att.uri.startsWith('/') ? `file://${att.uri}` : att.uri)
+                        .width(34)
+                        .height(34)
+                        .borderRadius(6)
+                        .objectFit(ImageFit.Cover)
+                    } else {
+                      SymbolGlyph($r('sys.symbol.paperclip'))
+                        .fontSize(16)
+                        .fontColor([this.theme().textSecondary])
+                    }
+                    Column({ space: 2 }) {
+                      Text(att.name)
+                        .fontSize(12)
+                        .fontColor(this.theme().textPrimary)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ maxWidth: 130 })
+                      Text(att.uploading ? `上传中 ${att.progress}%` : formatFileSize(att.byteLength))
+                        .fontSize(10)
+                        .fontColor(att.uploading ? this.theme().accentSoftText : this.theme().textMuted)
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    if (!this.isSending) {
+                      Text('✕')
+                        .fontSize(13)
+                        .fontColor(this.theme().textMuted)
+                        .padding({ left: 4, right: 2 })
+                        .onClick(() => {
+                          this.removePendingAttachment(att.id);
+                        })
+                    }
+                  }
+                  .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                  .backgroundColor(this.theme().subCardBg)
+                  .borderRadius(10)
+                  .border({ width: 1, color: this.theme().border })
+                }, (att: PendingLocalAttachment) => `v_${att.id}_${att.progress}_${att.uploading}_${this.colorScheme}`)
+              }
+              .padding({ bottom: 8 })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
+
+          // Voice Hold Pill (Keyboard | 按住说话 | +)
+          Row({ space: 6 }) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.keyboard'))
+                .fontSize(21)
+                .fontColor([this.theme().textPrimary])
+            }
+            .width(38)
+            .height(38)
+            .backgroundColor(Color.Transparent)
+            .enabled(!this.voiceRecording)
             .onClick(() => {
-              this.handleCancelTurn();
+              this.voiceMode = false;
             })
+
+            Row() {
+              Text(this.voiceCancelling ? '松开取消' : (this.voiceRecording ? '松开发送' : '按住说话'))
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(
+                  this.voiceCancelling
+                    ? this.theme().dangerSoftText
+                    : (this.voiceRecording ? this.theme().accentSoftText : this.theme().textPrimary)
+                )
+            }
+            .layoutWeight(1)
+            .height(44)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .borderRadius(22)
+            .onTouch((event: TouchEvent) => {
+              this.handleVoiceButtonTouch(event);
+            })
+
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.plus'))
+                .fontSize(21)
+                .fontColor([this.theme().textPrimary])
+            }
+            .width(38)
+            .height(38)
+            .backgroundColor(Color.Transparent)
+            .enabled(!this.isSending && this.phase === 'ready' && !this.voiceRecording)
+            .onClick(() => {
+              this.showAttachMenu = true;
+            })
+          }
+          .width('100%')
+          .height(54)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(28)
+          .backgroundEffect(
+            this.voiceCancelling
+              ? {
+                radius: 42,
+                saturation: 1.65,
+                brightness: this.theme().isDark ? 1.12 : 1.05,
+                color: this.theme().isDark ? '#B83A181C' : '#CCFDECEC'
+              }
+              : (this.voiceRecording
+                ? {
+                  radius: 42,
+                  saturation: 1.75,
+                  brightness: this.theme().isDark ? 1.14 : 1.06,
+                  color: this.theme().isDark ? '#B8152B4A' : '#CCE6F0FF'
+                }
+                : ImmersiveMaterialHelper.composerGlassEffect(this.theme().isDark))
+          )
+          .border({
+            width: 1,
+            color: this.voiceCancelling
+              ? this.theme().dangerSoftText
+              : (this.voiceRecording ? this.theme().accent : ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark))
+          })
+          .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
+          .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, true))
+          .alignItems(VerticalAlign.Center)
         } else {
-          Button(this.isSending ? '...' : '发送')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
-            .backgroundColor(
-              (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0) && !this.isSending
-                ? this.theme().accent
-                : (this.theme().isDark ? '#253041' : '#B8C4D4')
-            )
-            .borderRadius(18)
-            .height(40)
-            .padding({ left: 16, right: 16 })
-            .enabled(
-              this.phase === 'ready' &&
-              !this.isSending &&
-              (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0)
-            )
-            .onClick(() => {
-              this.handleSend();
+          // WorkBuddy Text Input Floating Card
+          Column({ space: 6 }) {
+            // Pending Attachments Tray embedded inside card
+            if (this.pendingAttachments.length > 0) {
+              Scroll() {
+                Row({ space: 8 }) {
+                  ForEach(this.pendingAttachments, (att: PendingLocalAttachment) => {
+                    Row({ space: 8 }) {
+                      if (att.isImage) {
+                        Image(att.uri.startsWith('/') ? `file://${att.uri}` : att.uri)
+                          .width(34)
+                          .height(34)
+                          .borderRadius(6)
+                          .objectFit(ImageFit.Cover)
+                      } else {
+                        SymbolGlyph($r('sys.symbol.paperclip'))
+                          .fontSize(16)
+                          .fontColor([this.theme().textSecondary])
+                      }
+
+                      Column({ space: 2 }) {
+                        Text(att.name)
+                          .fontSize(12)
+                          .fontColor(this.theme().textPrimary)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .constraintSize({ maxWidth: 130 })
+
+                        if (att.uploading) {
+                          Text(`上传中 ${att.progress}%`)
+                            .fontSize(10)
+                            .fontColor(this.theme().accentSoftText)
+                        } else {
+                          Text(formatFileSize(att.byteLength))
+                            .fontSize(10)
+                            .fontColor(this.theme().textMuted)
+                        }
+                      }
+                      .alignItems(HorizontalAlign.Start)
+
+                      if (!this.isSending) {
+                        Text('✕')
+                          .fontSize(13)
+                          .fontColor(this.theme().textMuted)
+                          .padding({ left: 4, right: 2 })
+                          .onClick(() => {
+                            this.removePendingAttachment(att.id);
+                          })
+                      }
+                    }
+                    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+                    .backgroundColor(this.theme().subCardBg)
+                    .borderRadius(10)
+                    .border({ width: 1, color: this.theme().border })
+                  }, (att: PendingLocalAttachment) => `${att.id}_${att.progress}_${att.uploading}_${this.colorScheme}`)
+                }
+                .padding({ bottom: 4 })
+              }
+              .scrollable(ScrollDirection.Horizontal)
+              .scrollBar(BarState.Off)
+              .width('100%')
+            }
+
+            // Borderless multi-line text input
+            TextArea({
+              placeholder: this.sessionKind === 'terminal' ? '输入终端指令...' : '发消息...',
+              text: this.inputText
             })
+              .placeholderColor(this.theme().textMuted)
+              .fontColor(this.theme().textPrimary)
+              .fontSize(16)
+              .lineHeight(23)
+              .backgroundColor(Color.Transparent)
+              .padding({ left: 2, right: 2, top: 2, bottom: 4 })
+              .constraintSize({ minHeight: 38, maxHeight: 112 })
+              .width('100%')
+              .onChange((val: string) => {
+                this.inputText = val;
+              })
+
+            // Bottom Toolbar: [Voice] [⚡ Model ⌄]   [+] [Send/Stop Circle]
+            Row({ space: 6 }) {
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.wave_3_left'))
+                  .fontSize(20)
+                  .fontColor([this.theme().textPrimary])
+                  .rotate({ angle: 180 })
+              }
+              .width(34)
+              .height(34)
+              .backgroundColor(Color.Transparent)
+              .enabled(!this.isSending && this.phase === 'ready')
+              .onClick(() => {
+                this.showAttachMenu = false;
+                this.voiceMode = true;
+              })
+
+              if (this.sessionKind === 'agent-chat') {
+                Row({ space: 5 }) {
+                  SymbolGlyph($r('sys.symbol.bolt'))
+                    .fontSize(15)
+                    .fontColor([this.theme().textPrimary])
+                  Text(this.switchingModel ? '切换中...' : this.currentModelLabel)
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.theme().textPrimary)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 144 })
+                  SymbolGlyph($r('sys.symbol.chevron_down'))
+                    .fontSize(13)
+                    .fontColor([this.theme().textMuted])
+                }
+                .height(32)
+                .padding({ left: 8, right: 10 })
+                .borderRadius(16)
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  this.openModelPicker();
+                })
+              }
+
+              Blank()
+
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.plus'))
+                  .fontSize(21)
+                  .fontColor([this.theme().textPrimary])
+              }
+              .width(34)
+              .height(34)
+              .backgroundColor(Color.Transparent)
+              .enabled(!this.isSending && this.phase === 'ready')
+              .onClick(() => {
+                this.showAttachMenu = true;
+              })
+
+              if (
+                this.sessionKind === 'agent-chat' &&
+                this.isWorking &&
+                this.inputText.trim().length === 0 &&
+                this.pendingAttachments.length === 0
+              ) {
+                Button({ type: ButtonType.Circle }) {
+                  Row()
+                    .width(10)
+                    .height(10)
+                    .borderRadius(2.5)
+                    .backgroundColor('#FFFFFF')
+                }
+                .width(36)
+                .height(36)
+                .backgroundColor('#DA3633')
+                .onClick(() => {
+                  this.handleCancelTurn();
+                })
+              } else {
+                Button({ type: ButtonType.Circle }) {
+                  if (this.isSending) {
+                    LoadingProgress()
+                      .width(16)
+                      .height(16)
+                      .color(this.theme().buttonPrimaryText)
+                  } else {
+                    SymbolGlyph($r('sys.symbol.paperplane_fill'))
+                      .fontSize(17)
+                      .fontColor([
+                        (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0) && !this.isSending
+                          ? this.theme().buttonPrimaryText
+                          : '#FFFFFF'
+                      ])
+                  }
+                }
+                .width(36)
+                .height(36)
+                .backgroundColor(
+                  (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0) && !this.isSending
+                    ? this.theme().buttonPrimaryBg
+                    : (this.theme().isDark ? '#253041' : '#C9D1D9')
+                )
+                .enabled(
+                  this.phase === 'ready' &&
+                  !this.isSending &&
+                  (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0)
+                )
+                .onClick(() => {
+                  this.handleSend();
+                })
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+          .borderRadius(26)
+          .backgroundEffect(ImmersiveMaterialHelper.composerGlassEffect(this.theme().isDark))
+          .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+          .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
+          .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, true))
         }
       }
       .width('100%')
       .padding({
-        left: 10,
-        right: 10,
-        top: 8,
-        bottom: this.keyboardVisible ? 10 : Math.max(12, this.navBarHeightVp)
+        left: 12,
+        right: 12,
+        top: 6,
+        bottom: this.keyboardVisible ? 8 : Math.max(12, this.navBarHeightVp + 4)
       })
-      .backgroundColor(this.theme().headerBg)
-      .border({ width: { top: 1 }, color: this.theme().divider })
-      .alignItems(VerticalAlign.Bottom)
+      }
       }
       .width('100%')
-      .height('100%')
-      .backgroundColor(this.theme().pageBg)
-
-      // WorkBuddy-style Floating Bottom Attachment Sheet (拍照 / 照片视频 / 添加文件)
-      if (this.showAttachMenu) {
-        Stack({ alignContent: Alignment.Bottom }) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor(this.theme().scrimBg)
-            .onClick(() => {
-              this.showAttachMenu = false;
-            })
-
-          Column() {
-            Row({ space: 12 }) {
-              // 1. 拍照
-              Column({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.camera'))
-                  .fontSize(28)
-                  .fontColor([this.theme().textPrimary])
-                Text('拍照')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-              }
-              .layoutWeight(1)
-              .height(104)
-              .backgroundColor(this.theme().sheetTileBg)
-              .borderRadius(18)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
-              .onClick(() => {
-                this.handleTakePhoto();
-              })
-
-              // 2. 照片 / 视频
-              Column({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.picture'))
-                  .fontSize(28)
-                  .fontColor([this.theme().textPrimary])
-                Text('照片 / 视频')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-              }
-              .layoutWeight(1)
-              .height(104)
-              .backgroundColor(this.theme().sheetTileBg)
-              .borderRadius(18)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
-              .onClick(() => {
-                this.handlePickMedia();
-              })
-
-              // 3. 添加文件
-              Column({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.paperclip'))
-                  .fontSize(28)
-                  .fontColor([this.theme().textPrimary])
-                Text('添加文件')
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-              }
-              .layoutWeight(1)
-              .height(104)
-              .backgroundColor(this.theme().sheetTileBg)
-              .borderRadius(18)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
-              .onClick(() => {
-                this.handlePickDocuments();
-              })
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 20, bottom: Math.max(28, this.navBarHeightVp + 12) })
-          .backgroundColor(this.theme().sheetBg)
-          .borderRadius({ topLeft: 24, topRight: 24 })
         }
         .width('100%')
         .height('100%')
       }
+      .mode(NavigationMode.Stack)
+      .titleMode(NavigationTitleMode.Mini)
+      .hideBackButton(true)
+      .title(
+        { builder: this.buildV2Header(), height: this.statusBarHeightVp + 66 },
+        {
+          barStyle: BarStyle.STANDARD,
+          backgroundColor: Color.Transparent,
+          paddingStart: LengthMetrics.vp(0),
+          paddingEnd: LengthMetrics.vp(0),
+          systemMaterial: ImmersiveMaterialHelper.floatingButton(this.theme().isDark)
+        }
+      )
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
 
-      // Full-screen Image Preview Lightbox
-      if (this.fullScreenImageUri.length > 0) {
-        Stack({ alignContent: Alignment.TopEnd }) {
-          Image(this.fullScreenImageUri)
+      // Left-edge right-swipe detector to open V2 drawer smoothly
+      if (!this.showDrawer) {
+        Column()
+          .width(16)
+          .height('78%')
+          .position({ x: 0, y: this.statusBarHeightVp + 74 })
+          .backgroundColor(Color.Transparent)
+          .gesture(
+            PanGesture({ direction: PanDirection.Right, distance: 12 })
+              .onActionEnd((event: GestureEvent) => {
+                if (event.offsetX > 44) {
+                  this.showDrawer = true;
+                }
+              })
+          )
+      }
+
+      // Native HarmonyOS 7.0 ImmersiveMaterial bindSheet anchors (Real native 沉浸光感 semi-modals!)
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showTaskSettingsSheet, this.buildV2TaskSettingsSheet(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark),
+          onDisappear: () => {
+            this.taskSheetView = 'main';
+            this.newGroupError = '';
+          }
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showHostPickerSheet, this.buildV2HostPickerSheet(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark),
+          onDisappear: () => {
+            this.hostManageMode = false;
+          }
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showContextMenu, this.buildV2ContextMenuSheet(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showModelSheet, this.buildModelSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showAttachMenu, this.buildAttachSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showAddProjectSheet, this.buildAddProjectSheetContent(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      // V2 Slide-Over Drawer
+      if (this.showDrawer) {
+        this.buildV2DrawerOverlay()
+      }
+
+      // V2 Dialogs (Create Group, Rename, Confirmations)
+      this.buildV2Dialogs()
+
+      // Full-screen Interactive Image Viewer Lightbox (Pinch zoom, double-tap zoom, pan, tap to close)
+      if (this.isImageLightboxOpen()) {
+        Stack({ alignContent: Alignment.Top }) {
+          Column()
             .width('100%')
             .height('100%')
-            .objectFit(ImageFit.Contain)
-            .backgroundColor('#F0000000')
+            .backgroundColor('#F2060A12')
             .onClick(() => {
-              this.fullScreenImageUri = '';
+              this.closeImageViewer();
             })
 
-          Button('✕')
-            .fontSize(18)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#66000000')
-            .borderRadius(18)
+          if (this.fullScreenImageLoading) {
+            Column({ space: 12 }) {
+              LoadingProgress()
+                .width(36)
+                .height(36)
+                .color('#FFFFFF')
+              Text('正在加载原图...')
+                .fontSize(14)
+                .fontColor('#D0D8E8')
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+          } else if (this.fullScreenImageError.length > 0) {
+            Column({ space: 14 }) {
+              SymbolGlyph($r('sys.symbol.picture'))
+                .fontSize(38)
+                .fontColor(['#8B98B0'])
+              Text(this.fullScreenImageError)
+                .fontSize(13.5)
+                .fontColor('#E2E8F0')
+                .textAlign(TextAlign.Center)
+                .padding({ left: 28, right: 28 })
+              Row({ space: 12 }) {
+                Button('重试')
+                  .height(38)
+                  .fontSize(13.5)
+                  .fontColor('#FFFFFF')
+                  .backgroundColor(this.theme().accent)
+                  .borderRadius(19)
+                  .padding({ left: 22, right: 22 })
+                  .onClick(() => {
+                    this.openImageViewer(this.fullScreenImageRawUrl, '', this.fullScreenImageTitle);
+                  })
+                Button('关闭')
+                  .height(38)
+                  .fontSize(13.5)
+                  .fontColor('#E2E8F0')
+                  .backgroundColor('#33FFFFFF')
+                  .borderRadius(19)
+                  .padding({ left: 22, right: 22 })
+                  .onClick(() => {
+                    this.closeImageViewer();
+                  })
+              }
+            }
+            .width('100%')
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+          } else {
+            Stack({ alignContent: Alignment.Center }) {
+              Image(this.fullScreenImageUri)
+                .width('100%')
+                .height('100%')
+                .objectFit(ImageFit.Contain)
+                .scale({ x: this.lightboxScale, y: this.lightboxScale })
+                .translate({ x: this.lightboxOffsetX, y: this.lightboxOffsetY })
+            }
+            .width('100%')
+            .height('100%')
+            .clip(true)
+            .gesture(
+              GestureGroup(GestureMode.Parallel,
+                TapGesture({ count: 2 })
+                  .onAction(() => {
+                    if (this.lightboxScale > 1.15) {
+                      this.lightboxScale = 1;
+                      this.lightboxOffsetX = 0;
+                      this.lightboxOffsetY = 0;
+                    } else {
+                      this.lightboxScale = 2.2;
+                    }
+                  }),
+                TapGesture({ count: 1 })
+                  .onAction(() => {
+                    if (this.lightboxScale <= 1.05) {
+                      this.closeImageViewer();
+                    }
+                  }),
+                PinchGesture({ fingers: 2 })
+                  .onActionStart(() => {
+                    this.lightboxPinchStartScale = this.lightboxScale;
+                  })
+                  .onActionUpdate((event: GestureEvent) => {
+                    const nextScale = Math.max(1, Math.min(4, this.lightboxPinchStartScale * event.scale));
+                    this.lightboxScale = nextScale;
+                    if (nextScale <= 1.02) {
+                      this.lightboxOffsetX = 0;
+                      this.lightboxOffsetY = 0;
+                    }
+                  }),
+                PanGesture({ fingers: 1, distance: 6 })
+                  .onActionStart(() => {
+                    this.lightboxPanStartX = this.lightboxOffsetX;
+                    this.lightboxPanStartY = this.lightboxOffsetY;
+                  })
+                  .onActionUpdate((event: GestureEvent) => {
+                    if (this.lightboxScale > 1.05) {
+                      const limit = (this.lightboxScale - 1) * 180;
+                      this.lightboxOffsetX = Math.max(-limit, Math.min(limit, this.lightboxPanStartX + event.offsetX));
+                      this.lightboxOffsetY = Math.max(-limit, Math.min(limit, this.lightboxPanStartY + event.offsetY));
+                    }
+                  })
+              )
+            )
+          }
+
+          // Top Frosted Glass Viewer Bar (Title + Scale indicator + Circular Close)
+          Row({ space: 10 }) {
+            Text(this.fullScreenImageTitle.length > 0 ? this.fullScreenImageTitle : '图片查看')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            if (this.lightboxScale > 1.05) {
+              Text(`${this.lightboxScale.toFixed(1)}x`)
+                .fontSize(12)
+                .fontColor('#D0E2FF')
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .backgroundColor('#33FFFFFF')
+                .borderRadius(10)
+                .onClick(() => {
+                  this.lightboxScale = 1;
+                  this.lightboxOffsetX = 0;
+                  this.lightboxOffsetY = 0;
+                })
+            }
+
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(16)
+                .fontColor(['#FFFFFF'])
+            }
             .width(36)
             .height(36)
-            .padding(0)
-            .margin({ top: this.statusBarHeightVp + 12, right: 16 })
-            .onClick(() => {
-              this.fullScreenImageUri = '';
+            .backgroundColor(Color.Transparent)
+            .backgroundEffect({
+              radius: 26,
+              saturation: 1.5,
+              brightness: 1.1,
+              color: '#4D1A2233'
             })
+            .border({ width: 1, color: '#40FFFFFF' })
+            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
+            .onClick(() => {
+              this.closeImageViewer();
+            })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: this.statusBarHeightVp + 10, bottom: 10 })
+          .linearGradient({
+            angle: 180,
+            colors: [['#99000000', 0.0], ['#00000000', 1.0]]
+          })
+          .alignItems(VerticalAlign.Center)
         }
         .width('100%')
         .height('100%')

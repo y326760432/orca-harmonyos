@@ -1,7 +1,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
 
-export type FilePreviewKind = 'markdown' | 'html' | 'code' | 'web';
+export type FilePreviewKind = 'markdown' | 'html' | 'code' | 'web' | 'image';
 
 export interface ParsedFileLink {
   rawUrl: string;
@@ -22,6 +22,12 @@ export interface LoadedPreviewFile {
   truncated: boolean;
   byteLength: number;
   errorMessage: string;
+}
+
+export interface PreloadedHtmlAsset {
+  virtualPath: string;
+  mimeType: string;
+  content: string;
 }
 
 const MARKDOWN_EXTS: string[] = ['md', 'mdx', 'markdown', 'mkd'];
@@ -61,8 +67,11 @@ const EXTENSIONLESS_TEXT_NAMES: string[] = [
   'hosts'
 ];
 
+const IMAGE_PREVIEW_EXTS: string[] = [
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'heic', 'heif', 'avif', 'tiff', 'tif'
+];
+
 const BINARY_EXTS: string[] = [
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'heic', 'avif',
   'mp4', 'mov', 'avi', 'mkv', 'webm', 'mp3', 'wav', 'flac', 'aac', 'ogg',
   'zip', 'tar', 'gz', 'bz2', 'xz', '7z', 'rar', 'hap', 'hsp', 'har', 'apk', 'ipa', 'dmg', 'exe', 'dll', 'so', 'dylib', 'wasm',
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'p12', 'cer', 'p7b', 'keystore', 'jks',
@@ -258,7 +267,10 @@ export class FilePreviewService {
     let previewKind: FilePreviewKind = 'code';
     let supported = false;
 
-    if (MARKDOWN_EXTS.includes(ext)) {
+    if (IMAGE_PREVIEW_EXTS.includes(ext)) {
+      previewKind = 'image';
+      supported = true;
+    } else if (MARKDOWN_EXTS.includes(ext)) {
       previewKind = 'markdown';
       supported = true;
     } else if (HTML_EXTS.includes(ext)) {
@@ -527,5 +539,159 @@ export class FilePreviewService {
         ? `无法读取该文件：${lastError}`
         : '文件不存在、不在当前工作区授权范围内，或为二进制文件'
     };
+  }
+
+  private static normalizeVirtualSegments(rawPath: string): string {
+    const normalized = FilePreviewService.normalizeSlashes(rawPath).trim();
+    const parts = normalized.split('/');
+    const stack: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      if (seg.length === 0 || seg === '.') {
+        continue;
+      }
+      if (seg === '..') {
+        if (stack.length > 0) {
+          stack.pop();
+        }
+        continue;
+      }
+      stack.push(seg);
+    }
+    return stack.join('/');
+  }
+
+  private static resolveRelativePathFromDir(baseDir: string, refPath: string): string {
+    const cleanRef = FilePreviewService.normalizeSlashes(refPath).trim();
+    if (cleanRef.startsWith('/')) {
+      return FilePreviewService.normalizeVirtualSegments(cleanRef);
+    }
+    const combined = baseDir.length > 0 ? `${baseDir}/${cleanRef}` : cleanRef;
+    return FilePreviewService.normalizeVirtualSegments(combined);
+  }
+
+  private static mimeTypeForAssetExt(ext: string): string {
+    if (ext === 'css') {
+      return 'text/css';
+    }
+    if (ext === 'js' || ext === 'mjs' || ext === 'cjs') {
+      return 'application/javascript';
+    }
+    if (ext === 'json') {
+      return 'application/json';
+    }
+    if (ext === 'svg') {
+      return 'image/svg+xml';
+    }
+    if (ext === 'html' || ext === 'htm' || ext === 'xhtml') {
+      return 'text/html';
+    }
+    if (ext === 'xml') {
+      return 'application/xml';
+    }
+    return 'text/plain';
+  }
+
+  private static extractLocalAssetRefs(html: string): string[] {
+    const refs: string[] = [];
+    const seen: Set<string> = new Set();
+    const attrRegex = /<(?:link|script)\b[^>]*?\b(?:href|src)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))/gi;
+    let match: RegExpExecArray | null = attrRegex.exec(html);
+    while (match !== null) {
+      const rawRef = (match[1] || match[2] || match[3] || '').trim();
+      if (rawRef.length > 0) {
+        const lower = rawRef.toLowerCase();
+        const isExternal =
+          lower.startsWith('http://') ||
+          lower.startsWith('https://') ||
+          lower.startsWith('//') ||
+          lower.startsWith('data:') ||
+          lower.startsWith('blob:') ||
+          lower.startsWith('javascript:') ||
+          lower.startsWith('mailto:') ||
+          lower.startsWith('#');
+        if (!isExternal) {
+          const cleanRef = safeDecodeUri(rawRef.split('#')[0].split('?')[0].trim());
+          const ext = FilePreviewService.extractExtension(cleanRef);
+          const isLoadableTextAsset =
+            ext === 'css' ||
+            ext === 'js' ||
+            ext === 'mjs' ||
+            ext === 'cjs' ||
+            ext === 'json' ||
+            ext === 'svg' ||
+            ext === 'txt' ||
+            ext === 'xml';
+          if (cleanRef.length > 0 && isLoadableTextAsset && !seen.has(cleanRef)) {
+            seen.add(cleanRef);
+            refs.push(cleanRef);
+            if (refs.length >= 16) {
+              break;
+            }
+          }
+        }
+      }
+      match = attrRegex.exec(html);
+    }
+    return refs;
+  }
+
+  /**
+   * Preloads local relative CSS/JS/JSON/SVG assets referenced by an HTML file so ArkWeb's
+   * `onInterceptRequest` can serve multi-file local HTML pages (such as `prototype/index.html`).
+   */
+  static async loadHtmlRelativeAssets(
+    rpc: OrcaRpcClient,
+    worktreeSelector: string,
+    worktreePath: string,
+    htmlResolvedPath: string,
+    htmlContent: string,
+    sessionId: string = ''
+  ): Promise<Map<string, PreloadedHtmlAsset>> {
+    const assetMap: Map<string, PreloadedHtmlAsset> = new Map();
+    const refs = FilePreviewService.extractLocalAssetRefs(htmlContent);
+    if (refs.length === 0) {
+      return assetMap;
+    }
+
+    const normHtmlPath = FilePreviewService.normalizeSlashes(htmlResolvedPath).trim();
+    const lastSlash = normHtmlPath.lastIndexOf('/');
+    const baseHostDir = lastSlash >= 0 ? normHtmlPath.slice(0, lastSlash) : '';
+    const relHtmlPath = FilePreviewService.computeRelativePath(normHtmlPath, worktreePath) || normHtmlPath;
+    const relLastSlash = relHtmlPath.lastIndexOf('/');
+    const baseVirtualDir = relLastSlash >= 0
+      ? FilePreviewService.normalizeVirtualSegments(relHtmlPath.slice(0, relLastSlash))
+      : '';
+
+    const tasks: Promise<void>[] = [];
+    for (let i = 0; i < refs.length; i++) {
+      const ref = refs[i];
+      const virtualPath = FilePreviewService.resolveRelativePathFromDir(baseVirtualDir, ref);
+      const targetHostPath = baseHostDir.length > 0 && !ref.startsWith('/')
+        ? `${baseHostDir}/${ref}`
+        : ref;
+      const ext = FilePreviewService.extractExtension(ref);
+      const mimeType = FilePreviewService.mimeTypeForAssetExt(ext);
+      const parsedRef = FilePreviewService.parseLink(targetHostPath, ref, worktreePath);
+
+      tasks.push(
+        FilePreviewService.loadRemoteFileContent(rpc, worktreeSelector, worktreePath, parsedRef, sessionId)
+          .then((res: LoadedPreviewFile) => {
+            if (res.ok && virtualPath.length > 0) {
+              assetMap.set(virtualPath, {
+                virtualPath,
+                mimeType,
+                content: res.content
+              });
+            }
+          })
+          .catch(() => {
+            // Optional sub-resource: skip silently if missing
+          })
+      );
+    }
+
+    await Promise.all(tasks);
+    return assetMap;
   }
 }

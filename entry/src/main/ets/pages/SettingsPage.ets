@@ -1,8 +1,10 @@
-import { promptAction, router } from '@kit.ArkUI';
+import { LengthMetrics, promptAction, router } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { HostStore } from '../storage/HostStore';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import { applyWindowThemeForContext, getTheme, ThemePalette } from '../theme/AppTheme';
+import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
+import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 
 @Entry
 @Component
@@ -15,6 +17,7 @@ struct SettingsPage {
   @State bgKeepAliveEnabled: boolean = true;
   @State systemNotifyGranted: boolean = false;
   @State notifyStatusHint: string = '';
+  private navStack: NavPathStack = new NavPathStack();
 
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
@@ -117,247 +120,293 @@ struct SettingsPage {
     }
   }
 
-  build() {
-    Column() {
-      Row() {
-        Button('返回')
-          .fontSize(14)
-          .fontColor(this.theme().textSecondary)
-          .backgroundColor(this.theme().buttonSecondaryBg)
-          .borderRadius(10)
-          .height(36)
-          .padding({ left: 14, right: 14 })
-          .onClick(() => {
-            router.back();
-          })
-
-        Text('设置')
+  @Builder
+  private buildTopBar() {
+    Row({ space: 10 }) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.chevron_left'))
           .fontSize(18)
+          .fontColor([this.theme().textPrimary])
+      }
+      .width(40)
+      .height(40)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+      .onClick(() => {
+        router.back();
+      })
+
+      Row({ space: 8 }) {
+        SymbolGlyph($r('sys.symbol.gearshape'))
+          .fontSize(16)
+          .fontColor([this.theme().accentSoftText])
+        Text('设置')
+          .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.theme().textPrimary)
-          .margin({ left: 14 })
-
-        Blank()
       }
-      .width('100%')
-      .padding({ left: 16, right: 16, top: this.statusBarHeightVp + 10, bottom: 16 })
+      .height(40)
+      .padding({ left: 16, right: 18 })
+      .borderRadius(20)
+      .backgroundColor(Color.Transparent)
+      .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+      .alignItems(VerticalAlign.Center)
 
-      Scroll() {
-        Column({ space: 14 }) {
-          // Appearance
-          Column({ space: 10 }) {
-            Text('外观主题')
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.theme().textPrimary)
+      Blank()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+  }
 
-            Row({ space: 10 }) {
-              Button('深色模式')
-                .layoutWeight(1)
-                .height(40)
-                .fontSize(14)
-                .fontColor(this.colorScheme === 'dark' ? this.theme().buttonPrimaryText : this.theme().textSecondary)
-                .backgroundColor(this.colorScheme === 'dark' ? this.theme().buttonPrimaryBg : this.theme().buttonSecondaryBg)
-                .borderRadius(10)
-                .onClick(() => {
-                  this.toggleScheme('dark');
-                })
+  build() {
+    Stack() {
+      // Unified HarmonyOS Immersive Light seamless atmospheric backdrop
+      CalmLightBackdrop({ colorScheme: this.colorScheme })
 
-              Button('浅色模式')
-                .layoutWeight(1)
-                .height(40)
-                .fontSize(14)
-                .fontColor(this.colorScheme === 'light' ? this.theme().buttonPrimaryText : this.theme().textSecondary)
-                .backgroundColor(this.colorScheme === 'light' ? this.theme().buttonPrimaryBg : this.theme().buttonSecondaryBg)
-                .borderRadius(10)
-                .onClick(() => {
-                  this.toggleScheme('light');
-                })
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding(16)
-          .backgroundColor(this.theme().cardBg)
-          .borderRadius(14)
-          .border({ width: 1, color: this.theme().border })
-          .alignItems(HorizontalAlign.Start)
-
-          // Local Notifications & Background Keep-Alive
-          Column({ space: 12 }) {
-            Row() {
-              Text('任务通知与后台提醒')
+      Navigation(this.navStack) {
+        Scroll() {
+          Column({ space: 14 }) {
+            // Appearance
+            Column({ space: 10 }) {
+              Text('外观主题')
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.theme().textPrimary)
+
+              Row({ space: 10 }) {
+                Button('深色模式')
+                  .layoutWeight(1)
+                  .height(40)
+                  .fontSize(14)
+                  .fontColor(this.colorScheme === 'dark' ? this.theme().buttonPrimaryText : this.theme().textSecondary)
+                  .backgroundColor(this.colorScheme === 'dark' ? this.theme().buttonPrimaryBg : this.theme().subCardBg)
+                  .border({ width: 1, color: this.colorScheme === 'dark' ? '#4DFFFFFF' : this.theme().border })
+                  .borderRadius(12)
+                  .onClick(() => {
+                    this.toggleScheme('dark');
+                  })
+
+                Button('浅色模式')
+                  .layoutWeight(1)
+                  .height(40)
+                  .fontSize(14)
+                  .fontColor(this.colorScheme === 'light' ? this.theme().buttonPrimaryText : this.theme().textSecondary)
+                  .backgroundColor(this.colorScheme === 'light' ? this.theme().buttonPrimaryBg : this.theme().subCardBg)
+                  .border({ width: 1, color: this.colorScheme === 'light' ? '#4DFFFFFF' : this.theme().border })
+                  .borderRadius(12)
+                  .onClick(() => {
+                    this.toggleScheme('light');
+                  })
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .borderRadius(18)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+            .alignItems(HorizontalAlign.Start)
+
+            // Local Notifications & Background Keep-Alive
+            Column({ space: 12 }) {
+              Row() {
+                Text('任务通知与后台提醒')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().textPrimary)
+                  .layoutWeight(1)
+
+                Text(this.systemNotifyGranted ? '系统通知已开启' : '未授权')
+                  .fontSize(11)
+                  .fontColor(this.systemNotifyGranted ? this.theme().greenSoftText : this.theme().dangerSoftText)
+                  .backgroundColor(this.systemNotifyGranted ? this.theme().greenSoftBg : this.theme().dangerSoftBg)
+                  .borderRadius(8)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .onClick(() => {
+                    if (!this.systemNotifyGranted) {
+                      this.handleRequestPermission();
+                    }
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('任务完成 / 需确认本地推送')
+                    .fontSize(14)
+                    .fontColor(this.theme().textPrimary)
+                  Text('Agent 完成任务、发起审批或提问时弹出横幅提醒，点击直达对应对话')
+                    .fontSize(12)
+                    .fontColor(this.theme().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-              Text(this.systemNotifyGranted ? '系统通知已开启' : '未授权')
-                .fontSize(11)
-                .fontColor(this.systemNotifyGranted ? this.theme().greenSoftText : this.theme().dangerSoftText)
-                .backgroundColor(this.systemNotifyGranted ? this.theme().greenSoftBg : this.theme().dangerSoftBg)
-                .borderRadius(8)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .onClick(() => {
-                  if (!this.systemNotifyGranted) {
-                    this.handleRequestPermission();
-                  }
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text('任务完成 / 需确认本地推送')
-                  .fontSize(14)
-                  .fontColor(this.theme().textPrimary)
-                Text('Agent 完成任务、发起审批或提问时弹出横幅提醒，点击直达对应对话')
-                  .fontSize(12)
-                  .fontColor(this.theme().textMuted)
+                Toggle({ type: ToggleType.Switch, isOn: this.notificationsEnabled })
+                  .selectedColor(this.theme().accent)
+                  .onChange((isOn: boolean) => {
+                    this.handleToggleNotifications(isOn);
+                  })
               }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
 
-              Toggle({ type: ToggleType.Switch, isOn: this.notificationsEnabled })
-                .selectedColor(this.theme().accent)
-                .onChange((isOn: boolean) => {
-                  this.handleToggleNotifications(isOn);
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
+              Divider()
+                .color(this.theme().divider)
+                .strokeWidth(1)
 
-            Divider()
-              .color(this.theme().divider)
-              .strokeWidth(1)
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('按需后台保活监听')
+                    .fontSize(14)
+                    .fontColor(this.theme().textPrimary)
+                  Text('切到其他应用且有任务运行时保持连接，全部完成后自动释放以省电')
+                    .fontSize(12)
+                    .fontColor(this.theme().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
 
-            Row({ space: 10 }) {
-              Column({ space: 2 }) {
-                Text('按需后台保活监听')
-                  .fontSize(14)
-                  .fontColor(this.theme().textPrimary)
-                Text('切到其他应用且有任务运行时保持连接，全部完成后自动释放以省电')
-                  .fontSize(12)
-                  .fontColor(this.theme().textMuted)
+                Toggle({ type: ToggleType.Switch, isOn: this.bgKeepAliveEnabled })
+                  .selectedColor(this.theme().accent)
+                  .enabled(this.notificationsEnabled)
+                  .onChange((isOn: boolean) => {
+                    this.handleToggleBgKeepAlive(isOn);
+                  })
               }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
 
-              Toggle({ type: ToggleType.Switch, isOn: this.bgKeepAliveEnabled })
-                .selectedColor(this.theme().accent)
-                .enabled(this.notificationsEnabled)
-                .onChange((isOn: boolean) => {
-                  this.handleToggleBgKeepAlive(isOn);
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
+              Row({ space: 10 }) {
+                if (!this.systemNotifyGranted) {
+                  Button('授权通知权限')
+                    .layoutWeight(1)
+                    .height(38)
+                    .fontSize(13)
+                    .fontColor('#FFFFFF')
+                    .backgroundColor(this.theme().accent)
+                    .borderRadius(12)
+                    .onClick(() => {
+                      this.handleRequestPermission();
+                    })
+                }
 
-            Row({ space: 10 }) {
-              if (!this.systemNotifyGranted) {
-                Button('授权通知权限')
+                Button('发送测试通知')
                   .layoutWeight(1)
                   .height(38)
                   .fontSize(13)
-                  .fontColor('#FFFFFF')
-                  .backgroundColor(this.theme().accent)
-                  .borderRadius(10)
+                  .fontColor(this.theme().accentSoftText)
+                  .backgroundColor(this.theme().accentSoftBg)
+                  .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+                  .borderRadius(12)
                   .onClick(() => {
-                    this.handleRequestPermission();
+                    this.handleSendTestNotification();
                   })
               }
+              .width('100%')
 
-              Button('发送测试通知')
-                .layoutWeight(1)
-                .height(38)
-                .fontSize(13)
-                .fontColor(this.theme().accentSoftText)
-                .backgroundColor(this.theme().accentSoftBg)
-                .borderRadius(10)
-                .onClick(() => {
-                  this.handleSendTestNotification();
-                })
+              if (this.notifyStatusHint.length > 0) {
+                Text(this.notifyStatusHint)
+                  .fontSize(12)
+                  .fontColor(this.theme().accentSoftText)
+              }
             }
             .width('100%')
+            .padding(16)
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .borderRadius(18)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+            .alignItems(HorizontalAlign.Start)
 
-            if (this.notifyStatusHint.length > 0) {
-              Text(this.notifyStatusHint)
+            // Cache management
+            Column({ space: 10 }) {
+              Text('本地缓存管理')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+
+              Text('清理本地预览图片缓存与临时上传文件，不影响已配对主机与对话记录。')
                 .fontSize(12)
-                .fontColor(this.theme().accentSoftText)
+                .fontColor(this.theme().textMuted)
+
+              Button('清除本地缓存')
+                .width('100%')
+                .height(40)
+                .fontSize(14)
+                .fontColor(this.theme().dangerSoftText)
+                .backgroundColor(this.theme().dangerSoftBg)
+                .border({ width: 1, color: this.theme().isDark ? '#3DF85149' : '#33CF222E' })
+                .borderRadius(12)
+                .onClick(() => {
+                  this.clearLocalCache();
+                })
+
+              if (this.cacheStatus.length > 0) {
+                Text(this.cacheStatus)
+                  .fontSize(12)
+                  .fontColor(this.theme().accentSoftText)
+              }
             }
-          }
-          .width('100%')
-          .padding(16)
-          .backgroundColor(this.theme().cardBg)
-          .borderRadius(14)
-          .border({ width: 1, color: this.theme().border })
-          .alignItems(HorizontalAlign.Start)
+            .width('100%')
+            .padding(16)
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .borderRadius(18)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+            .alignItems(HorizontalAlign.Start)
 
-          // Cache management
-          Column({ space: 10 }) {
-            Text('本地缓存管理')
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.theme().textPrimary)
-
-            Text('清理本地预览图片缓存与临时上传文件，不影响已配对主机与对话记录。')
-              .fontSize(12)
-              .fontColor(this.theme().textMuted)
-
-            Button('清除本地缓存')
-              .width('100%')
-              .height(40)
-              .fontSize(14)
-              .fontColor(this.theme().dangerSoftText)
-              .backgroundColor(this.theme().dangerSoftBg)
-              .borderRadius(10)
-              .onClick(() => {
-                this.clearLocalCache();
-              })
-
-            if (this.cacheStatus.length > 0) {
-              Text(this.cacheStatus)
+            // Protocol info
+            Column({ space: 6 }) {
+              Text('协议与版本')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+              Text('加密协议：Orca E2EE v2 (X25519 + HKDF-SHA256 + XSalsa20-Poly1305)')
                 .fontSize(12)
-                .fontColor(this.theme().accentSoftText)
+                .fontColor(this.theme().textMuted)
+              Text('设备认证：Ed25519 Device Key / Pairing Ticket')
+                .fontSize(12)
+                .fontColor(this.theme().textMuted)
+              Text('界面引擎：HarmonyOS NEXT 原生 ArkUI 沉静光感界面')
+                .fontSize(12)
+                .fontColor(this.theme().textMuted)
             }
+            .width('100%')
+            .padding(16)
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .borderRadius(18)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+            .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
-          .padding(16)
-          .backgroundColor(this.theme().cardBg)
-          .borderRadius(14)
-          .border({ width: 1, color: this.theme().border })
-          .alignItems(HorizontalAlign.Start)
-
-          // Protocol info
-          Column({ space: 6 }) {
-            Text('协议与版本')
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.theme().textPrimary)
-            Text('加密协议：Orca E2EE v2 (X25519 + HKDF-SHA256 + XSalsa20-Poly1305)')
-              .fontSize(12)
-              .fontColor(this.theme().textMuted)
-            Text('设备认证：Ed25519 Device Key / Pairing Ticket')
-              .fontSize(12)
-              .fontColor(this.theme().textMuted)
-            Text('界面引擎：HarmonyOS NEXT 原生 ArkUI 对话界面')
-              .fontSize(12)
-              .fontColor(this.theme().textMuted)
-          }
-          .width('100%')
-          .padding(16)
-          .backgroundColor(this.theme().cardBg)
-          .borderRadius(14)
-          .border({ width: 1, color: this.theme().border })
-          .alignItems(HorizontalAlign.Start)
+          .padding({ left: 16, right: 16, top: 8, bottom: this.navBarHeightVp + 24 })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: this.navBarHeightVp + 24 })
+        .height('100%')
+        .align(Alignment.Top)
       }
-      .layoutWeight(1)
+      .mode(NavigationMode.Stack)
+      .titleMode(NavigationTitleMode.Mini)
+      .hideBackButton(true)
+      .title(
+        { builder: this.buildTopBar(), height: this.statusBarHeightVp + 66 },
+        {
+          barStyle: BarStyle.STANDARD,
+          backgroundColor: Color.Transparent,
+          paddingStart: LengthMetrics.vp(0),
+          paddingEnd: LengthMetrics.vp(0),
+          systemMaterial: ImmersiveMaterialHelper.floatingButton(this.theme().isDark)
+        }
+      )
       .width('100%')
-      .align(Alignment.Top)
+      .height('100%')
+      .backgroundColor(Color.Transparent)
     }
     .width('100%')
     .height('100%')

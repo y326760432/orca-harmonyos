@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 
 export type AppColorScheme = 'dark' | 'light';
@@ -42,7 +42,20 @@ export interface ThemePalette {
   reasoningBg: string;
   codeBlockBg: string;
   codeHeaderBg: string;
+  codeGutterBg: string;
+  codeGutterText: string;
+  codeMarkBg: string;
   codeText: string;
+  synKeyword: string;
+  synDecorator: string;
+  synType: string;
+  synFunc: string;
+  synString: string;
+  synNumber: string;
+  synComment: string;
+  synTag: string;
+  synAttr: string;
+  synPunct: string;
   inlineCodeBg: string;
   inlineCodeText: string;
   quoteBg: string;
@@ -54,6 +67,14 @@ export interface ThemePalette {
   consoleBg: string;
   consoleText: string;
   statusBarContentColor: string;
+  // HarmonyOS Calm Light / Glassmorphism (沉静光感) tokens
+  glassIconBg: string;
+  glassIconBorder: string;
+  glassSurfaceBg: string;
+  glassCardBg: string;
+  glassBorder: string;
+  ambientGlowTop: string;
+  ambientGlowMid: string;
 }
 
 const DARK_PALETTE: ThemePalette = {
@@ -95,7 +116,20 @@ const DARK_PALETTE: ThemePalette = {
   reasoningBg: '#12171F',
   codeBlockBg: '#0B0F14',
   codeHeaderBg: '#161C24',
-  codeText: '#D0D7DE',
+  codeGutterBg: '#10151D',
+  codeGutterText: '#5C6776',
+  codeMarkBg: '#291F6FEB',
+  codeText: '#E6EDF3',
+  synKeyword: '#FF7B72',
+  synDecorator: '#D2A8FF',
+  synType: '#FFA657',
+  synFunc: '#D2A8FF',
+  synString: '#A5D6FF',
+  synNumber: '#79C0FF',
+  synComment: '#7D8590',
+  synTag: '#7EE787',
+  synAttr: '#79C0FF',
+  synPunct: '#8B949E',
   inlineCodeBg: '#1F2D42',
   inlineCodeText: '#79C0FF',
   quoteBg: '#121822',
@@ -106,7 +140,14 @@ const DARK_PALETTE: ThemePalette = {
   scrimBg: '#99000000',
   consoleBg: '#090C10',
   consoleText: '#D0D7DE',
-  statusBarContentColor: '#F0F6FC'
+  statusBarContentColor: '#F0F6FC',
+  glassIconBg: '#30A5BADB',
+  glassIconBorder: '#42D4E4FF',
+  glassSurfaceBg: '#A3111824',
+  glassCardBg: '#AD161E2C',
+  glassBorder: '#3BD4E4FF',
+  ambientGlowTop: '#162542',
+  ambientGlowMid: '#101829'
 };
 
 const LIGHT_PALETTE: ThemePalette = {
@@ -146,9 +187,22 @@ const LIGHT_PALETTE: ThemePalette = {
   assistantBubbleBg: '#FFFFFF',
   assistantBubbleBorder: '#E2E8F0',
   reasoningBg: '#F1F4F9',
-  codeBlockBg: '#F6F8FA',
+  codeBlockBg: '#F8FAFC',
   codeHeaderBg: '#EAEEF3',
+  codeGutterBg: '#F1F5F9',
+  codeGutterText: '#8C959F',
+  codeMarkBg: '#1A0969DA',
   codeText: '#1F2328',
+  synKeyword: '#CF222E',
+  synDecorator: '#8250DF',
+  synType: '#953800',
+  synFunc: '#8250DF',
+  synString: '#0A3069',
+  synNumber: '#0550AE',
+  synComment: '#6E7781',
+  synTag: '#116329',
+  synAttr: '#0550AE',
+  synPunct: '#57606A',
   inlineCodeBg: '#E6EEF8',
   inlineCodeText: '#0969DA',
   quoteBg: '#F1F5FB',
@@ -159,7 +213,14 @@ const LIGHT_PALETTE: ThemePalette = {
   scrimBg: '#66000000',
   consoleBg: '#11161E',
   consoleText: '#E6EDF3',
-  statusBarContentColor: '#111827'
+  statusBarContentColor: '#111827',
+  glassIconBg: '#78FFFFFF',
+  glassIconBorder: '#D9FFFFFF',
+  glassSurfaceBg: '#9CF4F8FF',
+  glassCardBg: '#B8FFFFFF',
+  glassBorder: '#E6FFFFFF',
+  ambientGlowTop: '#DCE9FF',
+  ambientGlowMid: '#EDF3FC'
 };
 
 export function getTheme(scheme: string): ThemePalette {
@@ -182,7 +243,17 @@ export function applyWindowSystemBars(win: window.Window, scheme: string): void 
 }
 
 export function applyWindowThemeForContext(context: common.Context, scheme: string): void {
-  AppStorage.setOrCreate('colorScheme', scheme === 'light' ? 'light' : 'dark');
+  const normalized = scheme === 'light' ? 'light' : 'dark';
+  AppStorage.setOrCreate('colorScheme', normalized);
+  try {
+    context.getApplicationContext().setColorMode(
+      normalized === 'light'
+        ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+        : ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    );
+  } catch {
+    // ignore
+  }
   window.getLastWindow(context)
     .then((win: window.Window) => {
       applyWindowSystemBars(win, scheme);

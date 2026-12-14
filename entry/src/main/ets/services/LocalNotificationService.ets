@@ -349,9 +349,9 @@ export class LocalNotificationService {
         }).catch(() => {});
         return true;
       }
-      router.pushUrl({
-        url: 'pages/NativeHostPage',
-        params: { hostId: params.hostId }
+      AppStorage.setOrCreate('v2PendingHostId', params.hostId);
+      router.replaceUrl({
+        url: 'pages/NativeChatPage'
       }).catch(() => {});
       return true;
     } catch {

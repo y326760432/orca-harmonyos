@@ -1,3 +1,5 @@
+import { ImagePreviewCache } from '../services/ImagePreviewCache';
+
 export type InlineSpanKind = 'text' | 'bold' | 'italic' | 'bold-italic' | 'code' | 'strike' | 'link';
 
 export interface MarkdownInlineSpan {
@@ -13,7 +15,8 @@ export type MarkdownBlockKind =
   | 'quote'
   | 'list-item'
   | 'hr'
-  | 'table';
+  | 'table'
+  | 'image';
 
 export interface MarkdownBlock {
   kind: MarkdownBlockKind;
@@ -25,6 +28,144 @@ export interface MarkdownBlock {
   spans: MarkdownInlineSpan[];
   tableHeaders: string[];
   tableRows: string[][];
+  imageUrl: string;
+  imageAlt: string;
+}
+
+export interface ExtractedImageRef {
+  url: string;
+  alt: string;
+}
+
+interface ParsedImageMatch {
+  start: number;
+  end: number;
+  url: string;
+  alt: string;
+}
+
+function stripOptionalMarkdownUrlTitle(rawInner: string): string {
+  let s = rawInner.trim();
+  if (s.startsWith('<')) {
+    const closeAngle = s.indexOf('>');
+    if (closeAngle > 1) {
+      return s.slice(1, closeAngle).trim();
+    }
+  }
+  // Handle optional title: url "title" or url 'title'
+  const titleQuote = /\s+["'][^"']*["']\s*$/.exec(s);
+  if (titleQuote && titleQuote.index !== undefined && titleQuote.index > 0) {
+    s = s.slice(0, titleQuote.index).trim();
+  }
+  return s;
+}
+
+function findMatchingCloseParen(input: string, openParenIdx: number): number {
+  let depth = 0;
+  let inAngle = false;
+  for (let i = openParenIdx + 1; i < input.length; i++) {
+    const ch = input.charAt(i);
+    if (ch === '\\' && i + 1 < input.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '<' && i === openParenIdx + 1) {
+      inAngle = true;
+      continue;
+    }
+    if (inAngle) {
+      if (ch === '>') {
+        inAngle = false;
+      }
+      continue;
+    }
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      if (depth === 0) {
+        return i;
+      }
+      depth -= 1;
+    } else if (ch === '\n' || ch === '\r') {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function findInlineImageMatches(text: string): ParsedImageMatch[] {
+  const matches: ParsedImageMatch[] = [];
+  const len = text.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = text.charAt(i);
+
+    // Skip inline code spans `...`
+    if (ch === '`') {
+      const closeTick = text.indexOf('`', i + 1);
+      if (closeTick > i) {
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    // Markdown image: ![alt](url)
+    if (ch === '!' && i + 1 < len && text.charAt(i + 1) === '[') {
+      const closeBracket = text.indexOf(']', i + 2);
+      if (closeBracket >= i + 2 && closeBracket + 1 < len && text.charAt(closeBracket + 1) === '(') {
+        const closeParen = findMatchingCloseParen(text, closeBracket + 1);
+        if (closeParen > closeBracket + 2) {
+          const alt = text.slice(i + 2, closeBracket).trim();
+          const url = stripOptionalMarkdownUrlTitle(text.slice(closeBracket + 2, closeParen));
+          if (url.length > 0) {
+            matches.push({ start: i, end: closeParen + 1, url, alt });
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // HTML <img ... src="..." ...>
+    if (ch === '<' && text.slice(i, i + 4).toLowerCase() === '<img') {
+      const closeTag = text.indexOf('>', i + 4);
+      if (closeTag > i + 4) {
+        const tag = text.slice(i, closeTag + 1);
+        const srcMatch = /\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag);
+        if (srcMatch) {
+          const url = (srcMatch[1] || srcMatch[2] || srcMatch[3] || '').trim();
+          const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+          const alt = altMatch ? (altMatch[1] || altMatch[2] || '').trim() : '';
+          if (url.length > 0) {
+            matches.push({ start: i, end: closeTag + 1, url, alt });
+            i = closeTag + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    i += 1;
+  }
+
+  return matches;
+}
+
+function makeEmptyBlock(kind: MarkdownBlockKind): MarkdownBlock {
+  return {
+    kind,
+    level: 0,
+    ordered: false,
+    marker: '',
+    language: '',
+    rawText: '',
+    spans: [],
+    tableHeaders: [],
+    tableRows: [],
+    imageUrl: '',
+    imageAlt: ''
+  };
 }
 
 export class MarkdownParser {
@@ -131,13 +272,10 @@ export class MarkdownParser {
       if (ch === '[') {
         const closeBracket = input.indexOf(']', i + 1);
         if (closeBracket > i + 1 && closeBracket + 1 < len && input.charAt(closeBracket + 1) === '(') {
-          const closeParen = input.indexOf(')', closeBracket + 2);
+          const closeParen = findMatchingCloseParen(input, closeBracket + 1);
           if (closeParen > closeBracket + 2) {
             const label = input.slice(i + 1, closeBracket);
-            let url = input.slice(closeBracket + 2, closeParen).trim();
-            if (url.startsWith('<') && url.endsWith('>') && url.length > 2) {
-              url = url.slice(1, url.length - 1).trim();
-            }
+            const url = stripOptionalMarkdownUrlTitle(input.slice(closeBracket + 2, closeParen));
             flushPlain();
             out.push({ kind: 'link', text: label, url });
             i = closeParen + 1;
@@ -178,6 +316,63 @@ export class MarkdownParser {
     return out;
   }
 
+  /**
+   * Extracts all image URLs/paths referenced inline via `![alt](url)` or `<img src="...">`
+   * (skipping fenced code blocks).
+   */
+  static extractInlineImageRefs(markdown: string): ExtractedImageRef[] {
+    const out: ExtractedImageRef[] = [];
+    if (!markdown || markdown.length === 0) {
+      return out;
+    }
+    const seen = new Set<string>();
+    const blocks = MarkdownParser.parseBlocks(markdown);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === 'image' && b.imageUrl.length > 0 && !seen.has(b.imageUrl)) {
+        seen.add(b.imageUrl);
+        out.push({ url: b.imageUrl, alt: b.imageAlt });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Extracts image links (`[label](url)` or bare `file:///.../xxx.png`) that are NOT already
+   * embedded as inline `![alt](url)` / `<img ...>` blocks.
+   */
+  static extractLinkedOnlyImageRefs(markdown: string): ExtractedImageRef[] {
+    const out: ExtractedImageRef[] = [];
+    if (!markdown || markdown.length === 0) {
+      return out;
+    }
+    const blocks = MarkdownParser.parseBlocks(markdown);
+    const alreadyInline = new Set<string>();
+    for (let i = 0; i < blocks.length; i++) {
+      if (blocks[i].kind === 'image' && blocks[i].imageUrl.length > 0) {
+        alreadyInline.add(ImagePreviewCache.normalizeImageTarget(blocks[i].imageUrl));
+      }
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.kind === 'code' || b.kind === 'image') {
+        continue;
+      }
+      for (let j = 0; j < b.spans.length; j++) {
+        const sp = b.spans[j];
+        if (sp.kind === 'link' && sp.url.length > 0 && ImagePreviewCache.isImageUrlOrPath(sp.url)) {
+          const norm = ImagePreviewCache.normalizeImageTarget(sp.url);
+          if (norm.length > 0 && !alreadyInline.has(norm) && !seen.has(norm)) {
+            seen.add(norm);
+            out.push({ url: sp.url, alt: sp.text });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   private static parseTableRow(line: string): string[] {
     let trimmed = line.trim();
     if (trimmed.startsWith('|')) {
@@ -200,6 +395,89 @@ export class MarkdownParser {
       return false;
     }
     return /^\|?[\s:\-|]+\|?$/.test(trimmed);
+  }
+
+  private static pushParagraphWithImages(blocks: MarkdownBlock[], paraText: string): void {
+    const imgMatches = findInlineImageMatches(paraText);
+    if (imgMatches.length === 0) {
+      const b = makeEmptyBlock('paragraph');
+      b.rawText = paraText;
+      b.spans = MarkdownParser.parseInline(paraText);
+      blocks.push(b);
+      return;
+    }
+
+    let cursor = 0;
+    for (let m = 0; m < imgMatches.length; m++) {
+      const hit = imgMatches[m];
+      const before = paraText.slice(cursor, hit.start).trim();
+      if (before.length > 0) {
+        const pb = makeEmptyBlock('paragraph');
+        pb.rawText = before;
+        pb.spans = MarkdownParser.parseInline(before);
+        blocks.push(pb);
+      }
+      const ib = makeEmptyBlock('image');
+      ib.rawText = hit.url;
+      ib.imageUrl = hit.url;
+      ib.imageAlt = hit.alt;
+      blocks.push(ib);
+      cursor = hit.end;
+    }
+    const tail = paraText.slice(cursor).trim();
+    if (tail.length > 0) {
+      const pb = makeEmptyBlock('paragraph');
+      pb.rawText = tail;
+      pb.spans = MarkdownParser.parseInline(tail);
+      blocks.push(pb);
+    }
+  }
+
+  private static pushListItemWithImages(
+    blocks: MarkdownBlock[],
+    indentLevel: number,
+    ordered: boolean,
+    marker: string,
+    itemText: string
+  ): void {
+    const imgMatches = findInlineImageMatches(itemText);
+    if (imgMatches.length === 0) {
+      const b = makeEmptyBlock('list-item');
+      b.level = indentLevel;
+      b.ordered = ordered;
+      b.marker = marker;
+      b.rawText = itemText;
+      b.spans = MarkdownParser.parseInline(itemText);
+      blocks.push(b);
+      return;
+    }
+
+    // Strip embedded image tags from list item text line, then emit each image directly below
+    let textOnly = '';
+    let cursor = 0;
+    for (let m = 0; m < imgMatches.length; m++) {
+      textOnly += itemText.slice(cursor, imgMatches[m].start);
+      cursor = imgMatches[m].end;
+    }
+    textOnly += itemText.slice(cursor);
+    const cleaned = textOnly.trim();
+    if (cleaned.length > 0) {
+      const b = makeEmptyBlock('list-item');
+      b.level = indentLevel;
+      b.ordered = ordered;
+      b.marker = marker;
+      b.rawText = cleaned;
+      b.spans = MarkdownParser.parseInline(cleaned);
+      blocks.push(b);
+    }
+    for (let m = 0; m < imgMatches.length; m++) {
+      const ib = makeEmptyBlock('image');
+      ib.level = indentLevel;
+      ib.rawText = imgMatches[m].url;
+      ib.imageUrl = imgMatches[m].url;
+      ib.imageAlt = imgMatches[m].alt;
+      blocks.push(ib);
+    }
   }
 
   /**
@@ -238,33 +516,16 @@ export class MarkdownParser {
           codeLines.push(lines[i]);
           i += 1;
         }
-        blocks.push({
-          kind: 'code',
-          level: 0,
-          ordered: false,
-          marker: '',
-          language: lang,
-          rawText: codeLines.join('\n'),
-          spans: [],
-          tableHeaders: [],
-          tableRows: []
-        });
+        const cb = makeEmptyBlock('code');
+        cb.language = lang;
+        cb.rawText = codeLines.join('\n');
+        blocks.push(cb);
         continue;
       }
 
       // 2. Horizontal rule (---, ***, ___)
       if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ''))) {
-        blocks.push({
-          kind: 'hr',
-          level: 0,
-          ordered: false,
-          marker: '',
-          language: '',
-          rawText: '',
-          spans: [],
-          tableHeaders: [],
-          tableRows: []
-        });
+        blocks.push(makeEmptyBlock('hr'));
         i += 1;
         continue;
       }
@@ -272,19 +533,11 @@ export class MarkdownParser {
       // 3. Heading (# .. ######)
       const headingMatch = /^(#{1,6})\s+(.*)$/.exec(trimmed);
       if (headingMatch) {
-        const level = headingMatch[1].length;
-        const content = headingMatch[2].trim();
-        blocks.push({
-          kind: 'heading',
-          level,
-          ordered: false,
-          marker: '',
-          language: '',
-          rawText: content,
-          spans: MarkdownParser.parseInline(content),
-          tableHeaders: [],
-          tableRows: []
-        });
+        const hb = makeEmptyBlock('heading');
+        hb.level = headingMatch[1].length;
+        hb.rawText = headingMatch[2].trim();
+        hb.spans = MarkdownParser.parseInline(hb.rawText);
+        blocks.push(hb);
         i += 1;
         continue;
       }
@@ -302,17 +555,10 @@ export class MarkdownParser {
           rows.push(MarkdownParser.parseTableRow(rLine));
           i += 1;
         }
-        blocks.push({
-          kind: 'table',
-          level: 0,
-          ordered: false,
-          marker: '',
-          language: '',
-          rawText: '',
-          spans: [],
-          tableHeaders: headers,
-          tableRows: rows
-        });
+        const tb = makeEmptyBlock('table');
+        tb.tableHeaders = headers;
+        tb.tableRows = rows;
+        blocks.push(tb);
         continue;
       }
 
@@ -325,17 +571,10 @@ export class MarkdownParser {
           i += 1;
         }
         const quoteText = quoteLines.join('\n').trim();
-        blocks.push({
-          kind: 'quote',
-          level: 0,
-          ordered: false,
-          marker: '',
-          language: '',
-          rawText: quoteText,
-          spans: MarkdownParser.parseInline(quoteText),
-          tableHeaders: [],
-          tableRows: []
-        });
+        const qb = makeEmptyBlock('quote');
+        qb.rawText = quoteText;
+        qb.spans = MarkdownParser.parseInline(quoteText);
+        blocks.push(qb);
         continue;
       }
 
@@ -346,17 +585,7 @@ export class MarkdownParser {
         const indentLevel = Math.min(3, Math.floor(leadingSpaces / 2));
         const itemText = ulMatch[3].trim();
         const bullet = indentLevel === 0 ? '•' : (indentLevel === 1 ? '◦' : '▪');
-        blocks.push({
-          kind: 'list-item',
-          level: indentLevel,
-          ordered: false,
-          marker: bullet,
-          language: '',
-          rawText: itemText,
-          spans: MarkdownParser.parseInline(itemText),
-          tableHeaders: [],
-          tableRows: []
-        });
+        MarkdownParser.pushListItemWithImages(blocks, indentLevel, false, bullet, itemText);
         i += 1;
         continue;
       }
@@ -368,17 +597,7 @@ export class MarkdownParser {
         const indentLevel = Math.min(3, Math.floor(leadingSpaces / 2));
         const marker = olMatch[2];
         const itemText = olMatch[3].trim();
-        blocks.push({
-          kind: 'list-item',
-          level: indentLevel,
-          ordered: true,
-          marker,
-          language: '',
-          rawText: itemText,
-          spans: MarkdownParser.parseInline(itemText),
-          tableHeaders: [],
-          tableRows: []
-        });
+        MarkdownParser.pushListItemWithImages(blocks, indentLevel, true, marker, itemText);
         i += 1;
         continue;
       }
@@ -405,17 +624,7 @@ export class MarkdownParser {
         i += 1;
       }
       const paraText = paraLines.join('\n');
-      blocks.push({
-        kind: 'paragraph',
-        level: 0,
-        ordered: false,
-        marker: '',
-        language: '',
-        rawText: paraText,
-        spans: MarkdownParser.parseInline(paraText),
-        tableHeaders: [],
-        tableRows: []
-      });
+      MarkdownParser.pushParagraphWithImages(blocks, paraText);
     }
 
     return blocks;

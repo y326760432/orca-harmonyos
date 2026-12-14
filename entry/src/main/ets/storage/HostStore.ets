@@ -196,6 +196,26 @@ export class HostStore {
     await this.deviceStorePrefs.flush();
   }
 
+  getV2StateJson(key: string): string | null {
+    if (!this.deviceStorePrefs || key.length === 0) {
+      return null;
+    }
+    const storageKey = `v2_state:${key}`;
+    if (!this.deviceStorePrefs.hasSync(storageKey)) {
+      return null;
+    }
+    return this.deviceStorePrefs.getSync(storageKey, '') as string;
+  }
+
+  async setV2StateJson(key: string, json: string): Promise<void> {
+    if (!this.deviceStorePrefs || key.length === 0) {
+      return;
+    }
+    const storageKey = `v2_state:${key}`;
+    this.deviceStorePrefs.putSync(storageKey, json);
+    await this.deviceStorePrefs.flush();
+  }
+
   // Web Shell KV storage (used by bridge init + native.storage.read + notify storage)
   getWebStorageValue(key: string): string | null {
     const prefs = this.ensureKvPrefs();

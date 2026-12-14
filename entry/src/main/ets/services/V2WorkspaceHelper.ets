@@ -1,0 +1,357 @@
+import {
+  NativeSessionSummary,
+  NativeWorkspaceGroup,
+  NativeWorktreeInfo
+} from './OrcaModels';
+import {
+  V2_DEFAULT_GROUP_ID,
+  V2_DEFAULT_GROUP_NAME,
+  V2DrawerStore,
+  V2HostDrawerMeta
+} from '../storage/V2DrawerStore';
+
+export interface V2DrawerGroup {
+  id: string;
+  name: string;
+  rawName: string;
+  repoName: string;
+  worktreeName: string;
+  branch: string;
+  worktreeId: string;
+  worktreeSelector: string;
+  worktreePath: string;
+  isDefault: boolean;
+  isCustom: boolean;
+  pinnedOrder: number;
+  expanded: boolean;
+  sessions: NativeSessionSummary[];
+}
+
+export interface V2ProjectionResult {
+  recentSessions: NativeSessionSummary[];
+  drawerGroups: V2DrawerGroup[];
+  selectableGroups: V2DrawerGroup[];
+  allSessions: NativeSessionSummary[];
+  sessionGroupByKey: Map<string, V2DrawerGroup>;
+  defaultWorktree: NativeWorktreeInfo | null;
+}
+
+export class V2WorkspaceHelper {
+  static formatWorktreeGroupBaseName(g: NativeWorkspaceGroup): string {
+    const repo = g.repoName.trim();
+    const wt = g.worktreeName.trim();
+    if (repo.length > 0) {
+      if (wt.length === 0 || wt === repo || wt === 'main' || wt === 'master') {
+        return repo;
+      }
+      return `${repo} · ${wt}`;
+    }
+    if (wt.length > 0) {
+      return wt;
+    }
+    if (g.branch.trim().length > 0) {
+      return g.branch.trim();
+    }
+    return '工作区';
+  }
+
+  static getWorktreeGroupId(g: NativeWorkspaceGroup): string {
+    if (g.worktreeId.length > 0) {
+      return g.worktreeId;
+    }
+    if (g.worktreeSelector.length > 0) {
+      return g.worktreeSelector;
+    }
+    return `wt_${g.repoName}_${g.worktreeName}`;
+  }
+
+  static sessionAgentKey(agent: string): string {
+    const normalized = agent.trim().toLowerCase();
+    if (normalized === 'antigravity' || normalized === 'ant' || normalized === 'agy') {
+      return 'antigravity';
+    }
+    if (normalized === 'codex') {
+      return 'codex';
+    }
+    return '';
+  }
+
+  static formatAgentDisplayName(agent: string): string {
+    const key = V2WorkspaceHelper.sessionAgentKey(agent);
+    if (key === 'antigravity') {
+      return 'Antigravity';
+    }
+    if (key === 'codex') {
+      return 'Codex';
+    }
+    return agent.trim().length > 0 ? agent.trim() : 'Antigravity';
+  }
+
+  static pickDefaultWorktree(
+    worktrees: NativeWorktreeInfo[],
+    workspaceGroups: NativeWorkspaceGroup[]
+  ): NativeWorktreeInfo | null {
+    // Prefer the most recently active non-archived worktree
+    let best: NativeWorktreeInfo | null = null;
+    for (let i = 0; i < worktrees.length; i++) {
+      const wt = worktrees[i];
+      if (wt.isArchived || wt.selector.length === 0) {
+        continue;
+      }
+      if (!best || wt.lastActivityAt > best.lastActivityAt) {
+        best = wt;
+      }
+    }
+    if (best) {
+      return best;
+    }
+    for (let i = 0; i < workspaceGroups.length; i++) {
+      const g = workspaceGroups[i];
+      if (g.worktreeSelector.length > 0) {
+        return {
+          id: g.worktreeId,
+          selector: g.worktreeSelector,
+          name: g.worktreeName,
+          branch: g.branch,
+          path: g.worktreePath,
+          repoId: '',
+          repoName: g.repoName,
+          lastActivityAt: 0,
+          isArchived: false
+        };
+      }
+    }
+    return null;
+  }
+
+  static buildProjection(
+    workspaceGroups: NativeWorkspaceGroup[],
+    worktrees: NativeWorktreeInfo[],
+    meta: V2HostDrawerMeta
+  ): V2ProjectionResult {
+    const store = V2DrawerStore.getInstance();
+    const hiddenSet: Set<string> = new Set(meta.hiddenGroupIds);
+    const expandedSet: Set<string> = new Set(meta.expandedGroupIds);
+    const defaultWt = V2WorkspaceHelper.pickDefaultWorktree(worktrees, workspaceGroups);
+
+    const groupMap: Map<string, V2DrawerGroup> = new Map();
+
+    // 1. Always prepare Default Group
+    const defaultGroup: V2DrawerGroup = {
+      id: V2_DEFAULT_GROUP_ID,
+      name: V2_DEFAULT_GROUP_NAME,
+      rawName: V2_DEFAULT_GROUP_NAME,
+      repoName: defaultWt ? defaultWt.repoName : '',
+      worktreeName: defaultWt ? defaultWt.name : '',
+      branch: defaultWt ? defaultWt.branch : '',
+      worktreeId: defaultWt ? defaultWt.id : '',
+      worktreeSelector: defaultWt ? defaultWt.selector : '',
+      worktreePath: defaultWt ? defaultWt.path : '',
+      isDefault: true,
+      isCustom: false,
+      pinnedOrder: store.getGroupPinOrder(meta, V2_DEFAULT_GROUP_ID),
+      expanded: expandedSet.has(V2_DEFAULT_GROUP_ID),
+      sessions: []
+    };
+    groupMap.set(V2_DEFAULT_GROUP_ID, defaultGroup);
+
+    // 2. Register worktree groups (unless hidden by user)
+    const allSessions: NativeSessionSummary[] = [];
+    const seenSessionKeys: Set<string> = new Set();
+
+    for (let i = 0; i < workspaceGroups.length; i++) {
+      const wg = workspaceGroups[i];
+      const gid = V2WorkspaceHelper.getWorktreeGroupId(wg);
+      if (!hiddenSet.has(gid)) {
+        const baseName = V2WorkspaceHelper.formatWorktreeGroupBaseName(wg);
+        const renamed = meta.renamedGroups[gid];
+        const displayName = typeof renamed === 'string' && renamed.trim().length > 0 ? renamed.trim() : baseName;
+        if (!groupMap.has(gid)) {
+          groupMap.set(gid, {
+            id: gid,
+            name: displayName,
+            rawName: baseName,
+            repoName: wg.repoName,
+            worktreeName: wg.worktreeName,
+            branch: wg.branch,
+            worktreeId: wg.worktreeId,
+            worktreeSelector: wg.worktreeSelector,
+            worktreePath: wg.worktreePath,
+            isDefault: false,
+            isCustom: false,
+            pinnedOrder: store.getGroupPinOrder(meta, gid),
+            expanded: expandedSet.has(gid),
+            sessions: []
+          });
+        }
+      }
+      for (let j = 0; j < wg.sessions.length; j++) {
+        const s = wg.sessions[j];
+        if (!seenSessionKeys.has(s.key)) {
+          seenSessionKeys.add(s.key);
+          allSessions.push(s);
+        }
+      }
+    }
+
+    // 3. Register custom groups created from V2 UI (unless hidden)
+    for (let i = 0; i < meta.customGroups.length; i++) {
+      const cg = meta.customGroups[i];
+      if (hiddenSet.has(cg.id) || groupMap.has(cg.id)) {
+        continue;
+      }
+      const renamed = meta.renamedGroups[cg.id];
+      const displayName = typeof renamed === 'string' && renamed.trim().length > 0 ? renamed.trim() : cg.name;
+      groupMap.set(cg.id, {
+        id: cg.id,
+        name: displayName,
+        rawName: cg.name,
+        repoName: defaultWt ? defaultWt.repoName : '',
+        worktreeName: defaultWt ? defaultWt.name : '',
+        branch: defaultWt ? defaultWt.branch : '',
+        worktreeId: defaultWt ? defaultWt.id : '',
+        worktreeSelector: defaultWt ? defaultWt.selector : '',
+        worktreePath: defaultWt ? defaultWt.path : '',
+        isDefault: false,
+        isCustom: true,
+        pinnedOrder: store.getGroupPinOrder(meta, cg.id),
+        expanded: expandedSet.has(cg.id),
+        sessions: []
+      });
+    }
+
+    // 4. Assign each session to its effective group (override -> worktree group -> defaultGroup fallback only if overridden)
+    const sessionGroupByKey: Map<string, V2DrawerGroup> = new Map();
+    for (let i = 0; i < allSessions.length; i++) {
+      const s = allSessions[i];
+      const overrideId = store.getSessionGroupOverride(meta, s.key, s.sessionId);
+      let targetGroup: V2DrawerGroup | undefined = undefined;
+      if (overrideId.length > 0) {
+        targetGroup = groupMap.get(overrideId);
+      }
+      if (!targetGroup) {
+        const naturalId = s.worktreeId.length > 0 ? s.worktreeId : s.worktreeSelector;
+        if (naturalId.length > 0 && !hiddenSet.has(naturalId)) {
+          targetGroup = groupMap.get(naturalId);
+        }
+      }
+      if (targetGroup) {
+        targetGroup.sessions.push(s);
+        sessionGroupByKey.set(s.key, targetGroup);
+        if (s.sessionId.length > 0) {
+          sessionGroupByKey.set(s.sessionId, targetGroup);
+        }
+      } else {
+        // Hidden worktree group: session still appears in Recent, and header falls back to defaultGroup
+        sessionGroupByKey.set(s.key, defaultGroup);
+        if (s.sessionId.length > 0) {
+          sessionGroupByKey.set(s.sessionId, defaultGroup);
+        }
+      }
+    }
+
+    // 5. Sort sessions inside each group (pinned desc, then updatedAt desc)
+    const sortSessions = (list: NativeSessionSummary[]): NativeSessionSummary[] => {
+      return list.slice().sort((a: NativeSessionSummary, b: NativeSessionSummary) => {
+        const pinA = store.getSessionPinOrder(meta, a.key);
+        const pinB = store.getSessionPinOrder(meta, b.key);
+        if (pinA !== pinB) {
+          return pinB - pinA;
+        }
+        return b.updatedAt - a.updatedAt;
+      });
+    };
+
+    const allGroupsList: V2DrawerGroup[] = [];
+    groupMap.forEach((grp: V2DrawerGroup) => {
+      grp.sessions = sortSessions(grp.sessions);
+      allGroupsList.push(grp);
+    });
+
+    // 6. Sort groups for drawer display (pinned desc, then non-empty latest activity desc, then name)
+    const sortGroupsForDrawer = (list: V2DrawerGroup[]): V2DrawerGroup[] => {
+      return list.slice().sort((a: V2DrawerGroup, b: V2DrawerGroup) => {
+        if (a.pinnedOrder !== b.pinnedOrder) {
+          return b.pinnedOrder - a.pinnedOrder;
+        }
+        if (a.isDefault !== b.isDefault) {
+          return a.isDefault ? -1 : 1;
+        }
+        const aTs = a.sessions.length > 0 ? a.sessions[0].updatedAt : 0;
+        const bTs = b.sessions.length > 0 ? b.sessions[0].updatedAt : 0;
+        if (aTs !== bTs) {
+          return bTs - aTs;
+        }
+        return a.name.localeCompare(b.name);
+      });
+    };
+
+    // Drawer groups: 默认分组 only appears when it has >= 1 session (matches V2 prototype!)
+    const drawerCandidates: V2DrawerGroup[] = [];
+    for (let i = 0; i < allGroupsList.length; i++) {
+      const g = allGroupsList[i];
+      if (g.isDefault && g.sessions.length === 0) {
+        continue;
+      }
+      drawerCandidates.push(g);
+    }
+    const drawerGroups = sortGroupsForDrawer(drawerCandidates);
+
+    // Selectable groups (for Task Runtime Settings -> 选择分组): 默认分组 is ALWAYS first
+    const nonDefaultGroups = sortGroupsForDrawer(
+      allGroupsList.filter((g: V2DrawerGroup) => !g.isDefault)
+    );
+    const selectableGroups: V2DrawerGroup[] = [defaultGroup];
+    for (let i = 0; i < nonDefaultGroups.length; i++) {
+      selectableGroups.push(nonDefaultGroups[i]);
+    }
+
+    const recentSessions = sortSessions(allSessions);
+
+    return {
+      recentSessions,
+      drawerGroups,
+      selectableGroups,
+      allSessions,
+      sessionGroupByKey,
+      defaultWorktree: defaultWt
+    };
+  }
+
+  static pickMostRecentSession(allSessions: NativeSessionSummary[]): NativeSessionSummary | null {
+    if (allSessions.length === 0) {
+      return null;
+    }
+    let best = allSessions[0];
+    for (let i = 1; i < allSessions.length; i++) {
+      if (allSessions[i].updatedAt > best.updatedAt) {
+        best = allSessions[i];
+      }
+    }
+    return best;
+  }
+
+  static isDuplicateGroupName(
+    name: string,
+    selectableGroups: V2DrawerGroup[],
+    excludeGroupId: string = ''
+  ): boolean {
+    const normalized = name.trim().toLowerCase();
+    if (normalized.length === 0) {
+      return false;
+    }
+    if (normalized === V2_DEFAULT_GROUP_NAME.toLowerCase()) {
+      return true;
+    }
+    for (let i = 0; i < selectableGroups.length; i++) {
+      const g = selectableGroups[i];
+      if (g.id === excludeGroupId) {
+        continue;
+      }
+      if (g.name.trim().toLowerCase() === normalized) {
+        return true;
+      }
+    }
+    return false;
+  }
+}

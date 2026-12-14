@@ -149,8 +149,17 @@ export default class EntryAbility extends UIAbility {
     HostStore.getInstance().init(this.context)
       .then(() => {
         const savedScheme = HostStore.getInstance().getColorScheme();
+        try {
+          this.context.getApplicationContext().setColorMode(
+            savedScheme === 'light'
+              ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+              : ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+          );
+        } catch {
+          // ignore
+        }
         AppStorage.setOrCreate('colorScheme', savedScheme);
-        windowStage.loadContent('pages/Index', (err) => {
+        windowStage.loadContent('pages/NativeChatPage', (err) => {
           if (err.code) {
             hilog.error(DOMAIN, 'Orca', 'Failed to load content: %{public}s', JSON.stringify(err));
             return;
