@@ -1,0 +1,631 @@
+'use strict';
+
+window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
+  const device = document.querySelector('.device-v2');
+  const drawer = document.getElementById('v2-drawer');
+  const scrim = document.getElementById('v2-scrim');
+  const edge = document.getElementById('v2-edge');
+  const preparedHosts = new Set();
+  const preferences = new Map();
+  const sharedNavigate = navigate;
+  const sharedRender = render;
+  const sharedChatView = views.chat;
+  const sharedUpdateSession = updateSession;
+  const defaultGroupId = 'v2-default';
+  const defaultGroupName = '默认分组';
+  let hostId = route.hostId || hosts[0]?.id || '';
+  let drawerOpen = false;
+  let keepDrawerOnNavigate = false;
+  let activity = 0;
+  let menuTarget;
+  let hostToRemove;
+  let swipe;
+
+  const symbols = {
+    menu: '<path d="M4 7h16M4 12h12M4 17h8"/>',
+    monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+    chevron: '<path d="m5 8.5 7 7 7-7"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    newChat: `<path d="M6 3.25h12a3.5 3.5 0 0 1 3.5 3.5v8.5a3.5 3.5 0 0 1-3.5 3.5h-6.5l-5 2.75v-2.75H6a3.5 3.5 0 0 1-3.5-3.5v-8.5A3.5 3.5 0 0 1 6 3.25Z"/>
+      <path d="M12 6.5v9M7.5 11h9" stroke-width="1.8"/>`,
+    settings: `<path d="M10.4 2.6h3.2l.5 2.5a7.2 7.2 0 0 1 1.2.5l2.1-1.4 2.4 2.4-1.4 2.1a7.2 7.2 0 0 1 .5 1.2l2.5.5v3.2l-2.5.5a7.2 7.2 0 0 1-.5 1.2l1.4 2.1-2.4 2.4-2.1-1.4a7.2 7.2 0 0 1-1.2.5l-.5 2.5h-3.2l-.5-2.5a7.2 7.2 0 0 1-1.2-.5l-2.1 1.4-2.4-2.4 1.4-2.1a7.2 7.2 0 0 1-.5-1.2l-2.5-.5v-3.2l2.5-.5a7.2 7.2 0 0 1 .5-1.2l-1.4-2.1 2.4-2.4 2.1 1.4a7.2 7.2 0 0 1 1.2-.5z"/>
+      <circle cx="12" cy="12" r="3"/>`,
+    pin: '<path d="m10 4 10 10m-8-8-4 4-4 2 8 8 2-4 4-4m-8 4-6 6"/>',
+    edit: '<path d="m5 17-.8 3.8L8 20 20 8l-3-3zM15 7l3 3"/>',
+    trash: '<path d="M4 7h16m-13 0 1 13h8l1-13M9 7V4h6v3m-5 4v5m4-5v5"/>'
+  };
+
+  function icon(name) {
+    if (name === 'folder') return glyph(name);
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${symbols[name]}</svg>`;
+  }
+
+  function workspaceFor(id = hostId) {
+    const workspace = getWorkspace(id);
+    if (preparedHosts.has(id)) return workspace;
+    preparedHosts.add(id);
+    if (params.get('scenario') === 'no-sessions') {
+      workspace.sessions = {};
+      workspace.groups.forEach(group => { group.sessions = []; });
+      return workspace;
+    }
+    if (id === 'mac') {
+      const examples = [
+        { id: 'v2-build', title: '整理构建产物', group: 'harmony', agent: 'Codex', preview: '已整理本次构建的输出文件。' },
+        { id: 'v2-layout', title: '校对工作区布局', group: 'workspace', agent: 'Antigravity', preview: '已记录窄屏布局的核对结果。' }
+      ];
+      for (const example of examples) {
+        const { id: sessionId, title, group, agent, preview } = example;
+        workspace.sessions[sessionId] = { title, agent, preview, kind: 'chat', status: 'idle', updated: '昨天', activityAt: ++activity };
+        workspace.groups.find(item => item.id === group).sessions.push(sessionId);
+        getConversation({ hostId: id, sessionId }).messages.push({ type: 'assistant', text: preview, time: '16:02' });
+      }
+    }
+    const order = id === 'windows' ? ['failed', 'review', 'codex', 'terminal', 'running']
+      : ['failed', 'terminal', 'review', 'running', 'codex'];
+    for (const sessionId of order) {
+      const session = workspace.sessions[sessionId];
+      if (session) session.activityAt = ++activity;
+    }
+    return workspace;
+  }
+
+  function drawerPreferences() {
+    if (!preferences.has(hostId)) preferences.set(hostId, { recent: true, groups: true, more: false });
+    return preferences.get(hostId);
+  }
+
+  function recentEntries(workspace, prioritizePinned = true) {
+    return Object.entries(workspace.sessions)
+      .filter(([, session]) => !session.draftGroupId)
+      .sort(([, a], [, b]) => (prioritizePinned ? (b.drawerPinned || 0) - (a.drawerPinned || 0) : 0) || (b.activityAt || 0) - (a.activityAt || 0));
+  }
+
+  function sessionGroup(workspace, id) {
+    const draftGroupId = workspace.sessions[id]?.draftGroupId;
+    return workspace.groups.find(group => draftGroupId ? group.id === draftGroupId : group.sessions.includes(id));
+  }
+
+  function defaultGroup(workspace) {
+    let group = workspace.groups.find(item => item.id === defaultGroupId);
+    if (!group) {
+      group = { id: defaultGroupId, name: defaultGroupName, path: '', branch: '', sessions: [] };
+      workspace.groups.push(group);
+    }
+    return group;
+  }
+
+  function landing(id) {
+    if (!hosts.some(host => host.id === id)) return { page: 'hosts' };
+    const workspace = workspaceFor(id);
+    const entry = workspace.phase === 'ready' && recentEntries(workspace, false)[0];
+    if (!entry) return { page: 'workspace', hostId: id };
+    entry[1].unread = false;
+    return { page: 'chat', hostId: id, sessionId: entry[0] };
+  }
+
+  function drawerButton() {
+    return `<button class="btn icon round v2-toggle" type="button" data-action="v2-open-drawer" aria-label="打开会话抽屉" aria-controls="v2-drawer" aria-expanded="${drawerOpen}">${icon('menu')}</button>`;
+  }
+
+  function renderChatHeader({ session, chat, terminalControl, workspacePhase }) {
+    const group = sessionGroup(workspaceFor(route.hostId), route.sessionId);
+    const hostName = escapeHtml(activeHost().name);
+    const groupName = escapeHtml(group?.drawerName || group?.name || defaultGroupName);
+    const status = chat.phase === 'error' ? '连接断开 · 重连中' : chat.working ? 'Agent 思考中...' : '';
+    return `<header class="topbar compact-bar v2-chat-header">
+      ${drawerButton()}<h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
+      <div class="row v2-chat-actions">${terminalControl}
+        <button class="btn icon round v2-chat-new" type="button" data-action="v2-new-in-current-group" aria-label="在当前分组新建会话" title="新建会话" ${workspacePhase === 'ready' ? '' : 'disabled'}>${icon('newChat')}</button>
+      </div>
+      <button class="row v2-chat-context" type="button" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}，分组 ${groupName}" aria-haspopup="dialog">
+        <span class="v2-chat-location" title="主机 ${hostName}">${icon('monitor')}<span class="ellipsis">${hostName}</span></span>
+        <span class="v2-chat-location" title="分组 ${groupName}">${icon('folder')}<span class="ellipsis">${groupName}</span></span>
+        ${glyph('chevron', 'v2-context-chevron')}
+      </button>
+      ${status ? `<p class="row v2-chat-status"><i class="dot tiny ${chat.phase === 'error' ? 'state-error' : ''}"></i>${status}</p>` : ''}
+    </header>`;
+  }
+
+  function renderHome() {
+    const host = hosts.find(item => item.id === route.hostId);
+    const header = `<header class="topbar compact-bar">${drawerButton()}<h1 class="grow ellipsis">${host ? escapeHtml(host.name) : 'Orca'}</h1></header>`;
+    if (!host) return `${header}<div class="center-state"><h2>连接你的桌面主机</h2><p class="muted">配对后即可打开这台主机上的会话。</p>${button('配对主机', 'pair', 'blue lg')}</div>`;
+    const { phase } = workspaceFor(host.id);
+    if (phase === 'loading') return `${header}${loading('正在连接主机…')}`;
+    if (phase === 'error') return `${header}<div class="center-state"><h2>主机当前离线</h2><p class="error">暂时无法同步会话，请重新连接。</p><div class="row v2-home-actions">
+      ${button('重新连接', 'v2-reconnect', 'blue md')}${button('选择其他主机', 'v2-host-picker', 'md')}</div></div>`;
+    return `${header}<div class="center-state"><h2>暂无会话</h2>${button('新建会话', 'v2-new-session', 'blue lg')}</div>`;
+  }
+
+  function sessionRow(id, session) {
+    return `<button class="v2-entry" type="button" data-action="open-session" data-kind="session" ${valueAttribute(id)} aria-current="${route.page === 'chat' && route.sessionId === id}" aria-keyshortcuts="Shift+F10">
+      <span class="grow ellipsis">${escapeHtml(session.title)}</span>${renderSessionAgent(session.agent)}
+      ${session.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : ''}${session.unread ? '<i class="v2-unread" aria-label="未读"></i>' : ''}</button>`;
+  }
+
+  function groupRow(group, workspace) {
+    const ids = group.sessions.slice().sort((a, b) => (workspace.sessions[b]?.drawerPinned || 0) - (workspace.sessions[a]?.drawerPinned || 0) ||
+      (workspace.sessions[b]?.activityAt || 0) - (workspace.sessions[a]?.activityAt || 0));
+    return `<button class="v2-entry" type="button" data-action="v2-group-toggle" data-kind="group" ${valueAttribute(group.id)} aria-expanded="${Boolean(group.drawerExpanded)}" aria-keyshortcuts="Shift+F10">
+      ${icon('folder')}<span class="grow ellipsis">${escapeHtml(group.drawerName || group.name)}</span>${group.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : ''}${icon('chevron')}</button>
+      ${group.drawerExpanded ? `<div class="v2-group-items">${ids.map(id => sessionRow(id, workspace.sessions[id])).join('') || '<p class="v2-empty-note">此分组暂无会话</p>'}</div>` : ''}`;
+  }
+
+  function sectionToggle(key, title, expanded) {
+    return `<button class="v2-section-toggle" type="button" data-action="v2-section-toggle" ${valueAttribute(key)} aria-expanded="${expanded}"><span>${title}</span>${icon('chevron')}</button>`;
+  }
+
+  function drawDrawer({ reset = false } = {}) {
+    if (!drawerOpen) return;
+    const offset = reset ? 0 : (drawer.querySelector('.v2-drawer-scroll')?.scrollTop ?? 0);
+    const host = hosts.find(item => item.id === hostId);
+    const workspace = host ? workspaceFor() : null;
+    const online = workspace?.phase === 'ready';
+    const entries = online ? recentEntries(workspace) : [];
+    const groups = online ? workspace.groups.filter(group => !group.drawerHidden && (group.id !== defaultGroupId || group.sessions.length))
+      .sort((a, b) => (b.drawerPinned || 0) - (a.drawerPinned || 0)) : [];
+    const state = drawerPreferences();
+    drawer.innerHTML = `<header class="v2-drawer-top"><div class="row">
+      <button class="v2-host-trigger" type="button" data-action="v2-host-picker" aria-label="选择主机" aria-haspopup="dialog">
+        <span class="v2-host-mark${online ? '' : ' offline'}">${icon('monitor')}</span><span class="grow"><strong class="ellipsis">${escapeHtml(host?.name || '选择主机')}</strong>
+        <span class="v2-host-caption">${host ? online ? (host.relay ? 'Cloud Relay · 在线' : '局域网 · 在线') : '离线' : '未配对'}</span></span>${icon('chevron')}</button>
+      <button class="v2-mini" type="button" data-action="settings" aria-label="设置">${icon('settings')}</button>
+      </div><button class="v2-new" type="button" data-action="v2-new-session" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button></header>
+      <div class="v2-drawer-scroll scroll">${workspace ? online ? `
+      <section class="v2-drawer-section" aria-label="最近会话"><div class="v2-section-head">${sectionToggle('recent', '最近', state.recent)}</div>
+      ${state.recent ? `${entries.slice(0, state.more ? entries.length : 5).map(([id, session]) => sessionRow(id, session)).join('') || '<p class="v2-empty-note">暂无会话</p>'}
+      ${entries.length > 5 ? button(state.more ? '收起' : '查看更多', 'v2-more', 'v2-more') : ''}` : ''}</section>
+      <section class="v2-drawer-section" aria-label="分组"><div class="v2-section-head">${sectionToggle('groups', '分组', state.groups)}
+        <button type="button" class="v2-mini" data-action="v2-add-group" aria-label="新增分组">${icon('plus')}</button></div>
+      ${state.groups ? groups.map(group => groupRow(group, workspace)).join('') || '<p class="v2-empty-note">暂无分组</p>' : ''}</section>`
+      : `<p class="v2-empty-note">${workspace.phase === 'loading' ? '正在连接主机…' : '主机离线，暂时无法加载会话'}</p>`
+      : '<p class="v2-empty-note">配对主机后，这里会显示会话和分组。</p>'}</div>`;
+    drawer.querySelector('.v2-drawer-scroll').scrollTop = offset;
+  }
+
+  function setDrawer(open, restoreFocus = true) {
+    if (drawerOpen === open) return;
+    drawerOpen = open;
+    device.classList.toggle('drawer-open', open);
+    app.inert = open;
+    drawer.inert = !open;
+    drawer.setAttribute('aria-hidden', String(!open));
+    scrim.setAttribute('aria-hidden', String(!open));
+    const trigger = app.querySelector('[data-action="v2-open-drawer"]');
+    trigger?.setAttribute('aria-expanded', String(open));
+    if (open) {
+      drawDrawer();
+      drawer.querySelector('.v2-host-trigger')?.focus({ preventScroll: true });
+    } else if (restoreFocus) trigger?.focus({ preventScroll: true });
+  }
+
+  function withinDrawer(next, replace = false) {
+    keepDrawerOnNavigate = true;
+    try { navigate(next, replace); } finally { keepDrawerOnNavigate = false; }
+  }
+
+  function pickHost(id) {
+    if (!hosts.some(host => host.id === id)) return;
+    hostId = id;
+    withinDrawer(landing(id), true);
+    drawDrawer({ reset: true });
+    drawer.querySelector('.v2-host-trigger')?.focus({ preventScroll: true });
+  }
+
+  function showHosts(managing = false) {
+    const cards = hosts.map(host => {
+      const online = workspaceFor(host.id).phase === 'ready';
+      return `<button type="button" class="row v2-host-row" data-action="${managing ? 'v2-remove-host' : 'v2-pick-host'}" ${valueAttribute(host.id)} ${managing ? '' : `aria-pressed="${host.id === hostId}"`}>
+        ${icon('monitor')}<span class="grow"><strong class="ellipsis">${escapeHtml(host.name)}</strong>
+        <small class="v2-host-state ${online ? 'success-mark' : 'muted'}">${online ? '在线' : '离线'}</small></span>
+        ${managing ? '<span class="v2-danger">移除</span>' : host.id === hostId ? '<span class="success-mark" aria-label="已选中">✓</span>' : ''}</button>`;
+    }).join('');
+    openSheet('v2-hosts', `<section class="sheet v2-host-sheet">${sheetHeader(managing ? '管理已配对主机' : '选择主机', '', '关闭')}
+      ${cards ? `<div class="v2-host-list">${cards}</div>` : '<p class="muted">暂无已配对主机</p>'}
+      <div class="row">${button('配对主机', 'pair', 'blue lg grow')}${cards ? button(managing ? '返回选择' : '管理主机', managing ? 'v2-host-picker' : 'v2-manage-hosts', 'lg grow') : ''}</div></section>`);
+  }
+
+  function showRemoveHost(id) {
+    const host = hosts.find(item => item.id === id);
+    if (!host) return;
+    hostToRemove = id;
+    openSheet('v2-confirm', `<section class="session-modal"><h2 id="overlay-title">移除主机</h2>
+      <p>移除此设备上的「${escapeHtml(host.name)}」配对记录。再次连接时需要重新配对。</p>
+      <div class="choice-row">${button('取消', 'v2-manage-hosts')}${button('确认移除', 'v2-confirm-remove-host', 'delete-confirm')}</div></section>`);
+  }
+
+  function removeHost() {
+    const position = hosts.findIndex(host => host.id === hostToRemove);
+    if (position < 0) return;
+    const [removed] = hosts.splice(position, 1);
+    hostToRemove = undefined;
+    if (removed.id === hostId) {
+      hostId = hosts[0]?.id || '';
+      withinDrawer(landing(hostId), true);
+    }
+    showHosts(true);
+    toast('已移除主机');
+  }
+
+  function startSession(groupId) {
+    if (!hostId) return;
+    const workspace = workspaceFor();
+    if (workspace.phase !== 'ready') return;
+    const group = workspace.groups.find(item => item.id === groupId) || defaultGroup(workspace);
+    const sessionId = `session-${++sequence}`;
+    workspace.sessions[sessionId] = {
+      title: '新会话', kind: 'chat', agent: agents.antigravity.title,
+      status: 'idle', draftGroupId: group.id
+    };
+    navigate({ page: 'chat', hostId, sessionId });
+  }
+
+  function startInCurrentGroup() {
+    if (route.page === 'chat') startSession(sessionGroup(workspaceFor(route.hostId), route.sessionId)?.id);
+  }
+
+  function editableDraft() {
+    if (route.page !== 'chat') return;
+    const session = workspaceFor(route.hostId).sessions[route.sessionId];
+    if (!session?.draftGroupId) return;
+    const chat = getConversation();
+    if (!chat.sending && !chat.modelLoading) return session;
+  }
+
+  function locationRow(label, name, action) {
+    const content = `<span>${label}</span><strong class="ellipsis">${escapeHtml(name)}</strong>`;
+    return action
+      ? `<button type="button" class="v2-location-row" data-action="${action}">${content}<span class="v2-chevron" aria-hidden="true">›</span></button>`
+      : `<div class="v2-location-row">${content}</div>`;
+  }
+
+  function showLocation() {
+    if (route.page !== 'chat') return;
+    const workspace = workspaceFor(route.hostId);
+    const session = workspace.sessions[route.sessionId];
+    const group = sessionGroup(workspace, route.sessionId);
+    const editable = editableDraft();
+    openSheet('v2-location', `<section class="sheet v2-location-sheet">
+      ${sheetHeader('任务运行设置', '', '关闭')}
+      <div class="v2-host-list">
+        ${locationRow('主机', activeHost().name, editable && 'v2-location-hosts')}
+        ${locationRow('分组', group?.drawerName || group?.name || defaultGroupName, editable && 'v2-location-groups')}
+        ${session.draftGroupId ? locationRow('Agent', session.agent, editable && 'v2-location-agents') : ''}
+      </div>
+    </section>`);
+  }
+
+  function locationOption(action, id, mark, label, selected, caption = '', disabled = false) {
+    return `<button type="button" class="row v2-host-row" data-action="${action}" ${valueAttribute(id)} aria-pressed="${selected}" ${disabled ? 'disabled' : ''}>
+      ${mark}<span class="grow"><strong class="ellipsis">${escapeHtml(label)}</strong>${caption ? `<small class="muted ellipsis">${escapeHtml(caption)}</small>` : ''}</span>
+      ${selected ? '<span class="success-mark" aria-hidden="true">✓</span>' : ''}</button>`;
+  }
+
+  function showLocationOptions(type, title, options, footer = '') {
+    openSheet(type, `<section class="sheet v2-host-sheet v2-location-sheet">
+      <header class="row spread">${button('返回', 'v2-location', 'sm')}<h2 id="overlay-title">${title}</h2>${sheetCloseButton()}</header>
+      <div class="v2-host-list">${options}</div>${footer}</section>`);
+  }
+
+  function showLocationHosts() {
+    if (!editableDraft()) return;
+    const options = hosts.map(host => {
+      const online = workspaceFor(host.id).phase === 'ready';
+      return locationOption('v2-set-host', host.id, icon('monitor'), host.name, host.id === route.hostId, online ? '在线' : '离线', !online);
+    });
+    showLocationOptions('v2-location-hosts', '选择主机', options.join(''));
+  }
+
+  function showLocationGroups() {
+    const session = editableDraft();
+    if (!session) return;
+    const workspace = workspaceFor(route.hostId);
+    const groups = [defaultGroup(workspace), ...workspace.groups.filter(group => group.id !== defaultGroupId && !group.drawerHidden)];
+    const options = groups.map(group => locationOption('v2-set-group', group.id, icon('folder'), group.drawerName || group.name, group.id === session.draftGroupId));
+    showLocationOptions('v2-location-groups', '选择分组', options.join(''), button('新建分组', 'v2-create-group', 'lg blue-soft fill'));
+  }
+
+  function showLocationAgents() {
+    const session = editableDraft();
+    if (!session) return;
+    const options = Object.entries(agents).map(([key, agent]) => locationOption('v2-set-agent', key, renderSessionAgent(agent.title), agent.title, agent.title === session.agent, agent.summary));
+    showLocationOptions('v2-location-agents', '选择 Agent', options.join(''));
+  }
+
+  function setDraftHost(id) {
+    const session = editableDraft();
+    if (!session || !hosts.some(host => host.id === id)) return;
+    if (id === route.hostId) { showLocation(); return; }
+    const workspace = workspaceFor(id);
+    if (workspace.phase !== 'ready') return;
+    const { hostId: previousHost, sessionId } = route;
+    const previousKey = `${previousHost}/${sessionId}`;
+    conversations.set(`${id}/${sessionId}`, getConversation());
+    conversations.delete(previousKey);
+    delete workspaceFor(previousHost).sessions[sessionId];
+    workspace.sessions[sessionId] = session;
+    session.draftGroupId = defaultGroup(workspace).id;
+    navigate({ page: 'chat', hostId: id, sessionId }, true);
+    app.querySelector('[data-action="v2-location"]')?.focus({ preventScroll: true });
+    showLocation();
+  }
+
+  function setDraftGroup(id) {
+    const session = editableDraft();
+    const group = workspaceFor(route.hostId).groups.find(item => item.id === id && !item.drawerHidden);
+    if (!session || !group) return;
+    session.draftGroupId = group.id;
+    render({ keep: true });
+    showLocation();
+  }
+
+  function setDraftAgent(key) {
+    const session = editableDraft();
+    if (!session || !Object.hasOwn(agents, key)) return;
+    if (session.agent !== agents[key].title) {
+      session.agent = agents[key].title;
+      const [model] = demoModelsByAgent[key];
+      Object.assign(getConversation(), { modelId: model.id, modelLabel: model.label });
+      render({ keep: true });
+    }
+    showLocation();
+  }
+
+  function showCreateGroup() {
+    if (!editableDraft()) return;
+    openSheet('v2-location-create-group', `<form class="session-modal" id="v2-group-create">
+      <h2 id="overlay-title">新建分组</h2>
+      <input name="name" class="input" required maxlength="80" aria-label="分组名称" placeholder="分组名称" autofocus>
+      <p class="error" role="alert" hidden></p>
+      <div class="choice-row">${button('取消', 'v2-location-groups')}${button('创建', '', 'blue', 'disabled')}</div>
+    </form>`);
+  }
+
+  function createDraftGroup(form) {
+    if (!editableDraft()) return;
+    const name = form.elements.name.value.trim();
+    if (!name) return;
+    const workspace = workspaceFor(route.hostId);
+    if (workspace.groups.some(group => !group.drawerHidden && (group.drawerName || group.name) === name)) {
+      const error = form.querySelector('[role="alert"]');
+      error.textContent = '该主机下已存在同名分组。';
+      error.hidden = false;
+      form.elements.name.focus();
+      return;
+    }
+    const id = `v2-group-${++sequence}`;
+    workspace.groups.push({ id, name, path: '', branch: '', sessions: [] });
+    drawerPreferences().groups = true;
+    setDraftGroup(id);
+  }
+
+  function openContext(row) {
+    if (!drawerOpen || overlay.open || !row.isConnected) return;
+    const id = row.dataset.value;
+    const workspace = workspaceFor();
+    const group = row.dataset.kind === 'group' ? workspace.groups.find(item => item.id === id) : undefined;
+    const session = group ? undefined : workspace.sessions[id];
+    if (!group && !session) return;
+    const item = group || session;
+    menuTarget = { id, group: Boolean(group), hostId };
+    row.focus({ preventScroll: true });
+    const options = [
+      ...(group ? [['新建会话', 'v2-new-session', 'plus', id]] : []),
+      [item.drawerPinned ? '取消置顶' : '置顶', 'v2-pin', 'pin'],
+      ...(group?.id === defaultGroupId ? [] : [['重命名', 'v2-rename', 'edit']]),
+      ...(group && group.id !== defaultGroupId ? [['移除分组', 'v2-remove-group', 'trash']] : session?.kind === 'chat' ? [['删除会话', 'v2-delete-session', 'trash']] : [])
+    ];
+    const root = device.getBoundingClientRect();
+    const anchor = row.getBoundingClientRect();
+    const height = options.length * 40 + 10;
+    const below = anchor.bottom - root.top + 5;
+    const top = below + height + 24 < root.height ? below : Math.max(36, anchor.top - root.top - height - 5);
+    const left = Math.max(10, anchor.right - root.left - 164);
+    openSheet('v2-context', `<section class="v2-context" style="left:${left}px;top:${top}px">
+      <h2 id="overlay-title" hidden>${escapeHtml(item.drawerName || item.name || item.title)}</h2>
+      ${options.map(([label, act, symbol, value]) => `<button type="button" data-action="${act}" ${value ? valueAttribute(value) : ''} class="${symbol === 'trash' ? 'v2-danger' : ''}">${icon(symbol)}${label}</button>`).join('')}</section>`);
+  }
+
+  function contextItem() {
+    const workspace = workspaceFor(menuTarget.hostId);
+    return menuTarget.group ? workspace.groups.find(group => group.id === menuTarget.id) : workspace.sessions[menuTarget.id];
+  }
+
+  function pinContextItem() {
+    const item = contextItem();
+    item.drawerPinned = item.drawerPinned ? 0 : ++activity;
+    closeSheet();
+    drawDrawer();
+    toast(item.drawerPinned ? '已置顶' : '已取消置顶');
+  }
+
+  function setSessionAction() {
+    const { id, hostId: targetHost } = menuTarget;
+    sessionAction = { id, hostId: targetHost, name: contextItem().title, busy: false };
+  }
+
+  function renameContextItem() {
+    if (!menuTarget.group) {
+      setSessionAction();
+      showSessionRename();
+      return;
+    }
+    const group = contextItem();
+    openSheet('v2-confirm', `<form class="session-modal" id="v2-group-rename"><h2 id="overlay-title">重命名分组</h2>
+      <input name="name" class="input" required maxlength="80" aria-label="分组名称" value="${escapeHtml(group.drawerName || group.name)}" autofocus>
+      <div class="choice-row">${button('取消', 'dismiss')}${button('保存', '', 'blue')}</div></form>`);
+  }
+
+  function removeGroup(confirm = false) {
+    const group = contextItem();
+    if (confirm) {
+      group.drawerHidden = true;
+      closeSheet();
+      drawDrawer();
+      toast('已移除分组');
+      return;
+    }
+    openSheet('v2-confirm', `<section class="session-modal"><h2 id="overlay-title">移除分组</h2>
+      <p>从抽屉移除「${escapeHtml(group.drawerName || group.name)}」。该分组下的会话仍可在「最近」中打开。</p>
+      <div class="choice-row">${button('取消', 'dismiss')}${button('移除分组', 'v2-confirm-remove-group', 'delete-confirm')}</div></section>`);
+  }
+
+  function reconnect() {
+    const id = route.hostId;
+    const workspace = workspaceFor(id);
+    workspace.phase = 'loading';
+    render();
+    setTimeout(() => {
+      workspace.phase = 'ready';
+      if (route.page === 'workspace' && route.hostId === id) withinDrawer(landing(id), true);
+    }, 720);
+  }
+
+  views.chat = () => sharedChatView(renderChatHeader);
+  views.hosts = views.workspace = renderHome;
+  render = options => {
+    sharedRender(options);
+    if (sheet.startsWith('v2-location')) sheetTrigger = app.querySelector('[data-action="v2-location"]');
+    drawDrawer();
+  };
+  navigate = (next, replace) => {
+    if (next.hostId) hostId = next.hostId;
+    if (!keepDrawerOnNavigate) setDrawer(false, false);
+    sharedNavigate(next.page === 'workspace' ? landing(next.hostId) : next, replace);
+  };
+  updateSession = (target, changes) => {
+    sharedUpdateSession(target, changes);
+    const workspace = workspaceFor(target.hostId);
+    const session = workspace.sessions[target.sessionId];
+    if (session && Object.hasOwn(changes, 'updated')) {
+      session.activityAt = ++activity;
+      if (session.draftGroupId) {
+        const group = sessionGroup(workspace, target.sessionId) || defaultGroup(workspace);
+        group.sessions.unshift(target.sessionId);
+        group.drawerExpanded = true;
+        session.title = Array.from(changes.preview.replace(/\s+/g, ' ')).slice(0, 36).join('') || session.title;
+        delete session.draftGroupId;
+        if (sheet === 'v2-location' && chatIsOpen(target)) showLocation();
+      }
+    }
+    drawDrawer();
+  };
+  refreshSessionList = (workspace, focusId) => {
+    if (route.page === 'chat' && route.hostId === hostId && !workspace.sessions[route.sessionId]) withinDrawer(landing(hostId), true);
+    else render({ keep: true });
+    if (focusId) drawer.querySelector(`[data-kind="session"][data-value="${focusId}"]`)?.focus({ preventScroll: true });
+  };
+  Object.assign(actions, {
+    'v2-open-drawer': () => setDrawer(true),
+    'v2-close-drawer': () => setDrawer(false),
+    'v2-host-picker': () => showHosts(),
+    'v2-manage-hosts': () => showHosts(true),
+    'v2-pick-host': pickHost,
+    'v2-remove-host': showRemoveHost,
+    'v2-confirm-remove-host': removeHost,
+    'v2-new-session': startSession,
+    'v2-new-in-current-group': startInCurrentGroup,
+    'v2-location': showLocation,
+    'v2-location-hosts': showLocationHosts,
+    'v2-location-groups': showLocationGroups,
+    'v2-location-agents': showLocationAgents,
+    'v2-set-host': setDraftHost,
+    'v2-set-group': setDraftGroup,
+    'v2-set-agent': setDraftAgent,
+    'v2-create-group': showCreateGroup,
+    'v2-add-group': () => { drawerPreferences().groups = true; newProject(); },
+    'v2-section-toggle': key => { const state = drawerPreferences(); state[key] = !state[key]; drawDrawer(); },
+    'v2-more': () => { const state = drawerPreferences(); state.more = !state.more; drawDrawer(); },
+    'v2-group-toggle': id => {
+      const group = workspaceFor().groups.find(item => item.id === id);
+      group.drawerExpanded = !group.drawerExpanded;
+      drawDrawer();
+      drawer.querySelector(`[data-kind="group"][data-value="${id}"]`)?.focus({ preventScroll: true });
+    },
+    'v2-pin': pinContextItem,
+    'v2-rename': renameContextItem,
+    'v2-delete-session': () => { setSessionAction(); showSessionDelete(); },
+    'v2-remove-group': () => removeGroup(),
+    'v2-confirm-remove-group': () => removeGroup(true),
+    'v2-reconnect': reconnect
+  });
+
+  overlay.addEventListener('input', event => {
+    const form = event.target.form;
+    if (form?.id !== 'v2-group-create') return;
+    form.querySelector('button[type="submit"]').disabled = !event.target.value.trim();
+    form.querySelector('[role="alert"]').hidden = true;
+  });
+
+  overlay.addEventListener('submit', event => {
+    if (event.target.id === 'v2-group-create') {
+      event.preventDefault();
+      createDraftGroup(event.target);
+      return;
+    }
+    if (event.target.id !== 'v2-group-rename') return;
+    event.preventDefault();
+    const input = event.target.elements.name;
+    const title = input.value.trim();
+    if (!title) { input.focus(); return; }
+    contextItem().drawerName = title;
+    closeSheet();
+    drawDrawer();
+    toast('已重命名分组');
+  });
+
+  drawer.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const row = event.target.closest('[data-kind]');
+    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, direction: -1 };
+    if (!row) return;
+    const timer = setTimeout(() => {
+      if (!drawerOpen || overlay.open || !row.isConnected) return;
+      suppressLongPressClick = true;
+      openContext(row);
+    }, 500);
+    sessionPress = { timer, id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  edge.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.isPrimary && app.querySelector('.v2-toggle')) swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, direction: 1 };
+  });
+  document.addEventListener('pointerup', event => {
+    if (swipe?.id !== event.pointerId) return;
+    const { x, y, direction } = swipe;
+    swipe = undefined;
+    const dx = (event.clientX - x) * direction;
+    if (!overlay.open && dx > 48 && dx > Math.abs(event.clientY - y) * 1.25) {
+      suppressLongPressClick = true;
+      setDrawer(direction === 1);
+    }
+  });
+  document.addEventListener('pointercancel', event => { if (swipe?.id === event.pointerId) swipe = undefined; });
+  drawer.addEventListener('contextmenu', event => {
+    const row = event.target.closest('[data-kind]');
+    if (row) { event.preventDefault(); openContext(row); }
+  });
+  drawer.addEventListener('keydown', event => {
+    const row = event.target.closest('[data-kind]');
+    if (row && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      event.preventDefault();
+      openContext(row);
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drawerOpen && !overlay.open && !event.defaultPrevented) {
+      event.preventDefault();
+      setDrawer(false);
+    }
+  });
+  window.addEventListener('popstate', () => {
+    if (route.hostId) hostId = route.hostId;
+    setDrawer(false, false);
+    if (route.page === 'workspace' || route.page === 'hosts' && hosts.length) navigate(landing(hostId), true);
+  });
+
+  if (hostId) {
+    const workspace = workspaceFor();
+    if (route.page === 'hosts' || route.page === 'workspace' || route.sessionId && !workspace.sessions[route.sessionId]) prepareRoute(landing(hostId));
+  }
+};

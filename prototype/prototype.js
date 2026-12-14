@@ -38,6 +38,11 @@ let notificationBannerTimer;
 let swipeOpen = '';
 let swipeStart;
 let ignoreHostClickUntil = 0;
+let voiceMode = false;
+let voiceGranted = params.get('voice') === 'denied' ? false : params.get('voice') === 'prompt' ? false : true;
+let voicePress;
+let voiceSeq = 0;
+let modelSheetBusy = false;
 let pair = newPair();
 let previewState = { source: false, wrap: true };
 let route = routeFromLocation();
@@ -72,9 +77,14 @@ function panelHeader(title, classes = 'plain-bar') {
   return `<header class="topbar ${classes}">${backButton('返回')}<h1>${title}</h1></header>`;
 }
 
+function sheetCloseButton() {
+  return `<button type="button" class="btn icon round v2-sheet-close" data-action="dismiss" aria-label="关闭">${glyph('close')}</button>`;
+}
+
 function sheetHeader(title, subtitle = '', cancel = '取消') {
+  const dismiss = cancel === '关闭' && overlay.closest('.device-v2') ? sheetCloseButton() : button(cancel, 'dismiss', 'sm');
   return `<header class="row spread"><div class="grow"><h2 id="overlay-title">${title}</h2>
-    ${subtitle ? `<p class="muted">${escapeHtml(subtitle)}</p>` : ''}</div>${button(cancel, 'dismiss', 'sm')}</header>`;
+    ${subtitle ? `<p class="muted">${escapeHtml(subtitle)}</p>` : ''}</div>${dismiss}</header>`;
 }
 
 function toast(message) {
@@ -193,11 +203,14 @@ function getConversation(target = route) {
   const key = `${target.hostId}/${target.sessionId}`;
   if (!conversations.has(key)) {
     const session = getWorkspace(target.hostId).sessions[target.sessionId];
+    const agentKey = sessionAgentKey(session.agent);
+    const defaultModel = (demoModelsByAgent[agentKey] || demoModelsByAgent.antigravity)[0];
     conversations.set(key, {
       phase: session.status === 'error' ? 'error' : 'ready', working: session.status === 'working',
       older: target.sessionId === 'codex', olderLoaded: false, raw: false, draft: '', pending: [], messages: [],
       terminal: [], approval: '', answers: { pages: [], pace: '', other: '' }, questionDone: false,
-      singleAnswer: '', statusHint: '', sending: false, turn: 0
+      singleAnswer: '', statusHint: '', sending: false, turn: 0,
+      modelId: defaultModel.id, modelLabel: defaultModel.label, modelLoading: false
     });
   }
   return conversations.get(key);
@@ -524,16 +537,17 @@ function refreshWorkspace() {
   }, 750);
 }
 
-function renderChat() {
+function renderChat(renderHeader) {
   const workspace = getWorkspace();
   const session = workspace.sessions[route.sessionId];
   const group = workspace.groups.find(item => item.sessions.includes(route.sessionId));
   const chat = getConversation();
   const terminal = session.kind === 'terminal';
+  const terminalControl = terminal ? button(chat.raw ? '对话' : '终端', 'terminal-mode', 'sm purple') : '';
   const status = chat.phase === 'error' ? '连接断开 · 重连中' : chat.working ? 'Agent 思考中...' : `${group?.name || '工作区'} · ${group?.branch || session.agent}`;
-  const header = `<header class="topbar compact-bar">${backButton()}<div class="grow"><h1 class="ellipsis">${escapeHtml(session.title)}</h1>
+  const header = renderHeader ? renderHeader({ session, group, chat, terminalControl, workspacePhase: workspace.phase }) : `<header class="topbar compact-bar">${backButton()}<div class="grow"><h1 class="ellipsis">${escapeHtml(session.title)}</h1>
     <p class="row"><i class="dot tiny ${chat.phase === 'error' ? 'state-error' : chat.working ? '' : 'state-chat'}"></i><span class="ellipsis">${escapeHtml(status)}</span></p></div>
-    ${terminal ? button(chat.raw ? '对话' : '终端', 'terminal-mode', 'sm purple') : ''}</header>`;
+    ${terminalControl}</header>`;
   let body;
   if (chat.phase === 'loading') body = loading('正在同步会话内容...');
   else if (chat.phase === 'error') body = `<div class="center-state"><h2>无法加载会话</h2><p class="error">连接已断开，无法同步会话内容</p>${button('重试', 'retry-chat', 'primary md')}</div>`;
@@ -613,13 +627,19 @@ function assistant(content, time) {
 }
 
 function fileReviewMessage() {
+  const sampleSnippet = [
+    '// 文件预览支持语法高亮与行号定位',
+    'const modes = { markdown: "渲染 / 源码", code: "换行 / 横滚" };',
+    'export function openPreview(path: string, line?: number): boolean {',
+    '  return path.length > 0 && (line ?? 1) > 0;',
+    '}'
+  ].join('\n');
   return `<p>已核对文件预览交互，可以直接打开以下示例。</p>
     <ul><li>${linkToFile('readme', 'README.md')}，查看 Markdown 渲染与源码。</li>
       <li>${linkToFile('html', 'preview.html')}，在页面预览和源码间切换。</li>
-      <li>${linkToFile('code', 'NativeChatPage.ets:12–15')}，定位并高亮对应代码行。</li></ul>
+      <li>${linkToFile('code', 'NativeChatPage.ets:18–22')}，定位并高亮对应代码行。</li></ul>
     <blockquote>从文件预览返回后，仍可继续查看当前会话。</blockquote>
-    <div class="code-block"><header>text</header><pre>README.md → 渲染 / 源码
-NativeChatPage.ets → 换行 / 横滚</pre></div>
+    <div class="code-block"><header><span class="code-lang">ArkTS</span><button class="text-btn" type="button" data-action="copy-code">复制代码</button></header><pre>${highlightCodeBlock(sampleSnippet, 'ets')}</pre></div>
     <p>${linkToFile('missing', 'missing.md')} 可查看文件读取失败时的反馈。</p>`;
 }
 
@@ -674,28 +694,54 @@ function questionCard(chat) {
 
 function renderComposer(chat, terminal) {
   const ready = chat.phase === 'ready';
-  return `<footer class="composer">${chat.pending.length ? `<div class="attachment-tray" aria-label="待发送附件">${chat.pending.map(item => `<div class="attachment-chip">${item.kind === 'image' ? `<img src="${escapeHtml(item.url)}" alt="">` : glyph('file')}<span class="grow"><span class="ellipsis">${escapeHtml(item.name)}</span><small>${item.uploading ? '上传中 45%' : item.size}</small></span>
-    <button class="remove" type="button" data-action="remove-attachment" ${valueAttribute(item.id)} aria-label="移除 ${escapeHtml(item.name)}" ${chat.sending ? 'disabled' : ''}>✕</button></div>`).join('')}</div>` : ''}
-    ${chat.statusHint ? `<p class="info send-feedback" role="status">${chat.statusHint}</p>` : ''}
-    <form class="row" id="composer-form" data-terminal="${terminal}">
-      ${button('+', 'attachments', 'round md add', `aria-label="添加附件"${!ready || chat.sending ? ' disabled' : ''}`)}
-      <textarea class="input grow" rows="1" id="chat-input" aria-label="${terminal ? '终端指令' : '消息'}" placeholder="${terminal ? '输入指令或消息发送给终端...' : '发消息给 Agent...'}">${escapeHtml(chat.draft)}</textarea>
-      ${button('发送', '', 'round md send blue', 'id="send-message" disabled')}</form></footer>`;
+  const disabled = !ready || chat.sending;
+  const recording = Boolean(voicePress?.active);
+  const cancelling = Boolean(voicePress?.cancelling);
+  const hud = recording ? `<div class="voice-hud${cancelling ? ' is-cancelling' : ''}" role="status" aria-live="polite">
+    <div class="voice-hud-head"><span class="voice-waves" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="grow">${cancelling ? '松开手指，取消发送' : '华为系统语音识别 · 正在聆听'}</span></div>
+    <p class="voice-transcript">${escapeHtml(voicePress.transcript || '请开始说话...')}</p>
+    <p class="voice-hint">${cancelling ? '已上滑至取消区域' : '松开发送 · 上滑取消'}</p></div>` : '';
+  const tray = chat.pending.length ? `<div class="attachment-tray" aria-label="待发送附件">${chat.pending.map(item => `<div class="attachment-chip">${item.kind === 'image' ? `<img src="${escapeHtml(item.url)}" alt="">` : glyph('file')}<span class="grow"><span class="ellipsis">${escapeHtml(item.name)}</span><small>${item.uploading ? '上传中 45%' : item.size}</small></span>
+    <button class="remove" type="button" data-action="remove-attachment" ${valueAttribute(item.id)} aria-label="移除 ${escapeHtml(item.name)}" ${chat.sending ? 'disabled' : ''}>✕</button></div>`).join('')}</div>` : '';
+  if (voiceMode) {
+    return `<footer class="composer">${hud}${tray}${chat.statusHint ? `<p class="info send-feedback" role="status">${chat.statusHint}</p>` : ''}
+      <div class="composer-card is-voice${recording ? ' is-recording' : ''}${cancelling ? ' is-cancelling' : ''}" id="composer-form" data-terminal="${terminal}">
+        <button type="button" class="composer-icon-btn" data-action="toggle-voice-mode" aria-label="切换文字输入" ${recording ? 'disabled' : ''}>${glyph('keyboard')}</button>
+        <button type="button" class="voice-hold-btn" id="voice-hold-btn" ${disabled ? 'disabled' : ''}>${cancelling ? '松开取消' : recording ? '松开发送' : '按住说话'}</button>
+        <button type="button" class="composer-icon-btn" data-action="attachments" aria-label="添加附件" ${disabled || recording ? 'disabled' : ''}>${glyph('plus')}</button>
+      </div></footer>`;
+  }
+  return `<footer class="composer">${chat.statusHint ? `<p class="info send-feedback" role="status">${chat.statusHint}</p>` : ''}
+    <form class="composer-card" id="composer-form" data-terminal="${terminal}">${tray}
+      <textarea rows="1" id="chat-input" aria-label="${terminal ? '终端指令' : '消息'}" placeholder="${terminal ? '输入终端指令...' : '发消息...'}">${escapeHtml(chat.draft)}</textarea>
+      <div class="composer-bar">
+        <div class="composer-tools">
+          <button type="button" class="composer-icon-btn" data-action="toggle-voice-mode" aria-label="切换语音输入" ${disabled ? 'disabled' : ''}>${glyph('voice')}</button>
+          ${terminal ? '' : `<button type="button" class="model-trigger" data-action="open-models" aria-label="切换模型，当前 ${escapeHtml(chat.modelLabel)}" ${disabled || chat.modelLoading ? 'disabled' : ''}>${glyph('bolt')}<span class="ellipsis">${escapeHtml(chat.modelLoading ? '切换中...' : chat.modelLabel)}</span>${glyph('chevron', 'chevron')}</button>`}
+        </div>
+        <div class="composer-tools">
+          <button type="button" class="composer-icon-btn" data-action="attachments" aria-label="添加附件" ${disabled ? 'disabled' : ''}>${glyph('plus')}</button>
+          <button type="submit" class="composer-send" id="send-message" aria-label="发送" disabled>${glyph('send')}</button>
+        </div>
+      </div></form></footer>`;
 }
 
 function updateComposer() {
   const composer = app.querySelector('#composer-form');
   if (!composer) return;
-  const chat = getConversation();
   const input = composer.querySelector('#chat-input');
-  input.style.height = '40px';
-  input.style.height = `${Math.min(112, Math.max(40, input.scrollHeight + 2))}px`;
+  if (!input) return;
+  const chat = getConversation();
+  input.style.height = '36px';
+  input.style.height = `${Math.min(112, Math.max(36, input.scrollHeight))}px`;
   const hasDraft = Boolean(chat.draft.trim() || chat.pending.length);
   const stop = composer.dataset.terminal !== 'true' && chat.working && !hasDraft;
   const send = composer.querySelector('#send-message');
   send.disabled = chat.phase !== 'ready' || chat.sending || (!hasDraft && !stop);
   send.classList.toggle('stop', stop);
-  send.textContent = chat.sending ? '...' : stop ? '停止' : '发送';
+  send.setAttribute('aria-label', stop ? '停止生成' : '发送');
+  send.innerHTML = chat.sending ? spinner(true) : glyph(stop ? 'stop' : 'send');
 }
 
 function chatIsOpen(target) {
@@ -799,6 +845,184 @@ function finishSend(target, chat, terminal, text, files) {
   }, 1600);
 }
 
+const CODE_KEYWORDS = new Set([
+  'import', 'export', 'from', 'as', 'default', 'struct', 'class', 'interface', 'type', 'enum',
+  'extends', 'implements', 'const', 'let', 'var', 'function', 'return', 'if', 'else', 'for',
+  'while', 'do', 'switch', 'case', 'break', 'continue', 'try', 'catch', 'finally', 'throw',
+  'new', 'this', 'super', 'async', 'await', 'private', 'public', 'protected', 'static',
+  'readonly', 'void', 'typeof', 'instanceof', 'in', 'of', 'def', 'elif', 'pass', 'with',
+  'lambda', 'yield', 'fn', 'pub', 'mut', 'match', 'impl', 'trait', 'package', 'func', 'defer', 'go'
+]);
+
+const CODE_LITERALS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'None', 'True', 'False']);
+const CODE_PRIMITIVES = new Set(['string', 'number', 'boolean', 'any', 'unknown', 'never', 'object', 'int', 'float', 'bool', 'char', 'u8', 'u32', 'i32', 'usize']);
+
+const LANG_LABELS = {
+  ets: 'ArkTS', ts: 'TypeScript', tsx: 'TSX', js: 'JavaScript', jsx: 'JSX', mjs: 'JavaScript',
+  html: 'HTML', htm: 'HTML', svg: 'SVG', xml: 'XML', css: 'CSS', scss: 'SCSS',
+  json: 'JSON', json5: 'JSON5', md: 'Markdown', markdown: 'Markdown',
+  py: 'Python', go: 'Go', rs: 'Rust', java: 'Java', kt: 'Kotlin', swift: 'Swift',
+  sh: 'Shell', bash: 'Bash', ps1: 'PowerShell', yaml: 'YAML', yml: 'YAML', sql: 'SQL', txt: 'Text'
+};
+
+function fileExtension(name) {
+  const parts = String(name || '').toLowerCase().split('.');
+  return parts.length > 1 ? parts.at(-1) : '';
+}
+
+function languageLabelFor(name) {
+  const ext = fileExtension(name);
+  return LANG_LABELS[ext] || (ext ? ext.toUpperCase() : 'Code');
+}
+
+function wrapToken(kind, text) {
+  const escaped = escapeHtml(text);
+  return kind ? `<span class="tok-${kind}">${escaped}</span>` : escaped;
+}
+
+function highlightMarkupLine(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line.startsWith('<!--', i)) {
+      const end = line.indexOf('-->', i + 4);
+      const slice = end >= 0 ? line.slice(i, end + 3) : line.slice(i);
+      out += wrapToken('comment', slice);
+      i += slice.length;
+    } else if (line[i] === '<') {
+      const close = line.indexOf('>', i + 1);
+      if (close < 0) {
+        out += escapeHtml(line.slice(i));
+        break;
+      }
+      const tagBody = line.slice(i + 1, close);
+      const tagMatch = /^([/!]?[A-Za-z][\w:-]*)([\s\S]*)$/.exec(tagBody);
+      if (!tagMatch) {
+        out += escapeHtml(line.slice(i, close + 1));
+      } else {
+        out += wrapToken('punct', '<') + wrapToken('tag', tagMatch[1]);
+        let rest = tagMatch[2];
+        let j = 0;
+        while (j < rest.length) {
+          const attrMatch = /^(\s+)([A-Za-z_:@][\w:.-]*)(\s*=\s*)?/.exec(rest.slice(j));
+          if (attrMatch) {
+            out += escapeHtml(attrMatch[1]) + wrapToken('attr', attrMatch[2]);
+            j += attrMatch[1].length + attrMatch[2].length;
+            if (attrMatch[3]) {
+              out += wrapToken('punct', attrMatch[3]);
+              j += attrMatch[3].length;
+              const q = rest[j];
+              if (q === '"' || q === "'") {
+                const qEnd = rest.indexOf(q, j + 1);
+                const val = qEnd >= 0 ? rest.slice(j, qEnd + 1) : rest.slice(j);
+                out += wrapToken('string', val);
+                j += val.length;
+              }
+            }
+          } else {
+            out += escapeHtml(rest[j]);
+            j += 1;
+          }
+        }
+        out += wrapToken('punct', '>');
+      }
+      i = close + 1;
+    } else {
+      const nextTag = line.indexOf('<', i);
+      const text = nextTag >= 0 ? line.slice(i, nextTag) : line.slice(i);
+      out += escapeHtml(text);
+      i += text.length;
+    }
+  }
+  return out || ' ';
+}
+
+function highlightCodeLine(line, ext) {
+  if (!line) return ' ';
+  const lower = (ext || '').toLowerCase();
+  if (['html', 'htm', 'xml', 'svg'].includes(lower)) return highlightMarkupLine(line);
+  if (['md', 'markdown'].includes(lower)) {
+    if (/^\s*#{1,6}\s/.test(line)) return wrapToken('keyword', line);
+    if (/^\s*>/.test(line)) return wrapToken('comment', line);
+    if (/^\s*[-*+]\s/.test(line)) {
+      const m = /^(\s*[-*+]\s)(.*)$/.exec(line);
+      return wrapToken('punct', m[1]) + escapeHtml(m[2]);
+    }
+    return escapeHtml(line);
+  }
+  const hashComment = ['py', 'sh', 'bash', 'yaml', 'yml', 'toml', 'ps1'].includes(lower);
+  const isJson = ['json', 'json5'].includes(lower);
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '/' && line[i + 1] === '/') {
+      out += wrapToken('comment', line.slice(i));
+      break;
+    }
+    if (ch === '/' && line[i + 1] === '*') {
+      const end = line.indexOf('*/', i + 2);
+      const slice = end >= 0 ? line.slice(i, end + 2) : line.slice(i);
+      out += wrapToken('comment', slice);
+      i += slice.length;
+      continue;
+    }
+    if (hashComment && ch === '#') {
+      out += wrapToken('comment', line.slice(i));
+      break;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < line.length && line[j] !== ch) {
+        if (line[j] === '\\') j += 1;
+        j += 1;
+      }
+      const slice = line.slice(i, Math.min(line.length, j + 1));
+      const isJsonKey = isJson && /^\s*:/.test(line.slice(j + 1));
+      out += wrapToken(isJsonKey ? 'attr' : 'string', slice);
+      i += slice.length;
+      continue;
+    }
+    if (ch === '@' && /[A-Za-z_]/.test(line[i + 1] || '')) {
+      const m = /^@[A-Za-z_]\w*/.exec(line.slice(i));
+      out += wrapToken('decorator', m[0]);
+      i += m[0].length;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      const m = /^(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)/.exec(line.slice(i));
+      out += wrapToken('number', m[0]);
+      i += m[0].length;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const m = /^[A-Za-z_$][\w$]*/.exec(line.slice(i));
+      const word = m[0];
+      const after = line.slice(i + word.length);
+      let kind = '';
+      if (CODE_KEYWORDS.has(word)) kind = 'keyword';
+      else if (CODE_LITERALS.has(word)) kind = 'number';
+      else if (CODE_PRIMITIVES.has(word) || /^[A-Z][A-Za-z0-9_]*$/.test(word)) kind = 'type';
+      else if (/^\s*\(/.test(after)) kind = 'func';
+      out += wrapToken(kind, word);
+      i += word.length;
+      continue;
+    }
+    if ('{}()[];,.:=+-*/<>!&|?'.includes(ch)) {
+      out += wrapToken('punct', ch);
+      i += 1;
+      continue;
+    }
+    out += escapeHtml(ch);
+    i += 1;
+  }
+  return out || ' ';
+}
+
+function highlightCodeBlock(source, ext) {
+  return source.split('\n').map(line => highlightCodeLine(line, ext)).join('\n');
+}
+
 function renderFilePreview() {
   const file = demoFiles[route.fileId];
   const failed = file.kind === 'error';
@@ -813,18 +1037,22 @@ function renderFilePreview() {
   if (failed) return `${header}<div class="center-state"><h2>无法打开文件预览</h2><p class="error">${escapeHtml(file.error || `找不到文件 ${file.path}`)}</p><div class="row">
     ${button('重试', 'preview-retry', 'primary md')}${button('复制路径', 'preview-path', 'md')}</div></div>`;
   if (isCode) {
-    const lines = file.source.split('\n').map((line, i) => {
+    const ext = fileExtension(file.name);
+    const rawLines = file.source.split('\n');
+    const lines = rawLines.map((line, i) => {
       const number = i + 1;
       const marked = file.lines && number >= file.lines[0] && number <= file.lines[1];
-      return `<div class="code-line${marked ? ' marked' : ''}"><span class="number">${number}</span><span class="line-text">${escapeHtml(line) || ' '}</span></div>`;
+      return `<div class="code-line${marked ? ' marked' : ''}"><span class="number">${number}</span><span class="line-text">${highlightCodeLine(line, ext)}</span></div>`;
     }).join('');
-    return `${header}${file.lines || file.truncated ? `<div class="row preview-strip">${file.truncated ? '<span class="grow muted">文件较大，仅展示前段内容</span>' : ''}${file.lines ? button(`定位 L${file.lines.join('–L')}`, 'preview-line', 'sm blue-soft') : ''}</div>` : ''}
+    return `${header}<div class="row preview-strip"><span class="preview-lang">${escapeHtml(languageLabelFor(file.name))}</span>
+      <span class="preview-meta grow">${rawLines.length} 行${file.truncated ? ' · <span class="preview-warn">仅展示前段内容</span>' : ''}</span>
+      ${file.lines ? button(`定位 L${file.lines.join('–L')}`, 'preview-line', 'sm blue-soft') : ''}</div>
       <section class="scroll code-view${previewState.wrap ? '' : ' no-wrap'}" data-scroll aria-label="文件源码"><div class="code-lines">${lines}</div></section>`;
   }
   if (file.kind === 'html') return `${header}<iframe class="scroll html-preview" title="HTML 文件预览" sandbox srcdoc="${escapeHtml(file.source)}"></iframe>`;
   return `${header}<article class="scroll preview-render markdown" data-scroll><h2>Orca HarmonyOS Client</h2><p>这是 Orca 的 HarmonyOS 客户端。</p><h3>界面与交互</h3>
     <ul><li>在主机列表配对桌面主机。</li><li>在工作区搜索、筛选和打开会话。</li><li>从会话打开文件预览。</li></ul>
-    <h3>文件预览</h3><p>查看 ${linkToFile('html', '示例页面')} 或 ${linkToFile('code', 'NativeChatPage.ets:12–15')}。</p>
+    <h3>文件预览</h3><p>查看 ${linkToFile('html', '示例页面')} 或 ${linkToFile('code', 'NativeChatPage.ets:18–22')}。</p>
     <blockquote>此文档用于演示 Markdown 渲染及文件链接。</blockquote></article>`;
 }
 
@@ -1027,12 +1255,18 @@ function submitProject() {
   else if (form.mode === 'existing' && !hostDirectories().has(root)) form.error = '找不到该主机目录';
   else if (form.mode !== 'existing' && /[/\\]/.test(name)) form.error = '目录名称不能包含路径分隔符';
   const path = form.mode === 'existing' ? root : joinPath(root, name || '');
-  if (!form.error && workspace.groups.some(group => group.path === path)) form.error = '该目录已添加到工作区';
+  const existingGroup = workspace.groups.find(group => group.path === path);
+  if (!form.error && existingGroup && !existingGroup.drawerHidden) form.error = '该目录已添加到工作区';
   if (form.error) {
     showProjectSheet();
     return;
   }
-  workspace.groups.unshift({ id: `project-${++sequence}`, name, path, branch: form.mode === 'clone' || form.mode === 'create' && form.kind === 'git' ? 'main' : '', sessions: [] });
+  if (existingGroup) {
+    existingGroup.drawerHidden = false;
+    if (form.displayName.trim()) existingGroup.drawerName = name;
+  } else {
+    workspace.groups.unshift({ id: `project-${++sequence}`, name, path, branch: form.mode === 'clone' || form.mode === 'create' && form.kind === 'git' ? 'main' : '', sessions: [] });
+  }
   workspace.query = '';
   workspace.filter = 'all';
   closeSheet();
@@ -1054,6 +1288,7 @@ function hostDirectories() {
   ]);
   for (const child of directories.get(host.root)) directories.set(child, []);
   for (const group of getWorkspace().groups) {
+    if (!group.path) continue;
     if (!directories.has(group.path)) directories.set(group.path, []);
     const parent = directoryParent(group.path);
     const children = directories.get(parent);
@@ -1128,7 +1363,8 @@ function browseTo(path) {
 
 function showAgentSheet() {
   const { group, agent } = createSession;
-  openSheet('agent', `<section class="sheet agent-sheet">${sheetHeader('新建会话', `${group.name} · ${group.branch || group.name}`)}
+  const groupName = group.drawerName || group.name;
+  openSheet('agent', `<section class="sheet agent-sheet">${sheetHeader('新建会话', `${groupName} · ${group.branch || groupName}`)}
     <div class="agent-list"><p class="muted">选择 Agent</p>${Object.entries(agents).map(([key, item]) => `<button type="button" class="row agent-option" data-action="agent-choice" ${valueAttribute(key)} aria-pressed="${agent === key}">
       <img class="${key === 'codex' ? 'codex-logo' : ''}" src="${item.icon}" alt=""><span class="grow"><strong>${item.title}</strong><small class="muted">${item.summary}</small></span>${agent === key ? '<span class="info">✓</span>' : ''}</button>`).join('')}</div>
     ${button('开始对话', 'create-session', 'blue xl fill')}</section>`);
@@ -1148,11 +1384,127 @@ const icons = {
   camera: '<path d="M8 5l1.5-2h5L16 5h3a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z"/><circle cx="12" cy="12" r="3.5"/>',
   media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M3 16l5-4 4 4 4-6 5 6"/>',
   file: '<path d="M8 13l6.5-6.5a2.1 2.1 0 113 3L10 17a3.8 3.8 0 01-5.4-5.4l8-8a5 5 0 017 7l-7.3 7.3"/>',
-  folder: '<path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>'
+  folder: '<path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+  voice: '<circle cx="6.5" cy="12" r="1.35" fill="currentColor" stroke="none"/><path d="M10.2 9.2a4.1 4.1 0 010 5.6"/><path d="M13.6 6.4a8 8 0 010 11.2"/>',
+  keyboard: '<circle cx="6" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="10" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="14" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="18" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="6" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="10" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="14" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.15" fill="currentColor" stroke="none"/><path d="M6 16.5h12" stroke-width="2.1"/>',
+  bolt: '<path d="M13 2.8L5.8 13h5.4L10.3 21.2 18.2 11h-5.4L13 2.8z"/>',
+  chevron: '<path d="M6.5 9.5L12 15l5.5-5.5"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
+  send: '<path d="M12 4.5l6.8 14.5-6.8-3.4L5.2 19 12 4.5z" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>'
 };
 
-function glyph(name) {
-  return `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+function glyph(name, cls = '') {
+  return `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+}
+
+function modelsForCurrentChat() {
+  const session = getWorkspace().sessions[route.sessionId];
+  const key = sessionAgentKey(session.agent);
+  return { agentTitle: agents[key]?.title || session.agent, models: demoModelsByAgent[key] || demoModelsByAgent.antigravity };
+}
+
+function showModelSheet() {
+  const chat = getConversation();
+  const { agentTitle, models } = modelsForCurrentChat();
+  const list = params.get('scenario') === 'model-empty'
+    ? '<p class="muted" style="padding:12px 0;text-align:center">当前 Agent 暂未上报可选模型，将使用桌面端默认配置。</p>'
+    : `<div class="model-list">${models.map(item => `<button type="button" class="model-option" data-action="select-model" ${valueAttribute(item.id)} aria-pressed="${chat.modelId === item.id}" ${modelSheetBusy ? 'disabled' : ''}>
+      <span class="grow"><strong>${escapeHtml(item.label)}${item.badge ? `<span class="chip blue">${item.badge}</span>` : ''}</strong><small>${escapeHtml(item.detail)}</small></span>
+      ${chat.modelId === item.id ? '<span class="info">✓</span>' : ''}</button>`).join('')}</div>`;
+  openSheet('models', `<section class="sheet session-sheet"><div class="sheet-handle" aria-hidden="true"></div>
+    ${sheetHeader('选择模型', `${agentTitle} · 当前使用 ${chat.modelLabel}`)}${list}</section>`);
+}
+
+function selectChatModel(modelId) {
+  if (modelSheetBusy) return;
+  const target = route;
+  const chat = getConversation();
+  const { models } = modelsForCurrentChat();
+  const chosen = models.find(item => item.id === modelId);
+  if (!chosen) return;
+  if (chosen.id === chat.modelId) {
+    closeSheet();
+    return;
+  }
+  modelSheetBusy = true;
+  chat.modelLoading = true;
+  showModelSheet();
+  setTimeout(() => {
+    modelSheetBusy = false;
+    chat.modelLoading = false;
+    if (params.get('scenario') === 'model-error') {
+      if (overlay.open && sheet === 'models') showModelSheet();
+      toast('切换模型失败：桌面主机暂时无法处理请求');
+      if (chatIsOpen(target)) render({ keep: true });
+      return;
+    }
+    chat.modelId = chosen.id;
+    chat.modelLabel = chosen.label;
+    closeSheet();
+    if (chatIsOpen(target)) render({ keep: true });
+    toast(`已切换模型：${chosen.label}`);
+  }, 320);
+}
+
+function openVoicePermissionModal() {
+  openSheet('voice-permission', `<section class="permission-modal">
+    <h2 id="overlay-title">允许 Orca 使用麦克风进行系统语音识别？</h2>
+    <p class="muted">将调用华为鸿蒙系统语音能力（Core Speech Kit）把语音转为文字，不在本地保留录音文件。</p>
+    <div class="choice-row">${button('不允许', 'resolve-voice-permission', 'md', valueAttribute('deny'))}
+    ${button('允许', 'resolve-voice-permission', 'blue md', valueAttribute('allow'))}</div></section>`);
+}
+
+function startVoiceHold(pointerId, startY) {
+  const chat = getConversation();
+  if (chat.phase !== 'ready' || chat.sending || overlay.open) return;
+  if (!voiceGranted) {
+    openVoicePermissionModal();
+    return;
+  }
+  const fullText = params.get('voice') === 'empty' ? '' : demoVoiceSnippets[voiceSeq++ % demoVoiceSnippets.length];
+  let step = 0;
+  const timer = setInterval(() => {
+    if (!voicePress?.active) return;
+    if (!fullText) return;
+    step = Math.min(fullText.length, step + Math.max(3, Math.ceil(fullText.length / 5)));
+    voicePress.transcript = fullText.slice(0, step);
+    const el = app.querySelector('.voice-transcript');
+    if (el) el.textContent = voicePress.transcript;
+  }, 240);
+  voicePress = { active: true, pointerId, startY, cancelling: false, transcript: '', fullText, timer };
+  render({ keep: true });
+}
+
+function updateVoiceHold(event) {
+  if (!voicePress?.active || voicePress.pointerId !== event.pointerId) return;
+  const nextCancel = voicePress.startY - event.clientY > 56;
+  if (nextCancel !== voicePress.cancelling) {
+    voicePress.cancelling = nextCancel;
+    render({ keep: true });
+  }
+}
+
+function finishVoiceHold(event, aborted = false) {
+  if (!voicePress?.active || (event && voicePress.pointerId !== event.pointerId)) return;
+  clearInterval(voicePress.timer);
+  const { cancelling, transcript, fullText } = voicePress;
+  voicePress = undefined;
+  if (aborted || cancelling) {
+    render({ keep: true });
+    if (cancelling) toast('已取消语音发送');
+    return;
+  }
+  const finalText = (transcript || fullText).trim();
+  if (!finalText) {
+    render({ keep: true });
+    toast('未识别到语音内容，请按住说话重试');
+    return;
+  }
+  const chat = getConversation();
+  chat.draft = finalText;
+  submitMessage();
 }
 
 function showAttachments() {
@@ -1333,6 +1685,7 @@ const actions = {
     if (key === 'refresh') toast('已同步最新终端内容');
   },
   'copy-message': (_value, element) => copyText(element.closest('.assistant').querySelector('.markdown').innerText),
+  'copy-code': (_value, element) => copyText(element.closest('.code-block').querySelector('pre').innerText, '代码已复制'),
   approval: value => { getConversation().approval = value; render({ keep: true }); },
   'question-option': value => {
     const chat = getConversation();
@@ -1349,6 +1702,19 @@ const actions = {
     app.querySelector(`[data-action="question-option"][data-value="${value}"]`)?.focus({ preventScroll: true });
   },
   attachments: showAttachments,
+  'toggle-voice-mode': () => {
+    voiceMode = !voiceMode;
+    render({ keep: true });
+    if (!voiceMode) app.querySelector('#chat-input')?.focus({ preventScroll: true });
+  },
+  'open-models': showModelSheet,
+  'select-model': selectChatModel,
+  'resolve-voice-permission': value => {
+    const allowed = value === 'allow';
+    voiceGranted = allowed;
+    closeSheet();
+    toast(allowed ? '已授权麦克风，请按住说话开始语音输入' : '未获得麦克风权限，请在系统设置中允许 Orca 使用麦克风');
+  },
   'pick-attachment': kind => {
     if (kind === 'camera') showCamera();
     else {
@@ -1473,6 +1839,12 @@ app.addEventListener('toggle', event => {
   }
 }, true);
 app.addEventListener('pointerdown', event => {
+  const voiceHold = event.target.closest('#voice-hold-btn');
+  if (voiceHold && !voiceHold.disabled && event.button === 0 && event.isPrimary) {
+    event.preventDefault();
+    startVoiceHold(event.pointerId, event.clientY);
+    return;
+  }
   const host = event.target.closest('.host-card');
   if (host && event.button === 0) swipeStart = { x: event.clientX, y: event.clientY, id: host.dataset.value };
   const session = event.target.closest('.session');
@@ -1494,12 +1866,13 @@ function endSessionPress(event) {
 document.addEventListener('pointerdown', () => { suppressLongPressClick = false; }, true);
 document.addEventListener('keydown', () => { suppressLongPressClick = false; }, true);
 document.addEventListener('pointermove', event => {
+  updateVoiceHold(event);
   if (sessionPress?.id === event.pointerId && Math.hypot(event.clientX - sessionPress.x, event.clientY - sessionPress.y) > 10) endSessionPress(event);
 });
-document.addEventListener('pointerup', endSessionPress);
-document.addEventListener('pointercancel', endSessionPress);
+document.addEventListener('pointerup', event => { finishVoiceHold(event, false); endSessionPress(event); });
+document.addEventListener('pointercancel', event => { finishVoiceHold(event, true); endSessionPress(event); });
 app.addEventListener('contextmenu', event => {
-  if (event.target.closest('.session')) event.preventDefault();
+  if (event.target.closest('.session') || event.target.closest('#voice-hold-btn')) event.preventDefault();
 });
 
 document.addEventListener('pointerup', event => {
@@ -1533,5 +1906,6 @@ document.getElementById('file-picker').addEventListener('change', handleFiles);
 
 const preferredTheme = params.get('theme') || savedTheme();
 document.documentElement.dataset.theme = preferredTheme === 'light' ? 'light' : 'dark';
+window.initOrcaPrototypeV2?.();
 history.replaceState({ orcaDepth: 0 }, '', `#${routePath()}`);
 render({ restore: true });

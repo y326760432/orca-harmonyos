@@ -95,19 +95,40 @@ const htmlSource = [
 ].join('\n');
 
 const codeSource = [
-  'import { router } from "@kit.ArkUI";', '', '@Entry', '@Component', 'struct NativeChatPage {',
-  '  @State inputText: string = "";', '  @State isWorking: boolean = false;', '',
-  '  build() {', '    Column() {', '      Row({ space: 8 }) {', '        Button("+")',
+  '// 原生对话页输入栏与发送按钮控制',
+  'import { router } from "@kit.ArkUI";',
+  '',
+  '@Entry',
+  '@Component',
+  'struct NativeChatPage {',
+  '  @State inputText: string = "";',
+  '  @State isWorking: boolean = false;',
+  '  private maxDraftLength: number = 4096;',
+  '',
+  '  private canSubmit(): boolean {',
+  '    const trimmed = this.inputText.trim();',
+  '    return this.isWorking || (trimmed.length > 0 && trimmed.length <= this.maxDraftLength);',
+  '  }',
+  '',
+  '  build() {',
+  '    Column() {',
+  '      Row({ space: 8 }) {',
+  '        Button("+")',
   '        TextArea({ placeholder: "发消息给 Agent...", text: this.inputText })',
   '        Button(this.isWorking && !this.inputText.trim() ? "停止" : "发送")',
-  '          .enabled(this.isWorking || this.inputText.trim().length > 0)',
-  '      }', '      .width("100%")', '    }', '  }', '}', ''
+  '          .enabled(this.canSubmit())',
+  '      }',
+  '      .width("100%")',
+  '    }',
+  '  }',
+  '}',
+  ''
 ].join('\n');
 
 const demoFiles = {
   readme: { name: 'README.md', path: 'README.md', kind: 'markdown', source: readmeSource },
   html: { name: 'preview.html', path: 'preview.html', kind: 'html', source: htmlSource },
-  code: { name: 'NativeChatPage.ets', path: 'entry/src/main/ets/pages/NativeChatPage.ets', kind: 'code', source: codeSource, lines: [12, 15] },
+  code: { name: 'NativeChatPage.ets', path: 'entry/src/main/ets/pages/NativeChatPage.ets', kind: 'code', source: codeSource, lines: [18, 22] },
   missing: { name: 'missing.md', path: 'docs/missing.md', kind: 'error' }
 };
 
@@ -118,3 +139,22 @@ const terminalActions = {
   interrupt: ['中止 Ctrl+C', '^C'], escape: ['Esc', '已发送 Esc'], mode: ['切模式 Shift+Tab', '已切换 Agent 模式'],
   enter: ['回车', '$'], refresh: ['刷新屏幕', '终端屏幕已刷新']
 };
+
+const demoModelsByAgent = {
+  antigravity: [
+    { id: 'gemini-3-flash', label: '快速', detail: 'Gemini 3 Flash · 响应快，适合日常开发', badge: '默认' },
+    { id: 'gemini-3-pro', label: 'Gemini 3 Pro', detail: '强推理与多步骤代码重构' },
+    { id: 'claude-sonnet-4', label: 'Claude Sonnet 4', detail: '长上下文分析与架构设计' }
+  ],
+  codex: [
+    { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', detail: '高精度代码生成与命令行工具调用', badge: '默认' },
+    { id: 'gpt-5.3-codex-mini', label: 'Codex Mini', detail: '轻量快速补全与简单修改' },
+    { id: 'o4-mini', label: 'o4-mini', detail: '复杂排错与算法推理' }
+  ]
+};
+
+const demoVoiceSnippets = [
+  '帮我把代码预览页改成带行号和语法高亮的样式',
+  '把输入框底部的模型切换和语音输入也核对一下',
+  '检查一下重新连接后会话列表会不会保留缓存'
+];
