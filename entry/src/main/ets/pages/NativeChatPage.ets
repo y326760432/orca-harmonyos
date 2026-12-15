@@ -153,6 +153,7 @@ struct NativeChatPage {
   private terminalFastPollUntil: number = 0;
   private terminalReadInFlight: boolean = false;
   private terminalSyncGen: number = 0;
+  private lastBackPressAt: number = 0;
 
   // Composer & attachments
   @State inputText: string = '';
@@ -320,6 +321,7 @@ struct NativeChatPage {
 
   onPageHide(): void {
     this.pageIsForeground = false;
+    this.lastBackPressAt = 0;
     this.stopTerminalScreenSync();
     LocalNotificationService.getInstance().setActiveChatSession('');
     if (this.voiceRecording) {
@@ -530,6 +532,13 @@ struct NativeChatPage {
       this.closeDrawerAnimated();
       return true;
     }
+    const now = Date.now();
+    if (now - this.lastBackPressAt > 2000) {
+      this.lastBackPressAt = now;
+      this.showToast('再滑动一次退出 Orca');
+      return true;
+    }
+    this.lastBackPressAt = 0;
     return false;
   }
 
