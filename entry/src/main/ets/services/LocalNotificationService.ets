@@ -188,14 +188,9 @@ export class LocalNotificationService {
     }, delayMs);
   }
 
-  private shouldSuppressForActiveView(sessionId: string): boolean {
-    if (!this.isForeground) {
-      return false;
-    }
-    if (sessionId.length > 0 && this.activeChatSessionId === sessionId) {
-      return true;
-    }
-    return false;
+  private shouldSuppressForForeground(): boolean {
+    // Only deliver local push notifications when Orca is in the background.
+    return this.isForeground;
   }
 
   private isDuplicate(dedupeKey: string): boolean {
@@ -266,7 +261,8 @@ export class LocalNotificationService {
       if (!HostStore.getInstance().getNotificationsEnabled()) {
         return false;
       }
-      if (this.shouldSuppressForActiveView(payload.sessionId)) {
+      if (this.shouldSuppressForForeground()) {
+        hilog.info(0xFF00, 'OrcaNotify', 'Suppressed notification while app is in foreground: %{public}s', payload.title);
         return false;
       }
       if (this.isDuplicate(payload.dedupeKey)) {

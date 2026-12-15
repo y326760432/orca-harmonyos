@@ -1088,11 +1088,23 @@ export class OrcaRpcClient {
       }
       if (resp.result && typeof resp.result === 'object') {
         const r = resp.result as Record<string, Object>;
-        if (r['type'] === 'ready' && typeof r['subscriptionId'] === 'string') {
+        if (typeof r['subscriptionId'] === 'string' && (r['subscriptionId'] as string).length > 0) {
           stream.subscriptionId = r['subscriptionId'] as string;
-        } else if (r['type'] === 'subscribed' && typeof r['streamId'] === 'number') {
+        }
+        if (typeof r['streamId'] === 'number') {
           stream.streamId = r['streamId'] as number;
-        } else if (r['type'] === 'end') {
+        }
+        if (stream.method === 'terminal.subscribe') {
+          hilog.info(
+            0xFF00,
+            'OrcaTerm',
+            'term sub event type=%{public}s streamId=%{public}s keys=%{public}s',
+            String(r['type'] ?? ''),
+            String(r['streamId'] ?? ''),
+            Object.keys(r).join(',')
+          );
+        }
+        if (r['type'] === 'end') {
           this.activeStreams.delete(id);
           stream.handlers.onEnd('unsubscribed');
           return;
@@ -1146,9 +1158,48 @@ export class OrcaRpcClient {
       const opcode = view.getUint8(2);
       const streamId = view.getUint32(4, true);
       const payload = bytes.subarray(16);
-      const stream = this.findStreamByStreamId(streamId);
+      let stream = this.findStreamByStreamId(streamId);
       if (!stream) {
-        return;
+        let singleTermStream: ActiveStreamEntry | null = null;
+        let termCount = 0;
+        this.activeStreams.forEach((s: ActiveStreamEntry) => {
+          if (s.method === 'terminal.subscribe') {
+            termCount += 1;
+            singleTermStream = s;
+          }
+        });
+        if (termCount === 1 && singleTermStream !== null) {
+          (singleTermStream as ActiveStreamEntry).streamId = streamId;
+          stream = singleTermStream;
+          hilog.info(
+            0xFF00,
+            'OrcaTerm',
+            'binary fallback bound streamId=%{public}d opcode=%{public}d len=%{public}d',
+            streamId,
+            opcode,
+            payload.byteLength
+          );
+        } else {
+          hilog.warn(
+            0xFF00,
+            'OrcaTerm',
+            'binary unmatched streamId=%{public}d opcode=%{public}d len=%{public}d activeTerms=%{public}d',
+            streamId,
+            opcode,
+            payload.byteLength,
+            termCount
+          );
+          return;
+        }
+      } else {
+        hilog.info(
+          0xFF00,
+          'OrcaTerm',
+          'binary frame streamId=%{public}d opcode=%{public}d len=%{public}d',
+          streamId,
+          opcode,
+          payload.byteLength
+        );
       }
       if (opcode === 1) {
         // Output

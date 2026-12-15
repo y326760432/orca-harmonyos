@@ -492,12 +492,19 @@ export class HostSessionManager {
     const resolvedSessionId = evt.sessionId.length > 0 ? evt.sessionId : (meta ? meta.sessionId : '');
     const resolvedTerminalHandle = evt.terminalHandle.length > 0 ? evt.terminalHandle : (meta ? meta.terminalHandle : '');
     const resolvedTabId = evt.tabId.length > 0 ? evt.tabId : (meta ? meta.tabId : '');
+    if (resolvedTerminalHandle.length > 0) {
+      this.workingSessionIds.delete(`term:${resolvedTerminalHandle}`);
+    }
+    if (resolvedSessionId.length > 0) {
+      this.workingSessionIds.delete(resolvedSessionId);
+    }
     const sessionTitle = (meta && meta.title.length > 0) ? meta.title : evt.title;
     const dedupeKey = resolvedSessionId.length > 0
       ? (isAttention ? `attn:${resolvedSessionId}:prompt` : `done:${resolvedSessionId}`)
       : `remote:${evt.notificationId}:${evt.title}`;
 
-    LocalNotificationService.getInstance().publishAgentNotification({
+    const notifySvc = LocalNotificationService.getInstance();
+    notifySvc.publishAgentNotification({
       eventKind: isAttention ? 'attention' : 'completed',
       dedupeKey,
       title: evt.title.length > 0 ? evt.title : (isAttention ? `需要确认 · ${sessionTitle}` : `任务已完成 · ${sessionTitle}`),
@@ -515,6 +522,17 @@ export class HostSessionManager {
       worktreePath: meta ? meta.worktreePath : '',
       repoName: meta ? meta.repoName : ''
     }).catch(() => {});
+
+    if (this.isAppBackgrounded && !this.hasActiveWorkingSessions() && notifySvc.isBackgroundKeepAliveActive()) {
+      notifySvc.scheduleStopBackgroundKeepAlive(4000);
+      this.clearPauseAfterIdleTimer();
+      this.pauseAfterIdleTimerId = setTimeout(() => {
+        this.pauseAfterIdleTimerId = -1;
+        if (this.isAppBackgrounded && !this.hasActiveWorkingSessions() && this.activeRpc !== null) {
+          this.activeRpc.setAppBackgrounded(true, false);
+        }
+      }, 4500);
+    }
   }
 
   /**

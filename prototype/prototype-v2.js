@@ -478,7 +478,11 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       ...(group ? [['新建会话', 'v2-new-session', 'plus', id]] : []),
       [item.drawerPinned ? '取消置顶' : '置顶', 'v2-pin', 'pin'],
       ...(group?.id === defaultGroupId ? [] : [['重命名', 'v2-rename', 'edit']]),
-      ...(group && group.id !== defaultGroupId ? [['移除分组', 'v2-remove-group', 'trash']] : session?.kind === 'chat' ? [['删除会话', 'v2-delete-session', 'trash']] : [])
+      ...(group && group.id !== defaultGroupId
+        ? [['移除分组', 'v2-remove-group', 'trash']]
+        : session
+          ? [[session.kind === 'terminal' ? '关闭终端' : '删除会话', 'v2-delete-session', 'trash']]
+          : [])
     ];
     const root = device.getBoundingClientRect();
     const anchor = row.getBoundingClientRect();

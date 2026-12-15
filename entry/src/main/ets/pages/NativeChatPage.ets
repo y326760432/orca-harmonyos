@@ -33,7 +33,7 @@ import { VoiceInputService } from '../services/VoiceInputService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { InlineVisualCache } from '../services/InlineVisualCache';
-import { TerminalTranscriptParser } from '../services/TerminalTranscriptParser';
+import { TerminalTextSegment, TerminalTranscriptParser } from '../services/TerminalTranscriptParser';
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
@@ -142,9 +142,17 @@ struct NativeChatPage {
   @State showRemoveGroupModal: boolean = false;
   @State isMutatingDrawerItem: boolean = false;
 
-  // Terminal raw console toggle
-  @State terminalRawMode: boolean = false;
+  // Terminal console stream state (terminal sessions always open directly in terminal view)
   @State terminalRawText: string = '';
+  @State terminalSegments: TerminalTextSegment[] = [];
+  @State terminalSegmentsVersion: number = 0;
+  private terminalRawBuffer: string = '';
+  private terminalLastOutputAt: number = 0;
+  private pageIsForeground: boolean = true;
+  private terminalPollTimer: number = -1;
+  private terminalFastPollUntil: number = 0;
+  private terminalReadInFlight: boolean = false;
+  private terminalSyncGen: number = 0;
 
   // Composer & attachments
   @State inputText: string = '';
@@ -259,6 +267,7 @@ struct NativeChatPage {
   }
 
   onPageShow(): void {
+    this.pageIsForeground = true;
     LocalNotificationService.getInstance().setActiveChatSession(this.isDraftSession ? '' : this.sessionId);
     this.v2Hosts = HostStore.getInstance().getHosts();
     this.consumePendingPairUriIfNeeded();
@@ -300,6 +309,9 @@ struct NativeChatPage {
           this.startV2WorkspaceSubscriptions();
         }
         this.refreshV2Workspaces(true);
+        if (this.sessionKind === 'terminal' && !this.isDraftSession && this.terminalHandle.length > 0) {
+          this.startTerminalScreenSync(4000, true);
+        }
       } else {
         this.v2PendingRefreshAfterReconnect = true;
       }
@@ -307,6 +319,8 @@ struct NativeChatPage {
   }
 
   onPageHide(): void {
+    this.pageIsForeground = false;
+    this.stopTerminalScreenSync();
     LocalNotificationService.getInstance().setActiveChatSession('');
     if (this.voiceRecording) {
       this.voiceRecording = false;
@@ -587,6 +601,7 @@ struct NativeChatPage {
   }
 
   private teardownSubscriptions(): void {
+    this.stopTerminalScreenSync();
     if (this.rpcClient && this.activeSubId.length > 0) {
       this.rpcClient.unsubscribe(this.activeSubId);
       this.activeSubId = '';
@@ -703,8 +718,8 @@ struct NativeChatPage {
     this.expandedCardIds = [];
     this.hasOlder = false;
     this.oldestCursor = null;
-    this.terminalRawMode = false;
-    this.terminalRawText = '';
+    this.terminalRawBuffer = '';
+    this.setTerminalDisplayText('');
     this.availableModels = [];
     this.currentModelId = '';
     this.currentModelLabel = '默认模型';
@@ -1335,8 +1350,8 @@ struct NativeChatPage {
     this.hasOlder = false;
     this.oldestCursor = null;
     this.isWorking = session.status === 'working';
-    this.terminalRawMode = false;
-    this.terminalRawText = '';
+    this.terminalRawBuffer = '';
+    this.setTerminalDisplayText('');
     this.availableModels = [];
     this.currentModelId = '';
     this.currentModelLabel = '默认模型';
@@ -1587,6 +1602,153 @@ struct NativeChatPage {
     this.showContextMenu = true;
   }
 
+  private removeV2SessionByKey(sessionKey: string): void {
+    if (sessionKey.length === 0) {
+      return;
+    }
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: g.sessions.filter((s: NativeSessionSummary) => s.key !== sessionKey),
+        expanded: g.expanded
+      });
+    }
+    this.v2RawWorkspaceGroups = nextGroups;
+    this.recomputeV2Projection();
+  }
+
+  private updateV2SessionTitleLocally(sessionKey: string, newTitle: string): void {
+    if (sessionKey.length === 0 || newTitle.length === 0) {
+      return;
+    }
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        if (s.key === sessionKey) {
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: newTitle,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: s.agent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread: s.unread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    this.v2RawWorkspaceGroups = nextGroups;
+    this.recomputeV2Projection();
+  }
+
+  private setV2SessionUnreadLocally(sessionKey: string, unread: boolean): void {
+    if (sessionKey.length === 0) {
+      return;
+    }
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        if (s.key === sessionKey) {
+          if (s.sessionId.length > 0) {
+            if (unread) {
+              this.v2LocallyUnreadSessionIds.add(s.sessionId);
+            } else {
+              this.v2LocallyUnreadSessionIds.delete(s.sessionId);
+            }
+          }
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: s.title,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: s.agent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    this.v2RawWorkspaceGroups = nextGroups;
+    this.recomputeV2Projection();
+  }
+
+  private handleContextToggleUnread(): void {
+    if (this.contextMenuKind !== 'session' || !this.contextSession) {
+      return;
+    }
+    const target = this.contextSession;
+    const nextUnread = !target.unread;
+    this.showContextMenu = false;
+    this.setV2SessionUnreadLocally(target.key, nextUnread);
+    if (this.rpcClient) {
+      const pk = target.paneKey ||
+        (target.sessionId.length > 0 ? `agent-session:${target.sessionId}` : (target.tabId || target.terminalHandle));
+      if (pk.length > 0) {
+        OrcaNativeService.setSessionsRead(this.rpcClient, [pk], !nextUnread, Date.now()).catch(() => {});
+      }
+    }
+    this.showToast(nextUnread ? '已标记为未读' : '已标记为已读');
+  }
+
   private handleContextTogglePin(): void {
     if (this.contextMenuKind === 'session' && this.contextSession) {
       const pinned = V2DrawerStore.getInstance().toggleSessionPin(this.hostId, this.contextSession.key);
@@ -1650,13 +1812,19 @@ struct NativeChatPage {
         if (target.sessionId.length > 0) {
           this.v2ConvNameBySessionId.set(target.sessionId, trimmed);
         }
-        if (!this.isDraftSession && (this.activeSessionKey === target.key || (target.sessionId.length > 0 && this.sessionId === target.sessionId))) {
+        if (!this.isDraftSession && (
+          this.activeSessionKey === target.key ||
+          (target.sessionId.length > 0 && this.sessionId === target.sessionId) ||
+          (target.terminalHandle.length > 0 && this.terminalHandle === target.terminalHandle)
+        )) {
           this.title = trimmed;
         }
+        this.updateV2SessionTitleLocally(target.key, trimmed);
         this.v2RawWorkspaceGroups = this.mergeLiveStatusIntoV2Groups(this.v2RawWorkspaceGroups);
         this.recomputeV2Projection();
         this.showRenameModal = false;
-        this.showToast('已重命名会话');
+        this.showToast(target.kind === 'terminal' ? '已重命名终端' : '已重命名会话');
+        this.refreshV2Workspaces(true);
       } catch (e) {
         this.renameError = `重命名失败：${(e as Error).message}`;
       } finally {
@@ -1670,32 +1838,45 @@ struct NativeChatPage {
       return;
     }
     const target = this.contextSession;
+    const isTerminal = target.kind === 'terminal' || target.sessionId.length === 0;
     this.isMutatingDrawerItem = true;
     try {
-      await OrcaNativeService.deleteAgentSession(this.rpcClient, target);
-      if (target.sessionId.length > 0) {
-        this.v2LiveStatusBySessionId.delete(target.sessionId);
-        this.v2ConvNameBySessionId.delete(target.sessionId);
-        this.removeV2SessionsByIds([target.sessionId]);
+      if (isTerminal) {
+        await OrcaNativeService.closeSessionTab(this.rpcClient, target);
+        this.removeV2SessionByKey(target.key);
+      } else {
+        await OrcaNativeService.deleteAgentSession(this.rpcClient, target);
+        if (target.sessionId.length > 0) {
+          this.v2LiveStatusBySessionId.delete(target.sessionId);
+          this.v2ConvNameBySessionId.delete(target.sessionId);
+          this.removeV2SessionsByIds([target.sessionId]);
+        }
+        this.removeV2SessionByKey(target.key);
       }
-      const deletedActive = !this.isDraftSession && (this.activeSessionKey === target.key || this.sessionId === target.sessionId);
+      const deletedActive = !this.isDraftSession && (
+        this.activeSessionKey === target.key ||
+        (target.sessionId.length > 0 && this.sessionId === target.sessionId) ||
+        (target.terminalHandle.length > 0 && this.terminalHandle === target.terminalHandle)
+      );
       this.showDeleteSessionModal = false;
       this.contextSession = null;
-      this.showToast('已删除会话');
+      this.showToast(isTerminal ? '已关闭终端' : '已删除会话');
       if (deletedActive) {
         const nextLatest = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
         if (nextLatest) {
           this.openSessionInPlace(nextLatest);
         } else {
           this.teardownSubscriptions();
+          this.clearTerminalFlushTimer();
           this.sessionId = '';
+          this.terminalHandle = '';
           this.activeSessionKey = '';
           this.v2HomeState = 'no-sessions';
         }
       }
       this.refreshV2Workspaces(true);
     } catch (e) {
-      this.showToast(`删除失败：${(e as Error).message}`);
+      this.showToast(`${isTerminal ? '关闭终端失败' : '删除失败'}：${(e as Error).message}`);
     } finally {
       this.isMutatingDrawerItem = false;
     }
@@ -1876,25 +2057,132 @@ struct NativeChatPage {
     });
   }
 
+  private setTerminalDisplayText(text: string): boolean {
+    if (text === this.terminalRawText && (text.length === 0 ? this.terminalSegments.length === 0 : this.terminalSegments.length > 0)) {
+      return false;
+    }
+    this.terminalRawText = text;
+    this.terminalSegments = text.length > 0 ? TerminalTranscriptParser.tokenizeWithLinks(text) : [];
+    this.terminalSegmentsVersion += 1;
+    return true;
+  }
+
+  private applyTerminalScreenText(rawScreen: string): boolean {
+    if (rawScreen.length === 0) {
+      return false;
+    }
+    const trimmedBuf = rawScreen.length > 64000 ? rawScreen.slice(rawScreen.length - 64000) : rawScreen;
+    if (trimmedBuf === this.terminalRawBuffer) {
+      return false;
+    }
+    this.terminalRawBuffer = trimmedBuf;
+    const stripped = TerminalTranscriptParser.stripAnsi(trimmedBuf);
+    const displayText = stripped.length > 0 ? stripped : rawScreen.trim();
+    const changed = this.setTerminalDisplayText(displayText);
+    this.terminalLastOutputAt = Date.now();
+    return changed;
+  }
+
+  private stopTerminalScreenSync(): void {
+    this.terminalSyncGen += 1;
+    if (this.terminalPollTimer >= 0) {
+      clearTimeout(this.terminalPollTimer);
+      this.terminalPollTimer = -1;
+    }
+    this.terminalReadInFlight = false;
+  }
+
+  private startTerminalScreenSync(fastWindowMs: number = 0, immediate: boolean = false): void {
+    if (fastWindowMs > 0) {
+      this.terminalFastPollUntil = Math.max(this.terminalFastPollUntil, Date.now() + fastWindowMs);
+    }
+    if (
+      !this.pageIsForeground ||
+      this.sessionKind !== 'terminal' ||
+      this.isDraftSession ||
+      this.terminalHandle.length === 0
+    ) {
+      return;
+    }
+    if (this.terminalPollTimer >= 0) {
+      if (!immediate) {
+        return;
+      }
+      clearTimeout(this.terminalPollTimer);
+      this.terminalPollTimer = -1;
+    }
+    const gen = this.terminalSyncGen;
+    const delay = immediate ? 180 : (Date.now() < this.terminalFastPollUntil ? 1200 : 3500);
+    this.terminalPollTimer = setTimeout(() => {
+      this.terminalPollTimer = -1;
+      this.runTerminalScreenSyncTick(gen);
+    }, delay);
+  }
+
+  private async runTerminalScreenSyncTick(gen: number): Promise<void> {
+    if (
+      gen !== this.terminalSyncGen ||
+      !this.pageIsForeground ||
+      this.sessionKind !== 'terminal' ||
+      this.isDraftSession ||
+      this.terminalHandle.length === 0
+    ) {
+      return;
+    }
+    const rpc = this.rpcClient;
+    if (!rpc || rpc.getSnapshot().state !== 'connected') {
+      return;
+    }
+    if (!this.terminalReadInFlight) {
+      this.terminalReadInFlight = true;
+      const targetHandle = this.terminalHandle;
+      try {
+        const screen = await OrcaNativeService.readTerminalScreen(rpc, targetHandle);
+        if (gen === this.terminalSyncGen && this.terminalHandle === targetHandle && screen.length > 0) {
+          const changed = this.applyTerminalScreenText(screen);
+          if (changed) {
+            this.terminalFastPollUntil = Math.max(this.terminalFastPollUntil, Date.now() + 8000);
+            this.scrollToBottom();
+          }
+        }
+      } catch {
+        // ignore transient read errors while polling
+      } finally {
+        this.terminalReadInFlight = false;
+      }
+    }
+    if (gen === this.terminalSyncGen) {
+      this.startTerminalScreenSync(0, false);
+    }
+  }
+
   private async startTerminalStream(rpc: OrcaRpcClient): Promise<void> {
+    this.stopTerminalScreenSync();
+    const syncGen = this.terminalSyncGen;
+    this.terminalRawBuffer = '';
+    this.setTerminalDisplayText('');
     this.activeSubId = OrcaNativeService.subscribeTerminal(
       rpc,
       this.terminalHandle,
       this.deviceClientId,
       {
         onSnapshot: (serialized: string) => {
-          const clean = TerminalTranscriptParser.cleanForConversation(serialized);
-          this.terminalRawText = TerminalTranscriptParser.stripAnsi(serialized);
-          if (clean.length > 0) {
-            this.upsertTerminalInitialBubble(clean, serialized);
+          if (this.applyTerminalScreenText(serialized)) {
+            this.scrollToBottom();
           }
           this.phase = 'ready';
-          this.scrollToBottom();
         },
         onOutput: (chunk: string) => {
-          this.terminalRawText = this.appendTrimmedRaw(this.terminalRawText, TerminalTranscriptParser.stripAnsi(chunk));
-          this.terminalActiveRawChunks += chunk;
-          this.scheduleTerminalFlush();
+          this.terminalRawBuffer = this.appendTrimmedRaw(this.terminalRawBuffer, chunk);
+          const stripped = TerminalTranscriptParser.stripAnsi(this.terminalRawBuffer);
+          if (stripped.length > 0) {
+            this.setTerminalDisplayText(stripped);
+          }
+          this.terminalLastOutputAt = Date.now();
+          this.phase = 'ready';
+          this.scrollToBottom();
+          // Reconcile rendered VT100 screen shortly after live output so TUI redraws stay crisp
+          this.startTerminalScreenSync(10000, true);
         },
         onEnd: (_reason: string) => {
           this.isWorking = false;
@@ -1910,29 +2198,29 @@ struct NativeChatPage {
       }
     );
 
-    // Also pull immediate rendered screen snapshot so page becomes ready fast
+    // Also pull immediate rendered screen snapshot so terminal view populates fast
+    const targetHandle = this.terminalHandle;
     try {
-      const screen = await OrcaNativeService.readTerminalScreen(rpc, this.terminalHandle);
-      if (screen.length > 0) {
-        const clean = TerminalTranscriptParser.cleanForConversation(screen);
-        this.terminalRawText = TerminalTranscriptParser.stripAnsi(screen);
-        if (clean.length > 0 && this.messages.length === 0) {
-          this.upsertTerminalInitialBubble(clean, screen);
-        }
+      const screen = await OrcaNativeService.readTerminalScreen(rpc, targetHandle);
+      if (syncGen === this.terminalSyncGen && this.terminalHandle === targetHandle && screen.length > 0) {
+        this.applyTerminalScreenText(screen);
       }
     } catch {
       // ignore if subscribe already delivered snapshot
     }
-    this.phase = 'ready';
-    this.scrollToBottom();
+    if (syncGen === this.terminalSyncGen) {
+      this.phase = 'ready';
+      this.scrollToBottom();
+      this.startTerminalScreenSync(6000, false);
+    }
   }
 
   private appendTrimmedRaw(base: string, extra: string): string {
     if (extra.length === 0) {
       return base;
     }
-    const combined = base.length > 0 ? `${base}\n${extra}` : extra;
-    const maxLen = 24000;
+    const combined = `${base}${extra}`;
+    const maxLen = 64000;
     return combined.length > maxLen ? combined.slice(combined.length - maxLen) : combined;
   }
 
@@ -2605,7 +2893,7 @@ struct NativeChatPage {
   private scrollToBottom(): void {
     setTimeout(() => {
       try {
-        if (this.terminalRawMode) {
+        if (this.sessionKind === 'terminal' && !this.isDraftSession) {
           this.rawScroller.scrollEdge(Edge.Bottom);
         } else if (this.messages.length > 0) {
           this.listScroller.scrollEdge(Edge.Bottom);
@@ -3272,6 +3560,10 @@ struct NativeChatPage {
     if (!ok) {
       throw new Error('terminal.send 失败');
     }
+    if (this.terminalHandle.length > 0) {
+      HostSessionManager.getInstance().markSessionWorking(`term:${this.terminalHandle}`);
+    }
+    this.startTerminalScreenSync(25000, true);
   }
 
   private async handleCancelTurn(): Promise<void> {
@@ -3286,7 +3578,7 @@ struct NativeChatPage {
     }
   }
 
-  private async sendTerminalQuickAction(action: 'ctrl-c' | 'esc' | 'shift-tab' | 'enter' | 'refresh'): Promise<void> {
+  private async sendTerminalQuickAction(action: 'ctrl-c' | 'esc' | 'tab' | 'shift-tab' | 'enter' | 'ctrl-l' | 'refresh'): Promise<void> {
     if (!this.rpcClient || this.terminalHandle.length === 0) {
       return;
     }
@@ -3294,25 +3586,33 @@ struct NativeChatPage {
       if (action === 'ctrl-c') {
         await OrcaNativeService.interruptTerminal(this.rpcClient, this.terminalHandle, this.deviceClientId);
         this.showToast('已发送 Ctrl+C');
+        this.startTerminalScreenSync(8000, true);
       } else if (action === 'esc') {
         await OrcaNativeService.sendTerminalInput(this.rpcClient, this.terminalHandle, this.deviceClientId, '\x1b', false);
         this.showToast('已发送 Esc');
+        this.startTerminalScreenSync(6000, true);
+      } else if (action === 'tab') {
+        await OrcaNativeService.sendTerminalInput(this.rpcClient, this.terminalHandle, this.deviceClientId, '\t', false);
+        this.startTerminalScreenSync(6000, true);
       } else if (action === 'shift-tab') {
         await OrcaNativeService.sendTerminalInput(this.rpcClient, this.terminalHandle, this.deviceClientId, '\x1b[Z', false);
         this.showToast('已发送 Shift+Tab');
+        this.startTerminalScreenSync(6000, true);
+      } else if (action === 'ctrl-l') {
+        await OrcaNativeService.sendTerminalInput(this.rpcClient, this.terminalHandle, this.deviceClientId, '\x0c', false);
+        this.showToast('已发送清屏 Ctrl+L');
+        this.startTerminalScreenSync(6000, true);
       } else if (action === 'enter') {
         await OrcaNativeService.sendTerminalInput(this.rpcClient, this.terminalHandle, this.deviceClientId, '', true);
+        this.startTerminalScreenSync(12000, true);
       } else if (action === 'refresh') {
         const screen = await OrcaNativeService.readTerminalScreen(this.rpcClient, this.terminalHandle);
         if (screen.length > 0) {
-          this.terminalRawText = TerminalTranscriptParser.stripAnsi(screen);
-          const clean = TerminalTranscriptParser.cleanForConversation(screen);
-          if (clean.length > 0) {
-            this.terminalActiveReplyId = '';
-            this.terminalActiveRawChunks = screen;
-            this.flushTerminalOutputBubble();
-          }
+          this.applyTerminalScreenText(screen);
+          this.scrollToBottom();
           this.showToast('已同步最新终端内容');
+        } else {
+          this.showToast('当前终端暂无可同步内容');
         }
       }
     } catch (e) {
@@ -4928,14 +5228,30 @@ struct NativeChatPage {
   }
 
   @Builder
-  private buildQuickChip(label: string, action: 'ctrl-c' | 'esc' | 'shift-tab' | 'enter' | 'refresh') {
+  private buildQuickChip(label: string, action: 'ctrl-c' | 'esc' | 'tab' | 'shift-tab' | 'enter' | 'ctrl-l' | 'refresh') {
     Text(label)
       .fontSize(12)
-      .fontColor(action === 'ctrl-c' ? this.theme().dangerSoftText : this.theme().textSecondary)
-      .backgroundColor(action === 'ctrl-c' ? this.theme().dangerSoftBg : this.theme().cardBg)
-      .borderRadius(14)
-      .border({ width: 1, color: this.theme().border })
-      .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+      .fontWeight(action === 'ctrl-c' ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(action === 'ctrl-c' ? this.theme().dangerSoftText : this.theme().textPrimary)
+      .backgroundEffect(
+        action === 'ctrl-c'
+          ? {
+            radius: 20,
+            saturation: 1.4,
+            brightness: this.theme().isDark ? 1.08 : 1.03,
+            color: this.theme().isDark ? '#A63A181C' : '#CCFDECEC'
+          }
+          : ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark)
+      )
+      .borderRadius(15)
+      .border({
+        width: 1,
+        color: action === 'ctrl-c'
+          ? (this.theme().isDark ? '#4DF85149' : '#40CF222E')
+          : ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark)
+      })
+      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.94 })
       .onClick(() => {
         this.sendTerminalQuickAction(action);
       })
@@ -5115,21 +5431,6 @@ struct NativeChatPage {
           this.openTaskSettingsSheet();
         }
       })
-
-      if (this.v2HomeState === 'chat' && this.sessionKind === 'terminal' && !this.isDraftSession) {
-        Button(this.terminalRawMode ? '对话' : '终端')
-          .fontSize(12)
-          .fontColor(this.theme().purpleSoftText)
-          .backgroundColor(Color.Transparent)
-          .borderRadius(18)
-          .height(36)
-          .padding({ left: 11, right: 11 })
-          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
-          .onClick(() => {
-            this.terminalRawMode = !this.terminalRawMode;
-            this.scrollToBottom();
-          })
-      }
 
       if (this.v2Hosts.length > 0 && this.v2HomeState !== 'empty-hosts') {
         Button({ type: ButtonType.Circle }) {
@@ -6549,6 +6850,36 @@ struct NativeChatPage {
             this.handleContextTogglePin();
           })
 
+          if (this.contextMenuKind === 'session' && this.contextSession) {
+            Row({ space: 10 }) {
+              if (this.contextSession.unread) {
+                SymbolGlyph($r('sys.symbol.checkmark'))
+                  .fontSize(16)
+                  .fontColor([this.theme().greenSoftText])
+              } else {
+                Stack({ alignContent: Alignment.Center }) {
+                  Circle({ width: 9, height: 9 })
+                    .fill(this.theme().accent)
+                }
+                .width(17)
+                .height(17)
+              }
+              Text(this.contextSession.unread ? '标为已读' : '标记未读')
+                .fontSize(15)
+                .fontColor(this.theme().textPrimary)
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(this.theme().glassCardBg)
+            .borderRadius(12)
+            .border({ width: 1, color: this.theme().glassBorder })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.handleContextToggleUnread();
+            })
+          }
+
           if (this.contextMenuKind === 'session' || (this.contextGroup && !this.contextGroup.isDefault)) {
             Row({ space: 10 }) {
               SymbolGlyph($r('sys.symbol.pencil_line'))
@@ -6570,12 +6901,12 @@ struct NativeChatPage {
             })
           }
 
-          if (this.contextMenuKind === 'session' && this.contextSession && this.contextSession.kind === 'agent-chat') {
+          if (this.contextMenuKind === 'session' && this.contextSession) {
             Row({ space: 10 }) {
               SymbolGlyph($r('sys.symbol.trash'))
                 .fontSize(17)
                 .fontColor([this.theme().dangerSoftText])
-              Text('删除会话')
+              Text(this.contextSession.kind === 'terminal' ? '关闭终端' : '删除会话')
                 .fontSize(15)
                 .fontColor(this.theme().dangerSoftText)
             }
@@ -7031,11 +7362,15 @@ struct NativeChatPage {
           })
 
         Column({ space: 14 }) {
-          Text('确认删除会话？')
+          Text(this.contextSession.kind === 'terminal' ? '确认关闭终端？' : '确认删除会话？')
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.theme().textPrimary)
-          Text(`将删除「${this.contextSession.title}」，该操作无法撤销。`)
+          Text(
+            this.contextSession.kind === 'terminal'
+              ? `将关闭桌面端终端「${this.contextSession.title}」，运行中的命令行进程也会中止。`
+              : `将删除「${this.contextSession.title}」，该操作无法撤销。`
+          )
             .fontSize(13)
             .lineHeight(20)
             .fontColor(this.theme().textSecondary)
@@ -7053,7 +7388,11 @@ struct NativeChatPage {
                 this.showDeleteSessionModal = false;
               })
 
-            Button(this.isMutatingDrawerItem ? '删除中...' : '删除')
+            Button(
+              this.isMutatingDrawerItem
+                ? (this.contextSession.kind === 'terminal' ? '关闭中...' : '删除中...')
+                : (this.contextSession.kind === 'terminal' ? '关闭终端' : '删除')
+            )
               .layoutWeight(1)
               .height(40)
               .fontSize(14)
@@ -7305,21 +7644,54 @@ struct NativeChatPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
-      } else if (this.sessionKind === 'terminal' && this.terminalRawMode) {
-        // Native Monospace Terminal Stream View
+      } else if (this.sessionKind === 'terminal' && !this.isDraftSession) {
+        // Full-bleed native monospace terminal view with clickable file & URL links
         Scroll(this.rawScroller) {
-          Text(this.terminalRawText.length > 0 ? this.terminalRawText : '等待终端输出...')
+          if (this.terminalSegments.length > 0) {
+            Text() {
+              ForEach(this.terminalSegments, (seg: TerminalTextSegment) => {
+                if (seg.kind === 'link' && seg.linkUrl.length > 0) {
+                  Span(seg.text)
+                    .fontColor('#79C0FF')
+                    .decoration({ type: TextDecorationType.Underline, color: '#79C0FF' })
+                    .onClick(() => {
+                      this.openFilePreview(seg.linkUrl, seg.text);
+                    })
+                } else if (seg.kind === 'rule') {
+                  Span(seg.text)
+                    .fontColor('#3A4454')
+                } else {
+                  Span(seg.text)
+                    .fontColor(this.theme().consoleText)
+                }
+              }, (_seg: TerminalTextSegment, idx: number) => `${this.terminalSegmentsVersion}_${idx}`)
+            }
             .fontSize(12)
             .fontColor(this.theme().consoleText)
             .fontFamily('monospace')
             .lineHeight(18)
             .width('100%')
             .copyOption(CopyOptions.LocalDevice)
-            .padding(14)
+            .padding({ left: 12, right: 12, top: 10, bottom: 12 })
+          } else {
+            Text('等待终端输出...')
+              .fontSize(12)
+              .fontColor(this.theme().consoleText)
+              .fontFamily('monospace')
+              .lineHeight(18)
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 10, bottom: 12 })
+          }
         }
         .width('100%')
         .layoutWeight(1)
+        .align(Alignment.TopStart)
         .backgroundColor(this.theme().consoleBg)
+        .onClick(() => {
+          if (this.showAttachMenu) {
+            this.showAttachMenu = false;
+          }
+        })
       } else {
         // Native Conversational Message Stream (cleanly bounded between title bar & bottom composer)
         List({ space: 12, scroller: this.listScroller }) {
@@ -7357,7 +7729,9 @@ struct NativeChatPage {
                 Text(
                   this.isDraftSession
                     ? `发送首条消息前，可在顶部切换主机、分组或 Agent（当前：${this.v2HostName} · ${this.resolveCurrentHeaderGroupName()}）。`
-                    : '在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。'
+                    : (this.sessionKind === 'terminal'
+                      ? '在下方输入终端命令发送，或点击右上角「终端」查看原始等宽屏幕。'
+                      : '在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。')
                 )
                   .fontSize(13)
                   .fontColor(this.theme().textMuted)
@@ -7414,8 +7788,10 @@ struct NativeChatPage {
           Row({ space: 8 }) {
             this.buildQuickChip('中止 Ctrl+C', 'ctrl-c')
             this.buildQuickChip('Esc', 'esc')
+            this.buildQuickChip('Tab', 'tab')
             this.buildQuickChip('切模式 Shift+Tab', 'shift-tab')
             this.buildQuickChip('回车', 'enter')
+            this.buildQuickChip('清屏', 'ctrl-l')
             this.buildQuickChip('刷新屏幕', 'refresh')
           }
           .padding({ left: 12, right: 12, top: 4, bottom: 4 })

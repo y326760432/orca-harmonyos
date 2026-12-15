@@ -921,11 +921,15 @@ export class OrcaNativeService {
           }
           const tabType = getStr(tab, 'type') || getStr(tab, 'kind');
           const tabId = getStr(tab, 'id') || getStr(tab, 'tabId');
-          const sessionId = getStr(tab, 'sessionId') || getStr(tab, 'agentSessionId');
+          const rawSessionId = getStr(tab, 'sessionId') || getStr(tab, 'agentSessionId');
+          const sessionId = rawSessionId.length > 0
+            ? rawSessionId
+            : (tabId.startsWith('agent-session:') ? tabId.slice('agent-session:'.length) : '');
           const terminalHandle = getStr(tab, 'terminal') || getStr(tab, 'terminalHandle') || getStr(tab, 'ptyId') || getStr(tab, 'handle');
 
           const isAgentChat =
             tabType === 'agent-chat' ||
+            tabType === 'agent-session' ||
             tabType === 'chat' ||
             tabType === 'structured-agent' ||
             (sessionId.length > 0 && terminalHandle.length === 0);
@@ -1042,6 +1046,7 @@ export class OrcaNativeService {
 
         const agentStatus = asRecord(t['agentStatus']);
         const termUpdatedAt = Math.max(
+          getNum(t, 'lastOutputAt', 0),
           getNum(t, 'lastActivityAt', 0),
           getNum(t, 'updatedAt', 0),
           getNum(agentStatus, 'turnCompletedAt', 0),
@@ -1072,12 +1077,16 @@ export class OrcaNativeService {
 
         const rawStatus = getStr(agentStatus, 'status') || getStr(t, 'status', 'idle');
         const agentName = getStr(t, 'agent') || getStr(agentStatus, 'agent') || getStr(t, 'processName') || 'Terminal';
-        const title = getStr(t, 'title') || getStr(t, 'paneTitle') || getStr(t, 'name') || `Terminal (${agentName})`;
+        const fallbackTermTitle = (agentName.length > 0 && agentName.toLowerCase() !== 'terminal')
+          ? `终端 · ${agentName}`
+          : '终端';
+        const title = getStr(t, 'title') || getStr(t, 'paneTitle') || getStr(t, 'name') || fallbackTermTitle;
 
         const wtId = wt ? wt.id : (wtKey || 'default');
-        const wtSel = wt ? wt.selector : wtKey;
-        const wtName = wt ? wt.name : (getStr(t, 'worktreeName') || sanitizeUploadFileName(getStr(t, 'cwd')) || '终端');
-        const wtPath = wt ? wt.path : getStr(t, 'cwd');
+        const wtSel = wt ? wt.selector : (wtKey.length > 0 ? (wtKey.startsWith('id:') ? wtKey : `id:${wtKey}`) : '');
+        const rawTermPath = getStr(t, 'worktreePath') || getStr(t, 'cwd');
+        const wtName = wt ? wt.name : (getStr(t, 'worktreeName') || sanitizeUploadFileName(rawTermPath) || '终端');
+        const wtPath = wt ? wt.path : rawTermPath;
         const repoName = wt ? wt.repoName : '工作区';
 
         const termTabId = getStr(t, 'tabId');
@@ -2266,8 +2275,75 @@ export class OrcaNativeService {
     return OrcaNativeService.parsePromptMutationResult(resp);
   }
 
+  private static extractLinesArray(arr: Object[]): string {
+    if (arr.length === 0) {
+      return '';
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      if (typeof item === 'string') {
+        parts.push(item);
+      } else {
+        const itemRec = asRecord(item);
+        if (itemRec) {
+          parts.push(getStr(itemRec, 'text') || getStr(itemRec, 'content') || getStr(itemRec, 'line'));
+        }
+      }
+    }
+    const joined = parts.join('\n');
+    return joined.trim().length > 0 ? joined : '';
+  }
+
+  private static extractTerminalText(rec: Record<string, Object> | null): string {
+    if (!rec) {
+      return '';
+    }
+    const direct =
+      getStr(rec, 'serialized') ||
+      getStr(rec, 'output') ||
+      getStr(rec, 'screen') ||
+      getStr(rec, 'snapshot') ||
+      getStr(rec, 'text') ||
+      getStr(rec, 'content') ||
+      getStr(rec, 'chunk') ||
+      getStr(rec, 'data');
+    if (direct.length > 0) {
+      return direct;
+    }
+    const arrayKeys = ['tail', 'lines', 'rows', 'chunks', 'buffer'];
+    for (let k = 0; k < arrayKeys.length; k++) {
+      const extracted = OrcaNativeService.extractLinesArray(getArr(rec, arrayKeys[k]));
+      if (extracted.length > 0) {
+        return extracted;
+      }
+    }
+    const nestedScreen = asRecord(rec['screen']);
+    if (nestedScreen) {
+      const fromScreen = OrcaNativeService.extractTerminalText(nestedScreen);
+      if (fromScreen.length > 0) {
+        return fromScreen;
+      }
+    }
+    const nestedTerminal = asRecord(rec['terminal']);
+    if (nestedTerminal) {
+      const fromTerminal = OrcaNativeService.extractTerminalText(nestedTerminal);
+      if (fromTerminal.length > 0) {
+        return fromTerminal;
+      }
+    }
+    const nestedSnapshot = asRecord(rec['snapshot']);
+    if (nestedSnapshot) {
+      const fromSnapshot = OrcaNativeService.extractTerminalText(nestedSnapshot);
+      if (fromSnapshot.length > 0) {
+        return fromSnapshot;
+      }
+    }
+    return '';
+  }
+
   /**
-   * Subscribes to a PTY terminal stream (`terminal.subscribe`) for conversational mobile viewing.
+   * Subscribes to a PTY terminal stream (`terminal.subscribe`) for mobile terminal viewing.
    */
   static subscribeTerminal(
     rpc: OrcaRpcClient,
@@ -2289,6 +2365,8 @@ export class OrcaNativeService {
       'intent': 'user'
     };
 
+    hilog.info(0xFF00, 'OrcaTerm', 'subscribeTerminal start subId=%{public}s handle=%{public}s', subId, terminalHandle);
+
     rpc.subscribe(subId, 'terminal.subscribe', params, {
       onEvent: (payload: Object) => {
         const rec = asRecord(payload);
@@ -2296,24 +2374,35 @@ export class OrcaNativeService {
           return;
         }
         const type = getStr(rec, 'type');
-        if (type === 'scrollback' || type === 'resized') {
-          const serialized = getStr(rec, 'serialized');
+        if (type === 'scrollback' || type === 'resized' || type === 'snapshot' || type === 'screen' || type === 'subscribed') {
+          const serialized = OrcaNativeService.extractTerminalText(rec);
           if (serialized.length > 0) {
             callbacks.onSnapshot(serialized);
           }
-        } else if (type === 'data') {
-          const chunk = getStr(rec, 'chunk') || getStr(rec, 'data');
+        } else if (type === 'data' || type === 'output' || type === 'delta' || type === 'append' || type === 'lines') {
+          const chunk = OrcaNativeService.extractTerminalText(rec);
           if (chunk.length > 0) {
             callbacks.onOutput(chunk);
           }
         } else if (type === 'error') {
-          callbacks.onError(getStr(rec, 'message', '终端流异常'));
+          const errMsg = getStr(rec, 'message', '终端流异常');
+          hilog.warn(0xFF00, 'OrcaTerm', 'subscribeTerminal error event: %{public}s', errMsg);
+          callbacks.onError(errMsg);
+        } else {
+          // Handle any unexpected event shape that directly carries serialized/output/lines
+          const fallbackText = OrcaNativeService.extractTerminalText(rec);
+          if (fallbackText.length > 0) {
+            hilog.info(0xFF00, 'OrcaTerm', 'subscribeTerminal fallback event type=%{public}s len=%{public}d', type, fallbackText.length);
+            callbacks.onSnapshot(fallbackText);
+          }
         }
       },
       onEnd: (reason: string) => {
+        hilog.info(0xFF00, 'OrcaTerm', 'subscribeTerminal ended reason=%{public}s', reason);
         callbacks.onEnd(reason);
       },
       onError: (err: RpcErrorPayload) => {
+        hilog.warn(0xFF00, 'OrcaTerm', 'subscribeTerminal rpc error code=%{public}s msg=%{public}s', err.code, err.message);
         callbacks.onError(err.message);
       }
     });
@@ -2328,17 +2417,58 @@ export class OrcaNativeService {
       'terminal': terminalHandle,
       'screen': true
     } as Record<string, Object>, 15000);
-    if (!resp.ok || !resp.result) {
+    if (resp.ok && resp.result) {
+      const resRec = asRecord(resp.result);
+      const extracted = typeof resp.result === 'string'
+        ? (resp.result as string)
+        : OrcaNativeService.extractTerminalText(resRec);
+      hilog.info(
+        0xFF00,
+        'OrcaTerm',
+        'readTerminalScreen(screen=true) handle=%{public}s len=%{public}d',
+        terminalHandle,
+        extracted.length
+      );
+      if (extracted.length > 0) {
+        return extracted;
+      }
+    } else {
+      hilog.warn(
+        0xFF00,
+        'OrcaTerm',
+        'readTerminalScreen(screen=true) failed handle=%{public}s err=%{public}s',
+        terminalHandle,
+        resp.error ? `${resp.error.code}:${resp.error.message}` : 'empty'
+      );
+    }
+
+    // Fallback: retry without `screen: true` in case host expects default terminal.read payload
+    const fallbackResp = await rpc.sendRequest('terminal.read', {
+      'terminal': terminalHandle
+    } as Record<string, Object>, 15000);
+    if (!fallbackResp.ok || !fallbackResp.result) {
+      hilog.warn(
+        0xFF00,
+        'OrcaTerm',
+        'readTerminalScreen(fallback) failed handle=%{public}s err=%{public}s',
+        terminalHandle,
+        fallbackResp.error ? `${fallbackResp.error.code}:${fallbackResp.error.message}` : 'empty'
+      );
       return '';
     }
-    const resRec = asRecord(resp.result);
-    const termRec = asRecord(resRec ? resRec['terminal'] : undefined) ?? resRec;
-    return (
-      getStr(termRec, 'output') ||
-      getStr(termRec, 'screen') ||
-      getStr(termRec, 'text') ||
-      getStr(termRec, 'content')
+    const fbRec = asRecord(fallbackResp.result);
+    const fbExtracted = typeof fallbackResp.result === 'string'
+      ? (fallbackResp.result as string)
+      : OrcaNativeService.extractTerminalText(fbRec);
+    hilog.info(
+      0xFF00,
+      'OrcaTerm',
+      'readTerminalScreen(fallback) handle=%{public}s keys=%{public}s len=%{public}d',
+      terminalHandle,
+      fbRec ? Object.keys(fbRec).join(',') : typeof fallbackResp.result,
+      fbExtracted.length
     );
+    return fbExtracted;
   }
 
   /**
@@ -2369,6 +2499,15 @@ export class OrcaNativeService {
       params['agentPrompt'] = true;
     }
     const resp = await rpc.sendRequest('terminal.send', params, 15000);
+    if (!resp.ok) {
+      hilog.warn(
+        0xFF00,
+        'OrcaTerm',
+        'sendTerminalInput failed handle=%{public}s err=%{public}s',
+        terminalHandle,
+        resp.error ? `${resp.error.code}:${resp.error.message}` : 'unknown'
+      );
+    }
     return resp.ok;
   }
 
