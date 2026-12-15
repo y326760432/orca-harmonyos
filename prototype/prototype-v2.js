@@ -213,6 +213,16 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     return '';
   }
 
+  function renderCapsuleAgentIcon(session) {
+    if (!session || session.kind === 'terminal') return '';
+    const key = sessionAgentKey(session.agent || '');
+    if (!Object.hasOwn(agents, key)) return '';
+    const { title, icon: iconSrc } = agents[key];
+    const label = escapeHtml(title);
+    return `<span class="v2-capsule-agent" role="img" aria-label="当前 Agent ${label}" title="当前 Agent：${label}">
+      <img class="${key === 'codex' ? 'codex-logo' : ''}" src="${iconSrc}" alt=""></span>`;
+  }
+
   function renderChatHeader({ session, chat, terminalControl, workspacePhase }) {
     const group = sessionGroup(workspaceFor(route.hostId), route.sessionId);
     const hostName = escapeHtml(activeHost().name);
@@ -236,9 +246,14 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       Boolean(chat.v2Cancelled)
     );
     if (!chat.working && chat.v2Cancelled) chat.v2Cancelled = false;
+    const capsuleAgent = renderCapsuleAgentIcon(session);
+    const capsuleStatus = renderCapsuleStatusIndicator(capsulePhase);
+    const trailing = capsuleAgent || capsuleStatus
+      ? `<span class="v2-capsule-trailing">${capsuleAgent}${capsuleStatus}</span>`
+      : '';
     return `<header class="topbar compact-bar v2-chat-header">
       ${drawerButton()}
-      <div class="v2-chat-title-capsule" role="button" tabindex="0" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），分组 ${groupName}" aria-haspopup="dialog">
+      <div class="v2-chat-title-capsule" role="button" tabindex="0" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），分组 ${groupName}，Agent ${escapeHtml(session.agent || '')}" aria-haspopup="dialog">
         <div class="v2-chat-title-group">
           <h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
           <div class="row v2-chat-context">
@@ -247,7 +262,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
             <span class="v2-chat-group ellipsis" title="分组 ${groupName}">${groupName}</span>
           </div>
         </div>
-        ${renderCapsuleStatusIndicator(capsulePhase)}
+        ${trailing}
       </div>
       <div class="row v2-chat-actions">${terminalControl}
         <button class="btn icon round v2-chat-new" type="button" data-action="v2-new-in-current-group" aria-label="在当前分组新建会话" title="新建会话" ${workspacePhase === 'ready' ? '' : 'disabled'}>${icon('newChat')}</button>
@@ -430,8 +445,14 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     if (!chat.sending && !chat.modelLoading) return session;
   }
 
-  function locationRow(label, name, action) {
-    const content = `<span>${label}</span><strong class="ellipsis">${escapeHtml(name)}</strong>`;
+  function currentChatSession() {
+    if (route.page !== 'chat') return null;
+    const session = workspaceFor(route.hostId).sessions[route.sessionId];
+    return session && session.kind !== 'terminal' ? session : null;
+  }
+
+  function locationRow(label, value, action, leading = '') {
+    const content = `<span>${label}</span><span class="v2-location-value">${leading}<strong class="ellipsis">${escapeHtml(value)}</strong></span>`;
     return action
       ? `<button type="button" class="v2-location-row" data-action="${action}">${content}<span class="v2-chevron" aria-hidden="true">›</span></button>`
       : `<div class="v2-location-row">${content}</div>`;
@@ -443,12 +464,13 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const session = workspace.sessions[route.sessionId];
     const group = sessionGroup(workspace, route.sessionId);
     const editable = editableDraft();
+    const canSwitchAgent = Boolean(session && session.kind !== 'terminal');
     openSheet('v2-location', `<section class="sheet v2-location-sheet">
       ${sheetHeader('任务运行设置', '', '关闭')}
       <div class="v2-host-list">
         ${locationRow('主机', activeHost().name, editable && 'v2-location-hosts')}
         ${locationRow('分组', group?.drawerName || group?.name || defaultGroupName, editable && 'v2-location-groups')}
-        ${session.draftGroupId ? locationRow('Agent', session.agent, editable && 'v2-location-agents') : ''}
+        ${canSwitchAgent ? locationRow('Agent', session.agent, 'v2-location-agents', renderSessionAgent(session.agent)) : ''}
       </div>
     </section>`);
   }
@@ -484,7 +506,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   }
 
   function showLocationAgents() {
-    const session = editableDraft();
+    const session = currentChatSession();
     if (!session) return;
     const options = Object.entries(agents).map(([key, agent]) => locationOption('v2-set-agent', key, renderSessionAgent(agent.title), agent.title, agent.title === session.agent, agent.summary));
     showLocationOptions('v2-location-agents', '选择 Agent', options.join(''));
@@ -518,13 +540,19 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   }
 
   function setDraftAgent(key) {
-    const session = editableDraft();
+    const session = currentChatSession();
     if (!session || !Object.hasOwn(agents, key)) return;
-    if (session.agent !== agents[key].title) {
+    const previousTitle = session.agent;
+    if (previousTitle !== agents[key].title) {
       session.agent = agents[key].title;
-      const [model] = demoModelsByAgent[key];
-      Object.assign(getConversation(), { modelId: model.id, modelLabel: model.label });
+      const [model] = demoModelsByAgent[key] || demoModelsByAgent.antigravity;
+      const chat = getConversation();
+      Object.assign(chat, { modelId: model.id, modelLabel: model.label });
+      if (!session.draftGroupId && chat.messages.length > 0) {
+        chat.messages.push({ role: 'system', text: `已切换 Agent：${previousTitle} → ${agents[key].title}（下条消息起生效）` });
+      }
       render({ keep: true });
+      announce(`已切换为 ${agents[key].title}`);
     }
     showLocation();
   }

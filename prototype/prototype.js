@@ -503,7 +503,9 @@ function renderSession(id, session) {
 
 function sessionAgentKey(name) {
   const type = name.trim().toLowerCase();
-  return type === 'ant' || type === 'agy' ? 'antigravity' : type;
+  if (type === 'ant' || type === 'agy') return 'antigravity';
+  if (type === 'dsh' || type === 'deepseek' || type === 'deepseek harness' || type === 'deepseek-harness') return 'dsh';
+  return type;
 }
 
 function renderSessionAgent(name) {

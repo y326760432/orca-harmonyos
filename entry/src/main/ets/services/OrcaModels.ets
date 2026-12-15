@@ -240,3 +240,11 @@ export interface AgentSessionOptionsSnapshot {
   currentModelLabel: string;
   models: AgentModelOption[];
 }
+
+export interface HostAgentOption {
+  id: string;
+  displayName: string;
+  subtitle: string;
+  managedRuntime: boolean;
+  isDefault: boolean;
+}

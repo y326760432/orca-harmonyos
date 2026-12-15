@@ -17,6 +17,7 @@ import {
   ChatQuestionItem,
   ChatQuestionPayload,
   FilePreviewRouteParams,
+  HostAgentOption,
   NativeChatItem,
   NativeChatRouteParams,
   NativeSessionSummary,
@@ -27,7 +28,7 @@ import {
 import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
 import { FilePreviewService } from '../services/FilePreviewService';
 import { LocalNotificationService } from '../services/LocalNotificationService';
-import { AgentStatusUpdate, OrcaNativeService } from '../services/OrcaNativeService';
+import { AgentStatusUpdate, AgentTargetSelection, OrcaNativeService } from '../services/OrcaNativeService';
 import { V2DrawerGroup, V2WorkspaceHelper } from '../services/V2WorkspaceHelper';
 import { VoiceInputService } from '../services/VoiceInputService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
@@ -113,6 +114,11 @@ struct NativeChatPage {
   @State isDraftSession: boolean = false;
   @State draftGroupId: string = V2_DEFAULT_GROUP_ID;
   @State draftAgent: string = 'antigravity';
+  @State pendingSwitchAgent: string = '';
+  @State availableHostAgents: HostAgentOption[] = [];
+  @State defaultHostAgentId: string = 'antigravity';
+  @State loadingHostAgents: boolean = false;
+  private sessionCommittedAgent: string = '';
 
   // V2 Drawer, Sheets & Modals state
   @State showDrawer: boolean = false;
@@ -859,6 +865,8 @@ struct NativeChatPage {
     this.sessionId = params.sessionId || '';
     this.terminalHandle = params.terminalHandle || '';
     this.agentName = params.agent || '';
+    this.sessionCommittedAgent = this.agentName;
+    this.pendingSwitchAgent = '';
     this.activeSessionKey = params.sessionId.length > 0
       ? `agent-chat:${params.sessionId}`
       : (params.terminalHandle.length > 0 ? `terminal:${params.terminalHandle}` : '');
@@ -1057,6 +1065,8 @@ struct NativeChatPage {
     this.v2LiveStatusBySessionId.clear();
     this.v2ConvNameBySessionId.clear();
     this.v2LocallyUnreadSessionIds.clear();
+    this.availableHostAgents = [];
+    this.defaultHostAgentId = 'antigravity';
     V2DrawerStore.getInstance().setLastSelectedHostId(targetHostId);
 
     const hasCached = this.hydrateV2CachedSnapshot(targetHostId);
@@ -1233,6 +1243,7 @@ struct NativeChatPage {
       HostSessionManager.getInstance().rememberSessionMetas(data.sessions);
       this.v2RawWorkspaceGroups = merged;
       this.v2Worktrees = data.worktrees;
+      this.applyLoadedHostAgents(data.hostAgents, data.defaultAgentId);
       this.v2PendingRefreshAfterReconnect = false;
       this.recomputeV2Projection();
       this.persistV2WorkspaceSnapshot(merged, data.worktrees, data.sessions.length);
@@ -1327,6 +1338,12 @@ struct NativeChatPage {
       }
       this.v2LiveStatusBySessionId.set(nextUpdate.sessionId, nextUpdate);
       if (isCurrentlyViewing && this.sessionKind === 'agent-chat') {
+        if (nextUpdate.agent.trim().length > 0 && nextUpdate.agent !== 'Agent') {
+          this.sessionCommittedAgent = nextUpdate.agent;
+          if (this.pendingSwitchAgent.length === 0) {
+            this.agentName = nextUpdate.agent;
+          }
+        }
         if (nextUpdate.status === 'working') {
           this.setSessionWorking(true, false, false);
         } else if (
@@ -1452,6 +1469,8 @@ struct NativeChatPage {
     this.sessionId = session.sessionId;
     this.terminalHandle = session.terminalHandle;
     this.agentName = session.agent;
+    this.sessionCommittedAgent = session.agent;
+    this.pendingSwitchAgent = '';
     this.activeSessionKey = session.key;
     this.subtitle = this.repoName.length > 0 && this.worktreeName.length > 0
       ? `${this.repoName} · ${this.worktreeName}`
@@ -1504,7 +1523,7 @@ struct NativeChatPage {
     this.phase = 'ready';
     this.errorMessage = '';
     this.draftGroupId = targetGroupId.length > 0 ? targetGroupId : V2_DEFAULT_GROUP_ID;
-    this.draftAgent = 'antigravity';
+    this.draftAgent = this.defaultHostAgentId.length > 0 ? this.defaultHostAgentId : 'antigravity';
     this.pendingDraftSessionId = '';
     this.pendingDraftSessionHostId = '';
     this.pendingDraftSessionWorktree = '';
@@ -1516,6 +1535,8 @@ struct NativeChatPage {
     this.terminalHandle = '';
     this.activeSessionKey = '';
     this.agentName = this.draftAgent;
+    this.sessionCommittedAgent = '';
+    this.pendingSwitchAgent = '';
     this.messages = [];
     this.rawAgentItems.clear();
     this.expandedCardIds = [];
@@ -1612,9 +1633,128 @@ struct NativeChatPage {
     this.startDraftSession(curGroupId);
   }
 
+  private applyLoadedHostAgents(agents: HostAgentOption[], defaultId: string): void {
+    if (agents.length > 0) {
+      this.availableHostAgents = agents;
+    }
+    if (defaultId.length > 0) {
+      this.defaultHostAgentId = defaultId;
+    } else if (this.availableHostAgents.length > 0) {
+      this.defaultHostAgentId = this.availableHostAgents[0].id;
+    }
+    if (this.isDraftSession && this.availableHostAgents.length > 0) {
+      const currentSupported = this.availableHostAgents.some(
+        (a: HostAgentOption) => a.id.toLowerCase() === this.draftAgent.toLowerCase()
+      );
+      if (!currentSupported) {
+        this.draftAgent = this.defaultHostAgentId;
+        this.agentName = this.draftAgent;
+        this.pendingDraftSessionId = '';
+        this.availableModels = [];
+        this.currentModelId = '';
+        this.currentModelLabel = '默认模型';
+        this.loadDraftModels();
+      }
+    }
+  }
+
+  private async ensureHostAgentsLoaded(force: boolean = false): Promise<void> {
+    if (!this.rpcClient || this.rpcClient.getSnapshot().state !== 'connected') {
+      return;
+    }
+    if (!force && this.availableHostAgents.length > 0) {
+      return;
+    }
+    const reqHostId = this.hostId;
+    this.loadingHostAgents = true;
+    try {
+      const catalog = await OrcaNativeService.loadHostAgents(this.rpcClient, this.v2RecentSessions, force);
+      if (this.hostId === reqHostId) {
+        this.applyLoadedHostAgents(catalog.agents, catalog.defaultAgentId);
+      }
+    } catch {
+      // keep existing list
+    } finally {
+      if (this.hostId === reqHostId) {
+        this.loadingHostAgents = false;
+      }
+    }
+  }
+
+  private canSwitchSessionAgent(): boolean {
+    return this.isDraftSession || (this.sessionKind === 'agent-chat' && this.sessionId.length > 0);
+  }
+
+  private activeDisplayedAgent(): string {
+    if (this.isDraftSession) {
+      return this.draftAgent;
+    }
+    if (this.pendingSwitchAgent.length > 0) {
+      return this.pendingSwitchAgent;
+    }
+    return this.agentName;
+  }
+
+  private updateLocalSessionAgentInGroups(targetSessionId: string, newAgent: string): void {
+    if (targetSessionId.length === 0 || newAgent.trim().length === 0) {
+      return;
+    }
+    const nextGroups: NativeWorkspaceGroup[] = [];
+    let changed = false;
+    for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+      const g = this.v2RawWorkspaceGroups[i];
+      const nextSessions: NativeSessionSummary[] = [];
+      for (let j = 0; j < g.sessions.length; j++) {
+        const s = g.sessions[j];
+        if (s.sessionId === targetSessionId && s.agent !== newAgent) {
+          changed = true;
+          nextSessions.push({
+            key: s.key,
+            kind: s.kind,
+            title: s.title,
+            subtitle: s.subtitle,
+            worktreeId: s.worktreeId,
+            worktreeSelector: s.worktreeSelector,
+            worktreeName: s.worktreeName,
+            worktreePath: s.worktreePath,
+            repoName: s.repoName,
+            sessionId: s.sessionId,
+            terminalHandle: s.terminalHandle,
+            tabId: s.tabId,
+            paneKey: s.paneKey,
+            agent: newAgent,
+            status: s.status,
+            preview: s.preview,
+            updatedAt: s.updatedAt,
+            unread: s.unread
+          });
+        } else {
+          nextSessions.push(s);
+        }
+      }
+      nextGroups.push({
+        worktreeId: g.worktreeId,
+        worktreeSelector: g.worktreeSelector,
+        repoName: g.repoName,
+        worktreeName: g.worktreeName,
+        branch: g.branch,
+        worktreePath: g.worktreePath,
+        sessions: nextSessions,
+        expanded: g.expanded
+      });
+    }
+    if (changed) {
+      this.v2RawWorkspaceGroups = nextGroups;
+      this.recomputeV2Projection();
+    }
+  }
+
   private openTaskSettingsSheet(): void {
     this.taskSheetView = 'main';
     this.showTaskSettingsSheet = true;
+    if (this.canSwitchSessionAgent()) {
+      this.ensureHostAgentsLoaded(false);
+    }
   }
 
   private switchDraftHost(targetHostId: string): void {
@@ -1638,15 +1778,40 @@ struct NativeChatPage {
     this.taskSheetView = 'main';
   }
 
-  private selectDraftAgent(agent: string): void {
-    if (this.draftAgent !== agent) {
-      this.draftAgent = agent;
+  private selectSessionAgent(agent: string): void {
+    if (this.isDraftSession) {
+      if (this.draftAgent !== agent) {
+        this.draftAgent = agent;
+        this.agentName = agent;
+        this.pendingDraftSessionId = '';
+        this.availableModels = [];
+        this.currentModelId = '';
+        this.currentModelLabel = '默认模型';
+        this.loadDraftModels();
+      }
+      this.taskSheetView = 'main';
+      return;
+    }
+    if (!this.canSwitchSessionAgent()) {
+      this.taskSheetView = 'main';
+      return;
+    }
+    const prevKey = V2WorkspaceHelper.sessionAgentKey(this.activeDisplayedAgent());
+    const nextKey = V2WorkspaceHelper.sessionAgentKey(agent);
+    if (prevKey !== nextKey) {
+      const committedKey = V2WorkspaceHelper.sessionAgentKey(this.sessionCommittedAgent);
+      this.pendingSwitchAgent = nextKey === committedKey ? '' : agent;
       this.agentName = agent;
-      this.pendingDraftSessionId = '';
       this.availableModels = [];
       this.currentModelId = '';
       this.currentModelLabel = '默认模型';
-      this.loadDraftModels();
+      this.loadSessionModels();
+      const displayName = V2WorkspaceHelper.formatAgentDisplayName(agent);
+      this.showToast(
+        this.pendingSwitchAgent.length > 0
+          ? `已切换为 ${displayName}，下条消息起生效`
+          : `已恢复为 ${displayName}`
+      );
     }
     this.taskSheetView = 'main';
   }
@@ -3159,6 +3324,8 @@ struct NativeChatPage {
     this.activeSessionKey = sessionKey;
     this.title = firstTitle;
     this.agentName = this.draftAgent;
+    this.sessionCommittedAgent = this.draftAgent;
+    this.pendingSwitchAgent = '';
 
     if (targetGroup && (targetGroup.isDefault || targetGroup.isCustom)) {
       V2DrawerStore.getInstance().setSessionGroupOverride(this.hostId, sessionKey, createdSessionId, targetGroupId);
@@ -3611,12 +3778,26 @@ struct NativeChatPage {
       return false;
     }
 
+    let targetSelection: AgentTargetSelection | undefined = undefined;
+    const switchTarget = !this.isDraftSession ? this.pendingSwitchAgent.trim() : '';
+    if (
+      switchTarget.length > 0 &&
+      V2WorkspaceHelper.sessionAgentKey(switchTarget) !== V2WorkspaceHelper.sessionAgentKey(this.sessionCommittedAgent)
+    ) {
+      targetSelection = {
+        agent: switchTarget,
+        modelId: this.currentModelId.trim().length > 0 ? this.currentModelId.trim() : undefined,
+        queueIfActive: this.isWorking
+      };
+    }
+
     let sendRes = await OrcaNativeService.sendAgentMessage(
       this.rpcClient,
       this.sessionId,
       this.currentFence,
       text,
-      uploaded
+      uploaded,
+      targetSelection
     );
 
     // Retry once if desktop host reported a newer runtime fence
@@ -3627,7 +3808,8 @@ struct NativeChatPage {
         this.sessionId,
         this.currentFence,
         text,
-        uploaded
+        uploaded,
+        targetSelection
       );
     }
 
@@ -3637,6 +3819,12 @@ struct NativeChatPage {
 
     if (sendRes.fence !== null) {
       this.currentFence = sendRes.fence;
+    }
+    if (targetSelection) {
+      this.sessionCommittedAgent = targetSelection.agent;
+      this.agentName = targetSelection.agent;
+      this.pendingSwitchAgent = '';
+      this.updateLocalSessionAgentInGroups(this.sessionId, targetSelection.agent);
     }
     this.setSessionWorking(true, false, false);
     HostSessionManager.getInstance().markSessionWorking(this.sessionId);
@@ -4022,12 +4210,14 @@ struct NativeChatPage {
       return;
     }
     this.loadingModels = true;
+    const isPendingAgentSwitch = this.pendingSwitchAgent.trim().length > 0;
+    const targetAgent = isPendingAgentSwitch ? this.pendingSwitchAgent.trim() : this.agentName;
     try {
       const opts = await OrcaNativeService.loadSessionOptions(
         this.rpcClient,
-        this.sessionId,
+        isPendingAgentSwitch ? '' : this.sessionId,
         this.worktreeSelector,
-        this.agentName
+        targetAgent
       );
       this.availableModels = opts.models;
       if (opts.currentModelId.length > 0) {
@@ -4058,7 +4248,7 @@ struct NativeChatPage {
     if (this.switchingModel) {
       return;
     }
-    if (this.isDraftSession) {
+    if (this.isDraftSession || this.pendingSwitchAgent.trim().length > 0) {
       this.currentModelId = option.id;
       this.currentModelLabel = option.label;
       this.showModelSheet = false;
@@ -5376,21 +5566,151 @@ struct NativeChatPage {
 
   // ─── V2 Calm-Light UI Builders ─────────────────────────────────────────────
 
+  private agentBrandIconResource(agent: string): Resource | null {
+    const key = V2WorkspaceHelper.sessionAgentKey(agent);
+    if (key === 'antigravity') {
+      return $r('app.media.ic_agent_antigravity');
+    }
+    if (key === 'codex') {
+      return $r('app.media.ic_agent_codex');
+    }
+    if (key === 'dsh') {
+      return $r('app.media.ic_agent_dsh');
+    }
+    if (key === 'claude') {
+      return $r('app.media.ic_agent_claude');
+    }
+    if (key === 'gemini') {
+      return $r('app.media.ic_agent_gemini');
+    }
+    if (key === 'copilot') {
+      return $r('app.media.ic_agent_copilot');
+    }
+    if (key === 'opencode' || key === 'opencode2') {
+      return $r('app.media.ic_agent_opencode');
+    }
+    if (key === 'cursor') {
+      return $r('app.media.ic_agent_cursor');
+    }
+    if (key === 'kimi') {
+      return $r('app.media.ic_agent_kimi');
+    }
+    if (key === 'qwen-code') {
+      return $r('app.media.ic_agent_qwen_code');
+    }
+    if (key === 'goose') {
+      return $r('app.media.ic_agent_goose');
+    }
+    if (key === 'grok') {
+      return $r('app.media.ic_agent_grok');
+    }
+    if (key === 'kiro') {
+      return $r('app.media.ic_agent_kiro');
+    }
+    if (key === 'hermes') {
+      return $r('app.media.ic_agent_hermes');
+    }
+    if (key === 'cline') {
+      return $r('app.media.ic_agent_cline');
+    }
+    if (key === 'devin') {
+      return $r('app.media.ic_agent_devin');
+    }
+    if (key === 'droid') {
+      return $r('app.media.ic_agent_droid');
+    }
+    if (key === 'aug') {
+      return $r('app.media.ic_agent_aug');
+    }
+    if (key === 'codebuddy') {
+      return $r('app.media.ic_agent_codebuddy');
+    }
+    if (key === 'qoder' || key === 'qoder-cn') {
+      return $r('app.media.ic_agent_qoder');
+    }
+    if (key === 'kilo') {
+      return $r('app.media.ic_agent_kilo');
+    }
+    if (key === 'mimo-code') {
+      return $r('app.media.ic_agent_mimo_code');
+    }
+    if (key === 'pi') {
+      return $r('app.media.ic_agent_pi');
+    }
+    if (key === 'openclaw') {
+      return $r('app.media.ic_agent_openclaw');
+    }
+    return null;
+  }
+
+  private isMonochromeAgentSvg(agent: string): boolean {
+    const key = V2WorkspaceHelper.sessionAgentKey(agent);
+    return key === 'codex' || key === 'pi';
+  }
+
+  @Builder
+  private buildActiveAgentBrandIcon(size: number = 16) {
+    if (this.agentBrandIconResource(this.agentName) !== null) {
+      if (this.isMonochromeAgentSvg(this.agentName)) {
+        Image(this.agentBrandIconResource(this.agentName)!)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.theme().textPrimary)
+          .accessibilityText(V2WorkspaceHelper.formatAgentDisplayName(this.agentName))
+      } else {
+        Image(this.agentBrandIconResource(this.agentName)!)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+          .accessibilityText(V2WorkspaceHelper.formatAgentDisplayName(this.agentName))
+      }
+    } else if (this.agentName.trim().length > 0 && this.agentName.trim().toLowerCase() !== 'terminal') {
+      Stack({ alignContent: Alignment.Center }) {
+        Text(V2WorkspaceHelper.agentBadgeMeta(this.agentName).text)
+          .fontSize(Math.max(8, Math.round(size * 0.44)))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(V2WorkspaceHelper.agentBadgeMeta(this.agentName).fg)
+          .maxLines(1)
+      }
+      .width(size)
+      .height(size)
+      .borderRadius(size / 2)
+      .backgroundColor(V2WorkspaceHelper.agentBadgeMeta(this.agentName).bg)
+      .accessibilityText(V2WorkspaceHelper.formatAgentDisplayName(this.agentName))
+    }
+  }
+
   @Builder
   private buildAgentBrandIcon(agent: string, size: number = 16) {
-    if (V2WorkspaceHelper.sessionAgentKey(agent) === 'antigravity') {
-      Image($r('app.media.ic_agent_antigravity'))
-        .width(size)
-        .height(size)
-        .objectFit(ImageFit.Contain)
-        .accessibilityText('Antigravity')
-    } else if (V2WorkspaceHelper.sessionAgentKey(agent) === 'codex') {
-      Image($r('app.media.ic_agent_codex'))
-        .width(size)
-        .height(size)
-        .objectFit(ImageFit.Contain)
-        .fillColor(this.theme().textPrimary)
-        .accessibilityText('Codex')
+    if (this.agentBrandIconResource(agent) !== null) {
+      if (this.isMonochromeAgentSvg(agent)) {
+        Image(this.agentBrandIconResource(agent)!)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+          .fillColor(this.theme().textPrimary)
+          .accessibilityText(V2WorkspaceHelper.formatAgentDisplayName(agent))
+      } else {
+        Image(this.agentBrandIconResource(agent)!)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+          .accessibilityText(V2WorkspaceHelper.formatAgentDisplayName(agent))
+      }
+    } else if (agent.trim().length > 0 && agent.trim().toLowerCase() !== 'terminal') {
+      Stack({ alignContent: Alignment.Center }) {
+        Text(V2WorkspaceHelper.agentBadgeMeta(agent).text)
+          .fontSize(Math.max(8, Math.round(size * 0.44)))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(V2WorkspaceHelper.agentBadgeMeta(agent).fg)
+          .maxLines(1)
+      }
+      .width(size)
+      .height(size)
+      .borderRadius(size / 2)
+      .backgroundColor(V2WorkspaceHelper.agentBadgeMeta(agent).bg)
+      .accessibilityText(V2WorkspaceHelper.formatAgentDisplayName(agent))
     }
   }
 
@@ -5610,8 +5930,16 @@ struct NativeChatPage {
         .justifyContent(FlexAlign.Center)
         .layoutWeight(1)
 
-        if (this.v2HomeState === 'chat' && this.capsuleIndicatorState !== 'hidden') {
-          this.buildCapsuleStatusIndicator()
+        if (this.v2HomeState === 'chat') {
+          Row({ space: 6 }) {
+            if (this.canSwitchSessionAgent() && this.agentName.trim().length > 0) {
+              this.buildActiveAgentBrandIcon(19)
+            }
+            if (this.capsuleIndicatorState !== 'hidden') {
+              this.buildCapsuleStatusIndicator()
+            }
+          }
+          .alignItems(VerticalAlign.Center)
         }
       }
       .alignItems(VerticalAlign.Center)
@@ -6427,8 +6755,8 @@ struct NativeChatPage {
               }
             })
 
-            // Row 3: Agent (ONLY editable in blank draft before first send!)
-            if (this.isDraftSession) {
+            // Row 3: Agent (editable for BOTH blank drafts AND already-created native chat sessions!)
+            if (this.canSwitchSessionAgent()) {
               Divider().color(this.theme().divider).strokeWidth(0.5).margin({ left: 14, right: 14 })
 
               Row({ space: 10 }) {
@@ -6436,8 +6764,8 @@ struct NativeChatPage {
                   .fontSize(14)
                   .fontColor(this.theme().textSecondary)
                 Blank()
-                this.buildAgentBrandIcon(this.draftAgent, 16)
-                Text(V2WorkspaceHelper.formatAgentDisplayName(this.draftAgent))
+                this.buildActiveAgentBrandIcon(16)
+                Text(V2WorkspaceHelper.formatAgentDisplayName(this.agentName))
                   .fontSize(14)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.theme().textPrimary)
@@ -6451,6 +6779,7 @@ struct NativeChatPage {
               .alignItems(VerticalAlign.Center)
               .onClick(() => {
                 this.taskSheetView = 'agent';
+                this.ensureHostAgentsLoaded(false);
               })
             }
           }
@@ -6764,72 +7093,139 @@ struct NativeChatPage {
           .width('100%')
           .alignItems(VerticalAlign.Center)
 
-          Column({ space: 8 }) {
-            Row({ space: 12 }) {
-              this.buildAgentBrandIcon('antigravity', 22)
-              Column({ space: 2 }) {
-                Text('Antigravity')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-                Text('多步规划推理与全栈开发助手')
+          if (this.loadingHostAgents && this.availableHostAgents.length === 0) {
+            Row({ space: 10 }) {
+              LoadingProgress()
+                .width(18)
+                .height(18)
+                .color(this.theme().accent)
+              Text('正在获取主机开放的 Agent 列表...')
+                .fontSize(13)
+                .fontColor(this.theme().textMuted)
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.Center)
+            .padding({ top: 28, bottom: 28 })
+          } else if (this.availableHostAgents.length === 0) {
+            Column({ space: 8 }) {
+              Text('当前主机暂未返回可用 Agent')
+                .fontSize(14)
+                .fontColor(this.theme().textSecondary)
+              Button('重新获取')
+                .height(34)
+                .fontSize(13)
+                .fontColor(this.theme().accentSoftText)
+                .backgroundColor(this.theme().accentSoftBg)
+                .borderRadius(17)
+                .padding({ left: 16, right: 16 })
+                .onClick(() => {
+                  this.ensureHostAgentsLoaded(true);
+                })
+            }
+            .width('100%')
+            .padding({ top: 24, bottom: 24 })
+            .alignItems(HorizontalAlign.Center)
+          } else {
+            Row() {
+              Text(`${this.v2HostName} 已开放 ${this.availableHostAgents.length} 个 Agent`)
+                .fontSize(12)
+                .fontColor(this.theme().textMuted)
+                .layoutWeight(1)
+              if (this.loadingHostAgents) {
+                LoadingProgress()
+                  .width(14)
+                  .height(14)
+                  .color(this.theme().accent)
+              } else {
+                Text('刷新')
                   .fontSize(12)
-                  .fontColor(this.theme().textMuted)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-              if (this.draftAgent === 'antigravity') {
-                Text('✓')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Bold)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(this.theme().accentSoftText)
+                  .padding({ left: 8, right: 4, top: 2, bottom: 2 })
+                  .onClick(() => {
+                    this.ensureHostAgentsLoaded(true);
+                  })
               }
             }
             .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .backgroundColor(this.draftAgent === 'antigravity' ? this.theme().accentSoftBg : this.theme().glassCardBg)
-            .borderRadius(14)
-            .border({
-              width: 1,
-              color: this.draftAgent === 'antigravity' ? this.theme().accent : this.theme().glassBorder
-            })
-            .onClick(() => {
-              this.selectDraftAgent('antigravity');
-            })
+            .alignItems(VerticalAlign.Center)
 
-            Row({ space: 12 }) {
-              this.buildAgentBrandIcon('codex', 22)
-              Column({ space: 2 }) {
-                Text('Codex')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-                Text('高效代码生成与命令行执行助手')
-                  .fontSize(12)
-                  .fontColor(this.theme().textMuted)
+            Scroll() {
+              Column({ space: 8 }) {
+                ForEach(this.availableHostAgents, (item: HostAgentOption) => {
+                  Row({ space: 12 }) {
+                    this.buildAgentBrandIcon(item.id, 24)
+                    Column({ space: 2 }) {
+                      Row({ space: 6 }) {
+                        Text(item.displayName)
+                          .fontSize(15)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.theme().textPrimary)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        if (item.displayName.toLowerCase() !== item.id.toLowerCase()) {
+                          Text(item.id)
+                            .fontSize(11)
+                            .fontColor(this.theme().textMuted)
+                            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                            .backgroundColor(this.theme().glassIconBg)
+                            .borderRadius(6)
+                        }
+                        if (item.isDefault) {
+                          Text('默认')
+                            .fontSize(10.5)
+                            .fontColor(this.theme().accentSoftText)
+                            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                            .backgroundColor(this.theme().accentSoftBg)
+                            .borderRadius(6)
+                        }
+                      }
+                      .alignItems(VerticalAlign.Center)
+                      Text(item.subtitle)
+                        .fontSize(12)
+                        .fontColor(this.theme().textMuted)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+                    if (
+                      V2WorkspaceHelper.sessionAgentKey(this.activeDisplayedAgent()) ===
+                      V2WorkspaceHelper.sessionAgentKey(item.id)
+                    ) {
+                      Text('✓')
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.theme().accentSoftText)
+                    }
+                  }
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+                  .backgroundColor(
+                    V2WorkspaceHelper.sessionAgentKey(this.activeDisplayedAgent()) ===
+                    V2WorkspaceHelper.sessionAgentKey(item.id)
+                      ? this.theme().accentSoftBg
+                      : this.theme().glassCardBg
+                  )
+                  .borderRadius(14)
+                  .border({
+                    width: 1,
+                    color: V2WorkspaceHelper.sessionAgentKey(this.activeDisplayedAgent()) ===
+                    V2WorkspaceHelper.sessionAgentKey(item.id)
+                      ? this.theme().accent
+                      : this.theme().glassBorder
+                  })
+                  .onClick(() => {
+                    this.selectSessionAgent(item.id);
+                  })
+                }, (item: HostAgentOption) => `agent_${item.id}_${this.activeDisplayedAgent()}_${this.colorScheme}`)
               }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-              if (this.draftAgent === 'codex') {
-                Text('✓')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.theme().accentSoftText)
-              }
+              .width('100%')
             }
             .width('100%')
-            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-            .backgroundColor(this.draftAgent === 'codex' ? this.theme().accentSoftBg : this.theme().glassCardBg)
-            .borderRadius(14)
-            .border({
-              width: 1,
-              color: this.draftAgent === 'codex' ? this.theme().accent : this.theme().glassBorder
-            })
-            .onClick(() => {
-              this.selectDraftAgent('codex');
-            })
+            .constraintSize({ maxHeight: 400 })
+            .scrollBar(BarState.Off)
           }
-          .width('100%')
         }
     }
     .width('100%')

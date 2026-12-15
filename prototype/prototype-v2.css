@@ -51,6 +51,40 @@
 }
 .v2-chat-title-group { display: flex; flex-direction: column; justify-content: center; flex: 1; min-width: 0; gap: 2px; }
 .v2-chat-title-group h1 { margin: 0; font-size: 15px; line-height: 1.25; color: var(--text); }
+.v2-capsule-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.v2-capsule-agent {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.v2-capsule-agent img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
+}
+.v2-location-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
+.v2-location-value strong {
+  margin-left: 0;
+}
+.v2-location-value .session-agent {
+  background: transparent;
+  padding: 0;
+}
 .v2-capsule-status {
   position: relative;
   display: inline-grid;

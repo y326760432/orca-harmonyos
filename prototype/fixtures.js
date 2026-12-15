@@ -55,6 +55,20 @@ const agents = {
       'NDcgNS45NDcgMCAwMC01LjgyNyA0Ljc1N0MxLjcxMyA1LjQ0NyAwIDcuOTQ1IDAgMTAuNDljMCAxLjY2Ni43MTMgMy4yODMgMS45' +
       'OTggNC40NDgtLjExOS41LS4xOSAxLS4xOSAxLjQ5OSAwIDMuNDAxIDIuNzU5IDUuOTQ2IDUuOTQ2IDUuOTQ2LjY0MiAwIDEuMjYt' +
       'LjA5NSAxLjg4LS4zMDlhNS45NiA1Ljk2IDAgMDA0LjE2MiAxLjcxM3oiLz4NCjwvc3ZnPg0K'
+  },
+  dsh: {
+    title: 'DeepSeek Harness',
+    summary: 'DeepSeek 原生 Agent Harness',
+    icon: 'data:image/png;base64,' +
+      'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAJFBMVEVHcExNa/5Na/5Nav1Na/5Na/5Na/5Na/5Na/5Na/5Na/5Na/5wJ/S4' +
+      'AAAAC3RSTlMAx94TQvSsdluSJwUKMW4AAAIOSURBVFiF7VZJgsQgCHTB/f//najRAGI6mTlOc0pUyqIAVamvfe2l2T/6xJLfOUMypRQz/01J' +
+      'n51yhghw7ATelWoO5tTxcx9ETqY7HSvHB2IdKx2GAOgfTBFMXwtCG/BUFT8+rZbcsQIqnUOAIQcAyO6HRcagR2Vj8k2kdIW3s6n83MRPMqWE' +
+      'D/u3KM6o7RhwKNxMZjY2MinIZHYTzGBHNBJxbqxL6flwT/ID/8GBlUpX5wmBiUCiPdUVC3CLcCXQ9QzWFnloEVWM8bPAQv9PXn+kkqaOuK39' +
+      'ZHfUp3e3CC5atwDUfXFPLkXhQljGMIAruL/U2tYVHRizyADw/5JYH456zxQBGECgAMoSEqaup8lSDMArbqhog2rzuOMNBzALAC4Y3RkiJcnh' +
+      '3NgK530qzAEFQUTXRRCBRcG63q07CTGQJtEZK0sl6+JIdxY5qHChg7BszYPaHrWcrt5SWE+gZqzsxoUjASiptxa9rIzbTDrvYVnVMy5fvGnx' +
+      'F274k4JeZ9R64IkJP7vvkiEWPYjyE09+IBjGruZP5+v7TgCyzYiiBxUIv73SeBt9MuzanW+Jqxpkmeg2AVEYt+qF4NL2nTYRTMjWJoqHo9Ab' +
+      'GXY3XF8fcUlKvV+Nn7yTtk4paDS5VXL3zmpEbA7H3eWM9lv/ynR3u+1YP4Twrx7ZwO5HE96/0SHq0xL85oX/tX9oPzfJQBauYBFiAAAAAElF' +
+      'TkSuQmCC'
   }
 };
 
@@ -233,6 +247,10 @@ const demoModelsByAgent = {
     { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', detail: '高精度代码生成与命令行工具调用', badge: '默认' },
     { id: 'gpt-5.3-codex-mini', label: 'Codex Mini', detail: '轻量快速补全与简单修改' },
     { id: 'o4-mini', label: 'o4-mini', detail: '复杂排错与算法推理' }
+  ],
+  dsh: [
+    { id: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash', detail: '高速推理与代码编辑', badge: '默认' },
+    { id: 'deepseek-v4-reasoner', label: 'DeepSeek V4 Reasoner', detail: '深度规划与复杂调试' }
   ]
 };
 

@@ -13,6 +13,7 @@ import {
   ChatQuestionAnswerInput,
   ChatQuestionItem,
   ChatQuestionPayload,
+  HostAgentOption,
   NativeChatItem,
   NativeRepoInfo,
   NativeSessionStatus,
@@ -21,13 +22,21 @@ import {
   NativeWorktreeInfo
 } from './OrcaModels';
 import { TerminalTranscriptParser } from './TerminalTranscriptParser';
+import { V2WorkspaceHelper } from './V2WorkspaceHelper';
 import { UploadedFileResult, isImageFileName, sanitizeUploadFileName } from './FileTransferService';
+
+export interface HostAgentCatalogResult {
+  agents: HostAgentOption[];
+  defaultAgentId: string;
+}
 
 export interface WorkspaceDiscoveryResult {
   repos: NativeRepoInfo[];
   worktrees: NativeWorktreeInfo[];
   groups: NativeWorkspaceGroup[];
   sessions: NativeSessionSummary[];
+  hostAgents: HostAgentOption[];
+  defaultAgentId: string;
 }
 
 export interface AgentSessionStreamCallbacks {
@@ -89,6 +98,12 @@ export interface SendAgentResult {
   fence: number | null;
   queued: boolean;
   errorMessage: string;
+}
+
+export interface AgentTargetSelection {
+  agent: string;
+  modelId?: string;
+  queueIfActive?: boolean;
 }
 
 export interface PromptResponseResult {
@@ -633,7 +648,21 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
   }
 
   if (kind === 'status') {
-    const text = getStr(body, 'text');
+    const presentation = getStr(body, 'presentation');
+    let text = getStr(body, 'text');
+    if (presentation === 'harness-switched') {
+      const hs = asRecord(body['harnessSwitch']);
+      if (hs) {
+        const fromRaw = getStr(hs, 'fromAgent');
+        const toRaw = getStr(hs, 'toAgent');
+        const toModel = getStr(hs, 'toModel');
+        const fromLabel = fromRaw.length > 0 ? V2WorkspaceHelper.formatAgentDisplayName(fromRaw) : '原 Agent';
+        const toLabel = toRaw.length > 0 ? V2WorkspaceHelper.formatAgentDisplayName(toRaw) : '新 Agent';
+        text = toModel.length > 0
+          ? `已切换 Agent：${fromLabel} → ${toLabel}（${toModel}）`
+          : `已切换 Agent：${fromLabel} → ${toLabel}`;
+      }
+    }
     if (text.length === 0) {
       return null;
     }
@@ -714,8 +743,313 @@ function parseHistoryPage(pageRec: Record<string, Object>, overrideFence?: numbe
 }
 
 export class OrcaNativeService {
+  private static extractDetectedAgentIds(resp: RpcResponse): string[] | null {
+    if (!resp.ok || !resp.result) {
+      return null;
+    }
+    let arr: Object[] = [];
+    if (Array.isArray(resp.result)) {
+      arr = resp.result as Object[];
+    } else {
+      const rec = asRecord(resp.result);
+      arr = getArr(rec, 'agents');
+    }
+    const ids: string[] = [];
+    const seen: Set<string> = new Set();
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      let rawId = '';
+      if (typeof item === 'string') {
+        rawId = item.trim();
+      } else {
+        const rec = asRecord(item);
+        if (rec) {
+          rawId = getStr(rec, 'agent') || getStr(rec, 'id') || getStr(rec, 'name');
+        }
+      }
+      const norm = rawId.toLowerCase();
+      if (norm.length === 0 || norm === 'blank' || norm === '__blank__' || seen.has(norm)) {
+        continue;
+      }
+      seen.add(norm);
+      ids.push(rawId);
+    }
+    return ids;
+  }
+
+  private static parseHostAgentCatalog(
+    agentsResp: RpcResponse,
+    settingsResp: RpcResponse,
+    installedResp: RpcResponse,
+    existingSessions: NativeSessionSummary[]
+  ): HostAgentCatalogResult {
+    let defaultAgentId = '';
+    const disabledIds: Set<string> = new Set();
+    const configuredEnvIds: Set<string> = new Set();
+
+    const applySettingsObj = (settingsRec: Record<string, Object> | null): void => {
+      if (!settingsRec) {
+        return;
+      }
+      const def = getStr(settingsRec, 'defaultTuiAgent').trim().toLowerCase();
+      if (def.length > 0 && def !== 'blank' && def !== '__blank__') {
+        defaultAgentId = def;
+      }
+      const disabledArr = getArr(settingsRec, 'disabledTuiAgents');
+      for (let i = 0; i < disabledArr.length; i++) {
+        if (typeof disabledArr[i] === 'string') {
+          const norm = (disabledArr[i] as string).trim().toLowerCase();
+          if (norm.length > 0) {
+            disabledIds.add(norm);
+          }
+        }
+      }
+      const envRec = asRecord(settingsRec['agentDefaultEnv']);
+      if (envRec) {
+        const envKeys = Object.keys(envRec);
+        for (let i = 0; i < envKeys.length; i++) {
+          const norm = envKeys[i].trim().toLowerCase();
+          if (norm.length > 0) {
+            configuredEnvIds.add(norm);
+          }
+        }
+      }
+    };
+
+    if (settingsResp.ok && settingsResp.result) {
+      const rootRec = asRecord(settingsResp.result);
+      const settingsRec = asRecord(rootRec ? rootRec['settings'] : undefined) ?? rootRec;
+      applySettingsObj(settingsRec);
+    }
+    // `preflight.installedAgents` also embeds authoritative `settings: { disabledTuiAgents, defaultTuiAgent }`
+    if (installedResp.ok && installedResp.result && !Array.isArray(installedResp.result)) {
+      const instRec = asRecord(installedResp.result);
+      const instSettings = asRecord(instRec ? instRec['settings'] : undefined);
+      applySettingsObj(instSettings);
+    }
+
+    const activeSessionAgents: Set<string> = new Set();
+    for (let i = 0; i < existingSessions.length; i++) {
+      const s = existingSessions[i];
+      if (s.kind === 'agent-chat' && s.agent.trim().length > 0) {
+        activeSessionAgents.add(V2WorkspaceHelper.sessionAgentKey(s.agent));
+      }
+    }
+
+    interface RawHostAgent {
+      id: string;
+      displayName: string;
+      subtitle: string;
+      managedRuntime: boolean;
+      order: number;
+    }
+
+    const registeredList: RawHostAgent[] = [];
+    const registeredById: Map<string, RawHostAgent> = new Map();
+
+    if (agentsResp.ok && agentsResp.result) {
+      const rootRec = asRecord(agentsResp.result);
+      const arr = Array.isArray(agentsResp.result)
+        ? (agentsResp.result as Object[])
+        : getArr(rootRec, 'agents');
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        let id = '';
+        let serverLabel = '';
+        let serverDesc = '';
+        let managedRuntime = false;
+        if (typeof item === 'string') {
+          id = item.trim();
+        } else {
+          const rec = asRecord(item);
+          if (rec) {
+            id = getStr(rec, 'agent') || getStr(rec, 'id') || getStr(rec, 'name');
+            serverLabel = getStr(rec, 'displayName') || getStr(rec, 'label') || getStr(rec, 'title');
+            serverDesc = getStr(rec, 'description') || getStr(rec, 'subtitle') || getStr(rec, 'summary');
+            managedRuntime = getBool(rec, 'managedRuntime', false);
+          }
+        }
+        const norm = id.trim().toLowerCase();
+        if (norm.length === 0 || registeredById.has(norm)) {
+          continue;
+        }
+        const entry: RawHostAgent = {
+          id: id.trim(),
+          displayName: serverLabel.length > 0 ? serverLabel : V2WorkspaceHelper.formatAgentDisplayName(id),
+          subtitle: serverDesc.length > 0 ? serverDesc : V2WorkspaceHelper.agentSubtitle(id, managedRuntime),
+          managedRuntime,
+          order: i
+        };
+        registeredById.set(norm, entry);
+        registeredList.push(entry);
+      }
+    }
+
+    const detectedIds = OrcaNativeService.extractDetectedAgentIds(installedResp);
+    const candidateList: RawHostAgent[] = [];
+    if (detectedIds !== null) {
+      // Exact parity with Orca desktop & mobile-web: only agents installed/detected on this host,
+      // excluding any disabled in `settings.disabledTuiAgents`.
+      for (let i = 0; i < detectedIds.length; i++) {
+        const id = detectedIds[i];
+        const norm = id.toLowerCase();
+        if (disabledIds.has(norm)) {
+          continue;
+        }
+        const reg = registeredById.get(norm);
+        if (reg) {
+          candidateList.push({
+            id: reg.id,
+            displayName: reg.displayName,
+            subtitle: reg.subtitle,
+            managedRuntime: reg.managedRuntime,
+            order: i
+          });
+        } else {
+          candidateList.push({
+            id,
+            displayName: V2WorkspaceHelper.formatAgentDisplayName(id),
+            subtitle: V2WorkspaceHelper.agentSubtitle(id, false),
+            managedRuntime: false,
+            order: i
+          });
+        }
+      }
+    } else {
+      // Fallback for older Orca hosts that don't support `preflight.detectAgents`
+      const fallbackDefaults: RawHostAgent[] = [
+        {
+          id: 'antigravity',
+          displayName: V2WorkspaceHelper.formatAgentDisplayName('antigravity'),
+          subtitle: V2WorkspaceHelper.agentSubtitle('antigravity'),
+          managedRuntime: false,
+          order: 0
+        },
+        {
+          id: 'codex',
+          displayName: V2WorkspaceHelper.formatAgentDisplayName('codex'),
+          subtitle: V2WorkspaceHelper.agentSubtitle('codex', true),
+          managedRuntime: true,
+          order: 1
+        }
+      ];
+      const baseList: RawHostAgent[] = registeredList.length > 0 ? registeredList : fallbackDefaults;
+      for (let i = 0; i < baseList.length; i++) {
+        if (!disabledIds.has(baseList[i].id.toLowerCase())) {
+          candidateList.push(baseList[i]);
+        }
+      }
+    }
+
+    const effective = candidateList;
+    const resolvedDefault =
+      defaultAgentId.length > 0 && effective.some((a: RawHostAgent) => a.id.toLowerCase() === defaultAgentId)
+        ? defaultAgentId
+        : (effective.length > 0 ? effective[0].id.toLowerCase() : 'antigravity');
+
+    const rankOf = (a: RawHostAgent): number => {
+      const k = a.id.toLowerCase();
+      if (k === resolvedDefault) {
+        return 0;
+      }
+      if (activeSessionAgents.has(k)) {
+        return 1;
+      }
+      if (configuredEnvIds.has(k)) {
+        return 2;
+      }
+      if (k === 'antigravity' || k === 'codex' || k === 'dsh' || k === 'claude') {
+        return 3;
+      }
+      if (a.managedRuntime) {
+        return 4;
+      }
+      return 5;
+    };
+
+    effective.sort((a: RawHostAgent, b: RawHostAgent) => {
+      const ra = rankOf(a);
+      const rb = rankOf(b);
+      if (ra !== rb) {
+        return ra - rb;
+      }
+      return a.order - b.order;
+    });
+
+    const agents: HostAgentOption[] = [];
+    for (let i = 0; i < effective.length; i++) {
+      const item = effective[i];
+      agents.push({
+        id: item.id,
+        displayName: item.displayName,
+        subtitle: item.subtitle,
+        managedRuntime: item.managedRuntime,
+        isDefault: item.id.toLowerCase() === resolvedDefault
+      });
+    }
+
+    let finalDefaultId = agents.length > 0 ? agents[0].id : 'antigravity';
+    for (let i = 0; i < agents.length; i++) {
+      if (agents[i].isDefault) {
+        finalDefaultId = agents[i].id;
+        break;
+      }
+    }
+
+    hilog.info(
+      0xFF00,
+      'OrcaNative',
+      'hostAgents: detected=%{public}d disabled=%{public}d enabled=%{public}d [%{public}s]',
+      detectedIds ? detectedIds.length : -1,
+      disabledIds.size,
+      agents.length,
+      agents.map((a: HostAgentOption) => a.id).join(',')
+    );
+
+    return {
+      agents,
+      defaultAgentId: finalDefaultId
+    };
+  }
+
+  private static async fetchInstalledAgents(rpc: OrcaRpcClient, forceRefresh: boolean): Promise<RpcResponse> {
+    if (forceRefresh) {
+      // Refresh server PATH/cache first, then query `preflight.installedAgents` so ACP-only agents (e.g. `dsh`) are included
+      await rpc.sendRequest('preflight.refreshAgents', {} as Record<string, Object>, 12000)
+        .catch((): RpcResponse => ({ id: '', ok: false }));
+    }
+    const instResp = await rpc.sendRequest('preflight.installedAgents', {} as Record<string, Object>, 10000)
+      .catch((): RpcResponse => ({ id: '', ok: false }));
+    if (instResp.ok) {
+      return instResp;
+    }
+    // Fallback for older Orca hosts that only expose `preflight.detectAgents`
+    return await rpc.sendRequest('preflight.detectAgents', {} as Record<string, Object>, 10000)
+      .catch((): RpcResponse => ({ id: '', ok: false }));
+  }
+
   /**
-   * Loads repos, worktrees, session tabs, and live terminals from the paired Orca host.
+   * Queries the host's dynamically installed & enabled Agents
+   * (`preflight.installedAgents` -> fallback `preflight.detectAgents`, enriched by `agentSession.agents` + `settings.get`).
+   */
+  static async loadHostAgents(
+    rpc: OrcaRpcClient,
+    existingSessions: NativeSessionSummary[] = [],
+    forceRefresh: boolean = false
+  ): Promise<HostAgentCatalogResult> {
+    if (rpc.getSnapshot().state !== 'connected') {
+      return { agents: [], defaultAgentId: 'antigravity' };
+    }
+    const res = await Promise.all([
+      rpc.sendRequest('agentSession.agents', null, 10000).catch((): RpcResponse => ({ id: '', ok: false })),
+      rpc.sendRequest('settings.get', null, 10000).catch((): RpcResponse => ({ id: '', ok: false })),
+      OrcaNativeService.fetchInstalledAgents(rpc, forceRefresh)
+    ]);
+    return OrcaNativeService.parseHostAgentCatalog(res[0], res[1], res[2], existingSessions);
+  }
+
+  /**
+   * Loads repos, worktrees, session tabs, live terminals, and host-installed enabled Agents.
    */
   static async loadWorkspacesAndSessions(rpc: OrcaRpcClient): Promise<WorkspaceDiscoveryResult> {
     if (rpc.getSnapshot().state !== 'connected') {
@@ -743,7 +1077,10 @@ export class OrcaNativeService {
           ok: false,
           error: { code: 'TRANSPORT_ERROR', message: e.message }
         })),
-      rpc.sendRequest('agentActivity.marks', null, 10000).catch((): RpcResponse => ({ id: '', ok: false }))
+      rpc.sendRequest('agentActivity.marks', null, 10000).catch((): RpcResponse => ({ id: '', ok: false })),
+      rpc.sendRequest('agentSession.agents', null, 10000).catch((): RpcResponse => ({ id: '', ok: false })),
+      rpc.sendRequest('settings.get', null, 10000).catch((): RpcResponse => ({ id: '', ok: false })),
+      OrcaNativeService.fetchInstalledAgents(rpc, false)
     ]);
 
     const repoResp = results[0];
@@ -751,6 +1088,9 @@ export class OrcaNativeService {
     const tabsResp = results[2];
     const termResp = results[3];
     const marksResp = results[4];
+    const agentsResp = results[5];
+    const settingsResp = results[6];
+    const detectedResp = results[7];
 
     if (!repoResp.ok && !wtResp.ok && !tabsResp.ok && !termResp.ok) {
       const firstErr =
@@ -1199,7 +1539,16 @@ export class OrcaNativeService {
 
     sessions.sort((a: NativeSessionSummary, b: NativeSessionSummary) => b.updatedAt - a.updatedAt);
 
-    return { repos, worktrees, groups, sessions };
+    const agentCatalog = OrcaNativeService.parseHostAgentCatalog(agentsResp, settingsResp, detectedResp, sessions);
+
+    return {
+      repos,
+      worktrees,
+      groups,
+      sessions,
+      hostAgents: agentCatalog.agents,
+      defaultAgentId: agentCatalog.defaultAgentId
+    };
   }
 
   /**
@@ -1872,13 +2221,15 @@ export class OrcaNativeService {
 
   /**
    * Sends a user message (text + uploaded images + uploaded file references) to a structured agent session.
+   * Optionally supplies `targetSelection` for Orca's native mid-conversation Agent switching (`harness-switched`).
    */
   static async sendAgentMessage(
     rpc: OrcaRpcClient,
     sessionId: string,
     fence: number,
     text: string,
-    uploadedFiles: UploadedFileResult[]
+    uploadedFiles: UploadedFileResult[],
+    targetSelection?: AgentTargetSelection
   ): Promise<SendAgentResult> {
     const blocks: Array<Record<string, Object>> = [];
     const fileLines: string[] = [];
@@ -1924,6 +2275,21 @@ export class OrcaNativeService {
 
     const opId = createClientOperationId();
     const fields: Record<string, Object> = { 'body': body };
+    let targetSelPayload: Record<string, Object> | null = null;
+    if (targetSelection && targetSelection.agent.trim().length > 0) {
+      targetSelPayload = {
+        'agent': targetSelection.agent.trim()
+      };
+      if (targetSelection.modelId && targetSelection.modelId.trim().length > 0) {
+        targetSelPayload['options'] = {
+          'model': targetSelection.modelId.trim()
+        } as Record<string, Object>;
+      }
+      fields['targetSelection'] = targetSelPayload;
+      if (targetSelection.queueIfActive) {
+        fields['delivery'] = 'queue-if-active';
+      }
+    }
     const fp = computeAgentSessionFingerprint('agentSession.send', sessionId, fields);
 
     const payload: Record<string, Object> = {
@@ -1935,6 +2301,12 @@ export class OrcaNativeService {
       } as Record<string, Object>,
       'body': body
     };
+    if (targetSelPayload !== null) {
+      payload['targetSelection'] = targetSelPayload;
+      if (targetSelection && targetSelection.queueIfActive) {
+        payload['delivery'] = 'queue-if-active';
+      }
+    }
 
     const resp = await rpc.sendRequest('agentSession.send', payload, 30000);
     if (!resp.ok) {
@@ -2228,7 +2600,21 @@ export class OrcaNativeService {
       }
     }
     if (currentModelLabel.length === 0 && currentModelId.length > 0) {
-      currentModelLabel = currentModelId;
+      let cleaned = currentModelId;
+      if (cleaned.startsWith('[') && cleaned.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(cleaned) as Object;
+          if (Array.isArray(parsed) && (parsed as Object[]).length >= 2) {
+            const lastPart = (parsed as Object[])[(parsed as Object[]).length - 1];
+            if (typeof lastPart === 'string' && (lastPart as string).trim().length > 0) {
+              cleaned = (lastPart as string).trim();
+            }
+          }
+        } catch {
+          // keep raw id
+        }
+      }
+      currentModelLabel = cleaned;
     }
     if (currentModelLabel.length === 0) {
       for (let i = 0; i < models.length; i++) {
