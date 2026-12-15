@@ -265,7 +265,7 @@ function renderSettings() {
       </div></section>
       ${window.initOrcaPrototypeV2 ? renderSmartGripSettings() : ''}
       ${renderNotificationSettings()}
-      <section class="card settings-card"><h2>本地缓存管理</h2><p>清理本地预览图片缓存与临时上传文件，不影响已配对主机与对话记录。</p>
+      <section class="card settings-card"><h2>本地缓存管理</h2>
         ${button('清除本地缓存', 'clear-cache', 'danger md fill')}${cacheStatus ? `<span class="info" role="status">${cacheStatus}</span>` : ''}
       </section>
       <section class="card settings-card settings-protocol"><h2>协议与版本</h2><p>加密协议：Orca E2EE v2 (X25519 + HKDF-SHA256 + XSalsa20-Poly1305)</p>
@@ -279,13 +279,9 @@ function loadSmartGripEnabled() {
 }
 
 function renderSmartGripSettings() {
-  const description = smartGripSupported
-    ? '识别左右手握持，把抽屉入口和新建会话按钮移到拇指一侧。关闭后固定在左侧。'
-    : '当前设备不支持握姿识别，按钮固定在左侧。';
-  return `<section class="card settings-card notification-settings" aria-labelledby="grip-settings-title">
-    <h2 id="grip-settings-title">单手操作</h2>
-    ${renderNotificationSwitch('smart-grip', '智感握姿', description, smartGripSupported && smartGripEnabled, !smartGripSupported)}
-  </section>`;
+  return `<div class="card settings-card">
+    ${renderSettingsSwitch('smart-grip', '智感握姿', smartGripSupported && smartGripEnabled, !smartGripSupported)}
+  </div>`;
 }
 
 function toggleSmartGrip() {
@@ -311,11 +307,10 @@ function saveNotificationSettings() {
   try { localStorage.setItem(notificationStorageKey, JSON.stringify(notificationSettings)); } catch { /* Keep this tab's settings. */ }
 }
 
-function renderNotificationSwitch(name, title, description, checked, disabled = false) {
-  return `<div class="row notification-setting"><div class="grow">
-    <h3 id="${name}-title">${title}</h3><p id="${name}-hint">${description}</p></div>
+function renderSettingsSwitch(name, title, checked, disabled = false) {
+  return `<div class="row settings-switch-row"><span class="grow" id="${name}-title">${title}</span>
     <button type="button" class="notification-switch" role="switch" data-action="${name}" aria-checked="${checked}"
-      aria-labelledby="${name}-title" aria-describedby="${name}-hint" ${disabled ? 'disabled' : ''}></button></div>`;
+      aria-labelledby="${name}-title" ${disabled ? 'disabled' : ''}></button></div>`;
 }
 
 function renderNotificationSettings() {
@@ -323,9 +318,9 @@ function renderNotificationSettings() {
   return `<section class="card settings-card notification-settings" aria-labelledby="notification-settings-title">
     <header class="row notification-heading"><h2 class="grow" id="notification-settings-title">任务通知与后台提醒</h2>
       ${granted ? '<span class="notification-permission">系统通知已开启</span>' : '<button type="button" class="notification-permission" data-action="authorize-notifications" aria-label="未授权，申请系统通知权限">未授权</button>'}</header>
-    ${renderNotificationSwitch('task-notifications', '任务完成 / 需确认本地推送', 'Agent 完成任务、发起审批或提问时弹出横幅提醒，点击直达对应对话', enabled)}
+    ${renderSettingsSwitch('task-notifications', '任务完成 / 需确认本地推送', enabled)}
     <hr class="notification-divider">
-    ${renderNotificationSwitch('background-keep-alive', '按需后台保活监听', '切到其他应用且有任务运行时保持连接，全部完成后自动释放以省电', keepAlive, !enabled)}
+    ${renderSettingsSwitch('background-keep-alive', '按需后台保活监听', keepAlive, !enabled)}
     <div class="row notification-buttons">
       ${granted ? '' : button('授权通知权限', 'authorize-notifications', 'blue')}
       ${button('发送测试通知', 'test-notification', 'blue-soft')}

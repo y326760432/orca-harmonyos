@@ -210,44 +210,27 @@ struct SettingsPage {
             .alignItems(HorizontalAlign.Start)
 
             // One-handed use
-            Column({ space: 12 }) {
-              Text('单手操作')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
+            Row({ space: 10 }) {
+              Text('智感握姿')
+                .fontSize(14)
                 .fontColor(this.theme().textPrimary)
-
-              Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text('智感握姿')
-                    .fontSize(14)
-                    .fontColor(this.theme().textPrimary)
-                  Text(this.smartGripUnavailable
-                    ? '当前设备不支持握姿识别，按钮固定在左侧。'
-                    : '识别左右手握持，把抽屉入口和新建会话按钮移到拇指一侧。关闭后固定在左侧。')
-                    .fontSize(12)
-                    .fontColor(this.theme().textMuted)
-                }
-                .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
-                Toggle({ type: ToggleType.Switch, isOn: !this.smartGripUnavailable && this.smartGripEnabled })
-                  .selectedColor(this.theme().accent)
-                  .enabled(!this.smartGripUnavailable)
-                  .accessibilityText('智感握姿')
-                  .onChange((isOn: boolean) => {
-                    this.handleToggleSmartGrip(isOn);
-                  })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
+              Toggle({ type: ToggleType.Switch, isOn: !this.smartGripUnavailable && this.smartGripEnabled })
+                .selectedColor(this.theme().accent)
+                .enabled(!this.smartGripUnavailable)
+                .accessibilityText('智感握姿')
+                .onChange((isOn: boolean) => {
+                  this.handleToggleSmartGrip(isOn);
+                })
             }
             .width('100%')
+            .alignItems(VerticalAlign.Center)
             .padding(16)
             .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
             .borderRadius(18)
             .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
             .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            .alignItems(HorizontalAlign.Start)
 
             // Local Notifications & Background Keep-Alive
             Column({ space: 12 }) {
@@ -274,16 +257,10 @@ struct SettingsPage {
               .alignItems(VerticalAlign.Center)
 
               Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text('任务完成 / 需确认本地推送')
-                    .fontSize(14)
-                    .fontColor(this.theme().textPrimary)
-                  Text('Agent 完成任务、发起审批或提问时弹出横幅提醒，点击直达对应对话')
-                    .fontSize(12)
-                    .fontColor(this.theme().textMuted)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
+                Text('任务完成 / 需确认本地推送')
+                  .fontSize(14)
+                  .fontColor(this.theme().textPrimary)
+                  .layoutWeight(1)
 
                 Toggle({ type: ToggleType.Switch, isOn: this.notificationsEnabled })
                   .selectedColor(this.theme().accent)
@@ -299,16 +276,10 @@ struct SettingsPage {
                 .strokeWidth(1)
 
               Row({ space: 10 }) {
-                Column({ space: 2 }) {
-                  Text('按需后台保活监听')
-                    .fontSize(14)
-                    .fontColor(this.theme().textPrimary)
-                  Text('切到其他应用且有任务运行时保持连接，全部完成后自动释放以省电')
-                    .fontSize(12)
-                    .fontColor(this.theme().textMuted)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
+                Text('按需后台保活监听')
+                  .fontSize(14)
+                  .fontColor(this.theme().textPrimary)
+                  .layoutWeight(1)
 
                 Toggle({ type: ToggleType.Switch, isOn: this.bgKeepAliveEnabled })
                   .selectedColor(this.theme().accent)
@@ -368,10 +339,6 @@ struct SettingsPage {
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.theme().textPrimary)
-
-              Text('清理本地预览图片缓存与临时上传文件，不影响已配对主机与对话记录。')
-                .fontSize(12)
-                .fontColor(this.theme().textMuted)
 
               Button('清除本地缓存')
                 .width('100%')

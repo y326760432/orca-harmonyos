@@ -23,7 +23,9 @@
 
 握姿审核可组合 `?grip=right&scenario=empty`、`?grip=right&scenario=no-sessions` 或 `?grip=right&scenario=offline`。检查未配对和无会话时的入口，离线时点「重新连接」查看加载态并确认按钮位于对应侧。
 
-智感握姿开关在「抽屉 → 设置 → 单手操作」，默认打开。在 `?grip=right` 下关闭后返回会话，抽屉按钮和新建会话按钮滑回默认位置，之后切换握姿不再换边，重新打开后恢复跟随握姿。`?grip=unsupported#settings` 检查设备不支持握姿识别时的禁用开关和说明。
+[设置页](index-v2.html?grip=right#settings)中，主题下方是「智感握姿」开关，默认打开。在右手握姿下关闭开关并返回会话，抽屉按钮和新建会话按钮滑回默认位置。重新开启后恢复跟随握姿。[不支持握姿的设备](index-v2.html?grip=unsupported#settings)上，查看同一行的禁用开关。
+
+在[设置页](index-v2.html?notify=ungranted#settings)检查通知和缓存的标题与控件。初次进入时没有说明段落。点击「发送测试通知」后拒绝授权，检查失败提示。点击「清除本地缓存」检查完成提示。
 
 在 P30 上核对了 WorkBuddy 的左侧抽屉、主机选择、分组和长按菜单，以及空白会话的运行设置和已有消息会话的只读状态。V2 使用 Orca 主题和示例数据。配对、移除主机及关联主机目录沿用 Orca 操作。会话和分组的示例变更在当前页面打开期间有效。
 
