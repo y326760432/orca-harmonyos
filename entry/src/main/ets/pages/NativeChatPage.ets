@@ -155,6 +155,15 @@ struct NativeChatPage {
   private terminalSyncGen: number = 0;
   private lastBackPressAt: number = 0;
 
+  // Title capsule right-side status indicator (breathing lamp -> green checkmark -> fade out)
+  @State capsuleIndicatorState: 'hidden' | 'working' | 'done' | 'leaving' = 'hidden';
+  @State breathExpanded: boolean = false;
+  @State doneCheckScale: number = 0.55;
+  @State doneCheckOpacity: number = 0;
+  private capsuleDoneTimer: number = -1;
+  private capsuleLeaveTimer: number = -1;
+  private capsuleCancelPending: boolean = false;
+
   // Composer & attachments
   @State inputText: string = '';
   @State pendingAttachments: PendingLocalAttachment[] = [];
@@ -263,6 +272,7 @@ struct NativeChatPage {
     LocalNotificationService.getInstance().setActiveChatSession('');
     VoiceInputService.getInstance().shutdown();
     this.clearTerminalFlushTimer();
+    this.resetCapsuleIndicator();
     this.teardownHostWorkspaceSubscriptions();
     this.teardownSubscriptions();
   }
@@ -609,8 +619,91 @@ struct NativeChatPage {
     }
   }
 
+  private clearCapsuleTimers(): void {
+    if (this.capsuleDoneTimer >= 0) {
+      clearTimeout(this.capsuleDoneTimer);
+      this.capsuleDoneTimer = -1;
+    }
+    if (this.capsuleLeaveTimer >= 0) {
+      clearTimeout(this.capsuleLeaveTimer);
+      this.capsuleLeaveTimer = -1;
+    }
+  }
+
+  private resetCapsuleIndicator(): void {
+    this.clearCapsuleTimers();
+    this.capsuleIndicatorState = 'hidden';
+    this.breathExpanded = false;
+    this.doneCheckScale = 0.55;
+    this.doneCheckOpacity = 0;
+    this.capsuleCancelPending = false;
+  }
+
+  private setSessionWorking(nextWorking: boolean, isInitialSnapshot: boolean = false, cancelled: boolean = false): void {
+    const wasWorking = this.isWorking || this.capsuleIndicatorState === 'working';
+    this.isWorking = nextWorking;
+
+    if (this.v2HomeState !== 'chat' || this.isDraftSession) {
+      this.resetCapsuleIndicator();
+      return;
+    }
+
+    if (nextWorking) {
+      this.clearCapsuleTimers();
+      this.capsuleCancelPending = false;
+      if (this.capsuleIndicatorState !== 'working') {
+        this.breathExpanded = false;
+        this.capsuleIndicatorState = 'working';
+      }
+      return;
+    }
+
+    // Stopped or idle
+    if (isInitialSnapshot || !wasWorking) {
+      if (this.capsuleIndicatorState === 'working') {
+        this.resetCapsuleIndicator();
+      }
+      return;
+    }
+
+    if (cancelled || this.capsuleCancelPending || this.phase !== 'ready') {
+      this.resetCapsuleIndicator();
+      return;
+    }
+
+    // Natural completion: breathing lamp -> green checkmark (1.8s) -> fade out & disappear
+    this.clearCapsuleTimers();
+    this.breathExpanded = false;
+    this.doneCheckScale = 0.55;
+    this.doneCheckOpacity = 0;
+    this.capsuleIndicatorState = 'done';
+    animateTo({ duration: 300, curve: Curve.FastOutSlowIn }, () => {
+      this.doneCheckScale = 1.0;
+      this.doneCheckOpacity = 1.0;
+    });
+
+    this.capsuleDoneTimer = setTimeout(() => {
+      this.capsuleDoneTimer = -1;
+      if (this.capsuleIndicatorState !== 'done') {
+        return;
+      }
+      this.capsuleIndicatorState = 'leaving';
+      animateTo({ duration: 340, curve: Curve.EaseOut }, () => {
+        this.doneCheckScale = 0.65;
+        this.doneCheckOpacity = 0;
+      });
+      this.capsuleLeaveTimer = setTimeout(() => {
+        this.capsuleLeaveTimer = -1;
+        if (this.capsuleIndicatorState === 'leaving') {
+          this.capsuleIndicatorState = 'hidden';
+        }
+      }, 360);
+    }, 1800);
+  }
+
   private teardownSubscriptions(): void {
     this.stopTerminalScreenSync();
+    this.resetCapsuleIndicator();
     if (this.rpcClient && this.activeSubId.length > 0) {
       this.rpcClient.unsubscribe(this.activeSubId);
       this.activeSubId = '';
@@ -1233,6 +1326,17 @@ struct NativeChatPage {
         this.v2LocallyUnreadSessionIds.add(nextUpdate.sessionId);
       }
       this.v2LiveStatusBySessionId.set(nextUpdate.sessionId, nextUpdate);
+      if (isCurrentlyViewing && this.sessionKind === 'agent-chat') {
+        if (nextUpdate.status === 'working') {
+          this.setSessionWorking(true, false, false);
+        } else if (
+          (this.isWorking || this.capsuleIndicatorState === 'working') &&
+          (nextUpdate.status === 'idle' || nextUpdate.status === 'attention' || nextUpdate.status === 'error')
+        ) {
+          const wasCancelled = nextUpdate.turnOutcome === 'cancelled' || nextUpdate.status === 'error';
+          this.setSessionWorking(false, false, wasCancelled);
+        }
+      }
     }
     this.v2RawWorkspaceGroups = this.mergeLiveStatusIntoV2Groups(this.v2RawWorkspaceGroups);
     this.recomputeV2Projection();
@@ -1358,7 +1462,7 @@ struct NativeChatPage {
     this.expandedCardIds = [];
     this.hasOlder = false;
     this.oldestCursor = null;
-    this.isWorking = session.status === 'working';
+    this.setSessionWorking(session.status === 'working', true, false);
     this.terminalRawBuffer = '';
     this.setTerminalDisplayText('');
     this.availableModels = [];
@@ -2020,13 +2124,13 @@ struct NativeChatPage {
         this.currentFence = snap.fence;
         this.oldestCursor = snap.oldestCursor;
         this.hasOlder = snap.hasOlder;
-        this.isWorking = snap.isWorking;
         this.rawAgentItems.clear();
         for (let i = 0; i < snap.items.length; i++) {
           this.rawAgentItems.set(snap.items[i].id, snap.items[i]);
         }
         this.rebuildDisplayedAgentMessages();
         this.phase = 'ready';
+        this.setSessionWorking(snap.isWorking, true, false);
         this.scrollToBottom();
       },
       onBatch: (
@@ -2040,7 +2144,7 @@ struct NativeChatPage {
           this.currentFence = fence;
         }
         if (isWorking !== null) {
-          this.isWorking = isWorking;
+          this.setSessionWorking(isWorking, false, false);
         }
         if (batchItems.length > 0 || removedIds.length > 0) {
           this.mergeAgentBatch(batchItems, removedIds);
@@ -2053,7 +2157,7 @@ struct NativeChatPage {
         }
       },
       onEnd: (_reason: string) => {
-        this.isWorking = false;
+        this.setSessionWorking(false, false, true);
       },
       onError: (msg: string) => {
         if (this.phase === 'loading') {
@@ -3124,6 +3228,7 @@ struct NativeChatPage {
     this.persistV2WorkspaceSnapshot(nextGroups, this.v2Worktrees, this.v2RecentSessions.length);
 
     LocalNotificationService.getInstance().setActiveChatSession(createdSessionId);
+    this.setSessionWorking(true, false, false);
     if (this.rpcClient) {
       this.startAgentChatStream(this.rpcClient);
       this.refreshV2Workspaces(true);
@@ -3533,7 +3638,7 @@ struct NativeChatPage {
     if (sendRes.fence !== null) {
       this.currentFence = sendRes.fence;
     }
-    this.isWorking = true;
+    this.setSessionWorking(true, false, false);
     HostSessionManager.getInstance().markSessionWorking(this.sessionId);
     return sendRes.queued;
   }
@@ -3581,6 +3686,9 @@ struct NativeChatPage {
     }
     if (this.sessionKind === 'agent-chat') {
       const ok = await OrcaNativeService.cancelAgentTurn(this.rpcClient, this.sessionId, this.currentFence);
+      if (ok) {
+        this.capsuleCancelPending = true;
+      }
       this.showToast(ok ? '已发送停止指令' : '停止指令发送失败');
     } else {
       await this.sendTerminalQuickAction('ctrl-c');
@@ -5364,6 +5472,75 @@ struct NativeChatPage {
   }
 
   @Builder
+  private buildCapsuleStatusIndicator() {
+    if (this.capsuleIndicatorState === 'working') {
+      Stack({ alignContent: Alignment.Center }) {
+        Circle({ width: 18, height: 18 })
+          .fill(this.theme().isDark ? '#7A2FD180' : '#661FA866')
+          .scale({ x: this.breathExpanded ? 1.24 : 0.74, y: this.breathExpanded ? 1.24 : 0.74 })
+          .opacity(this.breathExpanded ? 0.58 : 0.16)
+          .animation({
+            duration: 1000,
+            curve: Curve.EaseInOut,
+            iterations: -1,
+            playMode: PlayMode.Alternate
+          })
+
+        Circle({ width: 13, height: 13 })
+          .fill(this.theme().isDark ? '#4D2FD180' : '#401FA866')
+          .scale({ x: this.breathExpanded ? 1.15 : 0.84, y: this.breathExpanded ? 1.15 : 0.84 })
+          .opacity(this.breathExpanded ? 0.78 : 0.34)
+          .animation({
+            duration: 1000,
+            curve: Curve.EaseInOut,
+            iterations: -1,
+            playMode: PlayMode.Alternate
+          })
+
+        Circle({ width: 7.5, height: 7.5 })
+          .fill(this.theme().isDark ? '#2FD180' : '#1FA866')
+          .shadow({
+            radius: 7,
+            color: this.theme().isDark ? '#B82FD180' : '#8C1FA866',
+            offsetX: 0,
+            offsetY: 0
+          })
+          .scale({ x: this.breathExpanded ? 1.08 : 0.90, y: this.breathExpanded ? 1.08 : 0.90 })
+          .opacity(this.breathExpanded ? 1.0 : 0.82)
+          .animation({
+            duration: 1000,
+            curve: Curve.EaseInOut,
+            iterations: -1,
+            playMode: PlayMode.Alternate
+          })
+      }
+      .width(22)
+      .height(22)
+      .onAppear(() => {
+        this.breathExpanded = false;
+        setTimeout(() => {
+          if (this.capsuleIndicatorState === 'working') {
+            this.breathExpanded = true;
+          }
+        }, 30);
+      })
+    } else if (this.capsuleIndicatorState === 'done' || this.capsuleIndicatorState === 'leaving') {
+      Stack({ alignContent: Alignment.Center }) {
+        Circle({ width: 20, height: 20 })
+          .fill(this.theme().isDark ? '#2E2FD180' : '#261FA866')
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor([this.theme().isDark ? '#2FD180' : '#178F55'])
+      }
+      .width(22)
+      .height(22)
+      .scale({ x: this.doneCheckScale, y: this.doneCheckScale })
+      .opacity(this.doneCheckOpacity)
+    }
+  }
+
+  @Builder
   private buildV2Header() {
     Row({ space: 10 }) {
       // In-scope Navigation Title Bar circular glass button (Real HarmonyOS 7.0 ImmersiveMaterial!)
@@ -5381,55 +5558,63 @@ struct NativeChatPage {
       })
 
       // In-scope Navigation Title Bar floating glass capsule (Real HarmonyOS 7.0 ImmersiveMaterial!)
-      Column({ space: 1.5 }) {
-        Text(
-          this.v2HomeState === 'chat'
-            ? this.title
-            : (this.v2HomeState === 'empty-hosts' ? 'Orca' : this.v2HostName)
-        )
-          .fontSize(15.5)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.theme().textPrimary)
-          .lineHeight(19)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
+      Row({ space: 8 }) {
+        Column({ space: 1.5 }) {
+          Text(
+            this.v2HomeState === 'chat'
+              ? this.title
+              : (this.v2HomeState === 'empty-hosts' ? 'Orca' : this.v2HostName)
+          )
+            .fontSize(15.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+            .lineHeight(19)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
 
-        if (this.v2HomeState === 'chat') {
-          Row({ space: 7 }) {
-            Row({ space: 4 }) {
-              this.buildHostStatusIcon(this.resolveHostBadgeState(true), 15, this.theme().textMuted)
-              Text(this.v2HostName)
+          if (this.v2HomeState === 'chat') {
+            Row({ space: 7 }) {
+              Row({ space: 4 }) {
+                this.buildHostStatusIcon(this.resolveHostBadgeState(true), 15, this.theme().textMuted)
+                Text(this.v2HostName)
+                  .fontSize(12)
+                  .fontColor(this.theme().textSecondary)
+                  .lineHeight(15)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .constraintSize({ maxWidth: 112 })
+              }
+              .alignItems(VerticalAlign.Center)
+
+              Row()
+                .width(1.2)
+                .height(11)
+                .borderRadius(0.6)
+                .backgroundColor(this.theme().textMuted)
+                .opacity(0.65)
+
+              Text(this.resolveCurrentHeaderGroupName())
                 .fontSize(12)
                 .fontColor(this.theme().textSecondary)
                 .lineHeight(15)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: 112 })
+                .layoutWeight(1)
             }
+            .width('100%')
             .alignItems(VerticalAlign.Center)
-
-            Row()
-              .width(1.2)
-              .height(11)
-              .borderRadius(0.6)
-              .backgroundColor(this.theme().textMuted)
-              .opacity(0.65)
-
-            Text(this.resolveCurrentHeaderGroupName())
-              .fontSize(12)
-              .fontColor(this.theme().textSecondary)
-              .lineHeight(15)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .layoutWeight(1)
           }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .justifyContent(FlexAlign.Center)
+        .layoutWeight(1)
+
+        if (this.v2HomeState === 'chat' && this.capsuleIndicatorState !== 'hidden') {
+          this.buildCapsuleStatusIndicator()
         }
       }
-      .alignItems(HorizontalAlign.Start)
-      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
       .layoutWeight(1)
       .padding({ left: 14, right: 12, top: 5, bottom: 5 })
       .borderRadius(22)
@@ -5648,54 +5833,54 @@ struct NativeChatPage {
     if (sess.status === 'working') {
       Stack({ alignContent: Alignment.Center }) {
         LoadingProgress()
-          .width(16)
-          .height(16)
+          .width(18)
+          .height(18)
           .color('#3FB950')
       }
-      .width(14)
-      .height(14)
+      .width(16)
+      .height(16)
       .clip(true)
     } else if (sess.status === 'attention') {
       Stack({ alignContent: Alignment.Center }) {
         Text('!')
-          .fontSize(10.5)
+          .fontSize(11)
           .fontWeight(FontWeight.Bold)
           .fontColor('#E5A93C')
       }
-      .width(14)
-      .height(14)
-      .borderRadius(7)
+      .width(16)
+      .height(16)
+      .borderRadius(8)
       .backgroundColor('#33E5A93C')
     } else if (sess.status === 'error') {
       Stack({ alignContent: Alignment.Center }) {
         Text('!')
-          .fontSize(10.5)
+          .fontSize(11)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.theme().dangerSoftText)
       }
-      .width(14)
-      .height(14)
-      .borderRadius(7)
+      .width(16)
+      .height(16)
+      .borderRadius(8)
       .backgroundColor(this.theme().dangerSoftBg)
     } else if (sess.unread) {
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.checkmark'))
-          .fontSize(9.5)
+          .fontSize(10.5)
           .fontColor([this.theme().greenSoftText])
       }
-      .width(14)
-      .height(14)
-      .borderRadius(7)
+      .width(16)
+      .height(16)
+      .borderRadius(8)
       .backgroundColor(this.theme().greenSoftBg)
     }
   }
 
   @Builder
   private buildDrawerSessionRow(sess: NativeSessionSummary) {
-    Row({ space: 8 }) {
-      // Left: session title (left-aligned)
+    Row({ space: 10 }) {
+      // Left: session title (left-aligned, WorkBuddy / Celia readable 16fp scale)
       Text(sess.title)
-        .fontSize(13.5)
+        .fontSize(16)
         .fontWeight(
           (!this.isDraftSession && this.activeSessionKey === sess.key) || this.isDrawerSessionDoneUnread(sess)
             ? FontWeight.Medium
@@ -5713,17 +5898,17 @@ struct NativeChatPage {
 
       // Right: status badge + pin icon + agent brand icon (right-aligned)
       if (this.hasDrawerSessionStatusBadge(sess) || this.isDrawerSessionPinned(sess.key) || sess.kind === 'agent-chat') {
-        Row({ space: 6 }) {
+        Row({ space: 7 }) {
           if (this.hasDrawerSessionStatusBadge(sess)) {
             this.buildDrawerSessionStatusBadge(sess)
           }
           if (this.isDrawerSessionPinned(sess.key)) {
             SymbolGlyph($r('sys.symbol.pin'))
-              .fontSize(13)
+              .fontSize(14)
               .fontColor([this.theme().textMuted])
           }
           if (sess.kind === 'agent-chat') {
-            this.buildAgentBrandIcon(sess.agent, 16)
+            this.buildAgentBrandIcon(sess.agent, 18)
           }
         }
         .justifyContent(FlexAlign.End)
@@ -5731,14 +5916,14 @@ struct NativeChatPage {
       }
     }
     .width('100%')
-    .constraintSize({ minHeight: 40 })
-    .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    .constraintSize({ minHeight: 46 })
+    .padding({ left: 10, right: 10, top: 9, bottom: 9 })
     .backgroundColor(
       !this.isDraftSession && this.activeSessionKey === sess.key
         ? this.theme().accentSoftBg
         : Color.Transparent
     )
-    .borderRadius(8)
+    .borderRadius(10)
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
     .onClick(() => {
@@ -5765,13 +5950,13 @@ struct NativeChatPage {
 
           Column({ space: 1.5 }) {
             Text(this.v2HostName)
-              .fontSize(15)
+              .fontSize(16)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.theme().textPrimary)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.hostConnectionCaption())
-              .fontSize(11)
+              .fontSize(11.5)
               .fontColor(this.theme().textMuted)
               .maxLines(1)
           }
@@ -5816,18 +6001,18 @@ struct NativeChatPage {
       if (this.v2Hosts.length > 0) {
         Row({ space: 7 }) {
           SymbolGlyph($r('sys.symbol.plus'))
-            .fontSize(16)
+            .fontSize(18)
             .fontColor([this.theme().accentSoftText])
           Text('新建会话')
-            .fontSize(14)
+            .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.theme().accentSoftText)
         }
         .width('100%')
-        .height(42)
+        .height(44)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .borderRadius(21)
+        .borderRadius(22)
         .backgroundColor(Color.Transparent)
         .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
         .onClick(() => {
@@ -5905,16 +6090,16 @@ struct NativeChatPage {
                 Row() {
                   Row({ space: 6 }) {
                     Text('最近')
-                      .fontSize(12)
+                      .fontSize(14)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.theme().textMuted)
                     SymbolGlyph($r('sys.symbol.chevron_down'))
-                      .fontSize(13)
+                      .fontSize(14)
                       .fontColor([this.theme().textMuted])
                       .rotate({ angle: this.v2RecentExpanded ? 0 : -90 })
                   }
-                  .height(36)
-                  .padding({ left: 7, right: 7 })
+                  .height(38)
+                  .padding({ left: 10, right: 8 })
                   .borderRadius(8)
                   .alignItems(VerticalAlign.Center)
                   .onClick(() => {
@@ -5925,8 +6110,8 @@ struct NativeChatPage {
 
                   if (this.v2IsRefreshingHost) {
                     LoadingProgress()
-                      .width(13)
-                      .height(13)
+                      .width(14)
+                      .height(14)
                       .color(this.theme().textMuted)
                       .margin({ right: 6 })
                   }
@@ -5937,9 +6122,9 @@ struct NativeChatPage {
                 if (this.v2RecentExpanded) {
                   if (this.v2RecentSessions.length === 0) {
                     Text('暂无会话')
-                      .fontSize(12)
+                      .fontSize(13.5)
                       .fontColor(this.theme().textMuted)
-                      .padding({ left: 8, top: 8, bottom: 8 })
+                      .padding({ left: 10, top: 10, bottom: 10 })
                   } else {
                     ForEach(this.getDisplayedRecentSessions(), (sess: NativeSessionSummary) => {
                       this.buildDrawerSessionRow(sess)
@@ -5948,9 +6133,9 @@ struct NativeChatPage {
                     if (this.v2RecentSessions.length > 5) {
                       Row() {
                         Text(this.v2ShowMoreRecent ? '收起' : '查看更多')
-                          .fontSize(12)
-                          .fontColor(this.theme().accentSoftText)
-                          .padding({ left: 8, right: 8, top: 8, bottom: 8 })
+                          .fontSize(14)
+                          .fontColor(this.theme().textMuted)
+                          .padding({ left: 10, right: 10, top: 10, bottom: 10 })
                           .onClick(() => {
                             this.v2ShowMoreRecent = !this.v2ShowMoreRecent;
                           })
@@ -5973,16 +6158,16 @@ struct NativeChatPage {
                 Row() {
                   Row({ space: 6 }) {
                     Text('分组')
-                      .fontSize(12)
+                      .fontSize(14)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.theme().textMuted)
                     SymbolGlyph($r('sys.symbol.chevron_down'))
-                      .fontSize(13)
+                      .fontSize(14)
                       .fontColor([this.theme().textMuted])
                       .rotate({ angle: this.v2GroupsExpanded ? 0 : -90 })
                   }
-                  .height(36)
-                  .padding({ left: 7, right: 7 })
+                  .height(38)
+                  .padding({ left: 10, right: 8 })
                   .borderRadius(8)
                   .alignItems(VerticalAlign.Center)
                   .onClick(() => {
@@ -6018,19 +6203,19 @@ struct NativeChatPage {
                 if (this.v2GroupsExpanded) {
                   if (this.v2DrawerGroups.length === 0) {
                     Text('暂无分组')
-                      .fontSize(12)
+                      .fontSize(13.5)
                       .fontColor(this.theme().textMuted)
-                      .padding({ left: 8, top: 8, bottom: 8 })
+                      .padding({ left: 10, top: 10, bottom: 10 })
                   } else {
                     ForEach(this.v2DrawerGroups, (grp: V2DrawerGroup) => {
                       Column({ space: 0 }) {
                         // Group Row: [folder] [name] [pin?] [chevron on far right]
-                        Row({ space: 8 }) {
+                        Row({ space: 10 }) {
                           SymbolGlyph($r('sys.symbol.folder'))
-                            .fontSize(17)
-                            .fontColor([this.theme().textSecondary])
+                            .fontSize(20)
+                            .fontColor([this.theme().textPrimary])
                           Text(grp.name)
-                            .fontSize(13.5)
+                            .fontSize(16)
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.theme().textPrimary)
                             .maxLines(1)
@@ -6038,18 +6223,18 @@ struct NativeChatPage {
                             .layoutWeight(1)
                           if (grp.pinnedOrder > 0) {
                             SymbolGlyph($r('sys.symbol.pin'))
-                              .fontSize(13)
+                              .fontSize(14)
                               .fontColor([this.theme().textMuted])
                           }
                           SymbolGlyph($r('sys.symbol.chevron_down'))
-                            .fontSize(14)
+                            .fontSize(15)
                             .fontColor([this.theme().textMuted])
                             .rotate({ angle: grp.expanded ? 0 : -90 })
                         }
                         .width('100%')
-                        .constraintSize({ minHeight: 40 })
-                        .padding({ left: 8, right: 6, top: 5, bottom: 5 })
-                        .borderRadius(8)
+                        .constraintSize({ minHeight: 46 })
+                        .padding({ left: 10, right: 8, top: 8, bottom: 8 })
+                        .borderRadius(10)
                         .alignItems(VerticalAlign.Center)
                         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
                         .onClick(() => {
@@ -6069,9 +6254,9 @@ struct NativeChatPage {
                           Column({ space: 2 }) {
                             if (grp.sessions.length === 0) {
                               Text('此分组暂无会话')
-                                .fontSize(12)
+                                .fontSize(13.5)
                                 .fontColor(this.theme().textMuted)
-                                .padding({ left: 8, top: 8, bottom: 8 })
+                                .padding({ left: 10, top: 8, bottom: 8 })
                             } else {
                               ForEach(grp.sessions, (sess: NativeSessionSummary) => {
                                 this.buildDrawerSessionRow(sess)
@@ -6097,7 +6282,9 @@ struct NativeChatPage {
           }
           .width('100%')
           .padding({ left: 12, right: 12, top: 2, bottom: Math.max(20, this.navBarHeightVp + 10) })
+          .alignItems(HorizontalAlign.Start)
         }
+        .align(Alignment.TopStart)
         .height('100%')
         .scrollBar(BarState.Off)
         .width('100%')
@@ -6108,7 +6295,7 @@ struct NativeChatPage {
         .title(
           {
             builder: this.buildDrawerTopBar(),
-            height: this.v2Hosts.length > 0 ? this.statusBarHeightVp + 114 : this.statusBarHeightVp + 66
+            height: this.v2Hosts.length > 0 ? this.statusBarHeightVp + 116 : this.statusBarHeightVp + 66
           },
           {
             barStyle: BarStyle.STANDARD,

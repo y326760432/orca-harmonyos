@@ -7,6 +7,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   const edge = document.getElementById('v2-edge');
   const preparedHosts = new Set();
   const preferences = new Map();
+  // Per-session title-capsule completion indicator: { phase: 'working' | 'done' | 'leaving', timers: number[] }
+  const capsuleStatusMap = new Map();
   const sharedNavigate = navigate;
   const sharedRender = render;
   const sharedChatView = views.chat;
@@ -132,6 +134,85 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     return `<button class="btn icon round v2-toggle" type="button" data-action="v2-open-drawer" aria-label="打开会话抽屉" aria-controls="v2-drawer" aria-expanded="${drawerOpen}">${icon('menu')}</button>`;
   }
 
+  function capsuleKey(targetHostId, targetSessionId) {
+    return `${targetHostId}::${targetSessionId}`;
+  }
+
+  function clearCapsuleTimers(entry) {
+    if (!entry) return;
+    for (const timerId of entry.timers) clearTimeout(timerId);
+    entry.timers = [];
+  }
+
+  function syncCapsuleIndicatorState(targetHostId, targetSessionId, isWorking, isErrorOrLoading, cancelled = false) {
+    const key = capsuleKey(targetHostId, targetSessionId);
+    let entry = capsuleStatusMap.get(key);
+    if (isErrorOrLoading) {
+      if (entry) {
+        clearCapsuleTimers(entry);
+        capsuleStatusMap.delete(key);
+      }
+      return '';
+    }
+    if (isWorking) {
+      if (!entry) {
+        entry = { phase: 'working', timers: [] };
+        capsuleStatusMap.set(key, entry);
+      } else {
+        clearCapsuleTimers(entry);
+        entry.phase = 'working';
+      }
+      return 'working';
+    }
+    if (entry?.phase === 'working') {
+      clearCapsuleTimers(entry);
+      if (cancelled) {
+        capsuleStatusMap.delete(key);
+        return '';
+      }
+      entry.phase = 'done';
+      const leaveTimer = setTimeout(() => {
+        const cur = capsuleStatusMap.get(key);
+        if (!cur || cur.phase !== 'done') return;
+        cur.phase = 'leaving';
+        if (route.page === 'chat' && route.hostId === targetHostId && route.sessionId === targetSessionId) {
+          const el = app.querySelector('.v2-capsule-status');
+          if (el) el.classList.add('is-leaving');
+        }
+        const removeTimer = setTimeout(() => {
+          const latest = capsuleStatusMap.get(key);
+          if (!latest || latest.phase !== 'leaving') return;
+          capsuleStatusMap.delete(key);
+          if (route.page === 'chat' && route.hostId === targetHostId && route.sessionId === targetSessionId) {
+            app.querySelector('.v2-capsule-status')?.remove();
+          }
+        }, 360);
+        cur.timers.push(removeTimer);
+      }, 1800);
+      entry.timers.push(leaveTimer);
+      return 'done';
+    }
+    return entry ? entry.phase : '';
+  }
+
+  function renderCapsuleStatusIndicator(phase) {
+    if (phase === 'working') {
+      return `<span class="v2-capsule-status is-working" role="status" aria-label="Agent 执行中" title="Agent 执行中（原型中点击可模拟完成）" data-action="v2-demo-complete">
+        <span class="v2-breath-lamp" aria-hidden="true">
+          <i class="v2-breath-halo"></i>
+          <i class="v2-breath-ring"></i>
+          <i class="v2-breath-core"></i>
+        </span>
+      </span>`;
+    }
+    if (phase === 'done' || phase === 'leaving') {
+      return `<span class="v2-capsule-status is-done${phase === 'leaving' ? ' is-leaving' : ''}" role="status" aria-label="Agent 已完成" title="已完成">
+        <span class="v2-done-badge" aria-hidden="true">${icon('check')}</span>
+      </span>`;
+    }
+    return '';
+  }
+
   function renderChatHeader({ session, chat, terminalControl, workspacePhase }) {
     const group = sessionGroup(workspaceFor(route.hostId), route.sessionId);
     const hostName = escapeHtml(activeHost().name);
@@ -146,15 +227,27 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       hostState = 'working';
     }
     const meta = hostStatusMeta(hostState);
+    const isUnavailable = chat.phase === 'error' || chat.phase === 'loading' || workspacePhase !== 'ready';
+    const capsulePhase = syncCapsuleIndicatorState(
+      route.hostId,
+      route.sessionId,
+      Boolean(chat.working),
+      isUnavailable,
+      Boolean(chat.v2Cancelled)
+    );
+    if (!chat.working && chat.v2Cancelled) chat.v2Cancelled = false;
     return `<header class="topbar compact-bar v2-chat-header">
       ${drawerButton()}
-      <div class="v2-chat-title-group">
-        <h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
-        <button class="row v2-chat-context" type="button" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），分组 ${groupName}" aria-haspopup="dialog">
-          <span class="v2-chat-location" title="${hostName} · ${meta.label}">${hostStatusIcon(hostState)}<span class="ellipsis">${hostName}</span></span>
-          <span class="v2-chat-divider" aria-hidden="true"></span>
-          <span class="v2-chat-group ellipsis" title="分组 ${groupName}">${groupName}</span>
-        </button>
+      <div class="v2-chat-title-capsule" role="button" tabindex="0" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），分组 ${groupName}" aria-haspopup="dialog">
+        <div class="v2-chat-title-group">
+          <h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
+          <div class="row v2-chat-context">
+            <span class="v2-chat-location" title="${hostName} · ${meta.label}">${hostStatusIcon(hostState)}<span class="ellipsis">${hostName}</span></span>
+            <span class="v2-chat-divider" aria-hidden="true"></span>
+            <span class="v2-chat-group ellipsis" title="分组 ${groupName}">${groupName}</span>
+          </div>
+        </div>
+        ${renderCapsuleStatusIndicator(capsulePhase)}
       </div>
       <div class="row v2-chat-actions">${terminalControl}
         <button class="btn icon round v2-chat-new" type="button" data-action="v2-new-in-current-group" aria-label="在当前分组新建会话" title="新建会话" ${workspacePhase === 'ready' ? '' : 'disabled'}>${icon('newChat')}</button>
@@ -616,7 +709,17 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     'v2-delete-session': () => { setSessionAction(); showSessionDelete(); },
     'v2-remove-group': () => removeGroup(),
     'v2-confirm-remove-group': () => removeGroup(true),
-    'v2-reconnect': reconnect
+    'v2-reconnect': reconnect,
+    'v2-demo-complete': () => {
+      if (route.page !== 'chat') return;
+      const chat = getConversation();
+      if (!chat.working) return;
+      chat.working = false;
+      chat.turn += 1;
+      chat.messages.push({ type: 'assistant', text: '已完成当前任务检查并同步最新结果。', time: currentTime() });
+      updateSession(route, { status: 'idle', preview: '已完成当前任务检查并同步最新结果。', updated: '刚刚' });
+      render({ bottom: true });
+    }
   });
 
   overlay.addEventListener('input', event => {

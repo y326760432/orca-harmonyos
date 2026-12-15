@@ -880,6 +880,7 @@ function submitMessage() {
     if (!terminal && chat.working) {
       chat.turn += 1;
       chat.working = false;
+      chat.v2Cancelled = true;
       chat.messages.forEach(item => { if (item.type === 'user') item.delivery = ''; });
       updateSession(target, { status: 'idle' });
       render({ bottom: true });
