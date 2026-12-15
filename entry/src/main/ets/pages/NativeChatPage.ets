@@ -1,6 +1,7 @@
 import { KeyboardAvoidMode, LengthMetrics, promptAction, router, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { motion } from '@kit.MultimodalAwarenessKit';
 import { HostStore, PairedHostRecord } from '../storage/HostStore';
 import { V2_DEFAULT_GROUP_ID, V2_DEFAULT_GROUP_NAME, V2DrawerStore } from '../storage/V2DrawerStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
@@ -124,6 +125,7 @@ struct NativeChatPage {
   @State showDrawer: boolean = false;
   @State drawerMounted: boolean = false;
   @State drawerProgress: number = 0;
+  @State drawerOnRight: boolean = false;
   @State rootWidthVp: number = 390;
   @State showTaskSettingsSheet: boolean = false;
   @State taskSheetView: 'main' | 'host' | 'group' | 'agent' | 'create-group' = 'main';
@@ -248,6 +250,15 @@ struct NativeChatPage {
   private v2SuppressRowClickUntil: number = 0;
   private drawerDragStartProgress: number = 0;
   private drawerAnimGen: number = 0;
+  private holdListenerActive: boolean = false;
+  private rightHandHeld: boolean = false;
+  private readonly onHoldingHandChanged = (status: motion.HoldingHandStatus): void => {
+    if (!this.holdListenerActive) {
+      return;
+    }
+    this.rightHandHeld = status === motion.HoldingHandStatus.RIGHT_HAND_HELD;
+    this.applyDrawerSide();
+  };
   private pendingDraftSessionId: string = '';
   private pendingDraftSessionHostId: string = '';
   private pendingDraftSessionWorktree: string = '';
@@ -279,6 +290,7 @@ struct NativeChatPage {
   }
 
   aboutToDisappear(): void {
+    this.stopHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession('');
     VoiceInputService.getInstance().shutdown();
     this.clearTerminalFlushTimer();
@@ -289,6 +301,7 @@ struct NativeChatPage {
 
   onPageShow(): void {
     this.pageIsForeground = true;
+    this.startHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession(this.isDraftSession ? '' : this.sessionId);
     this.v2Hosts = HostStore.getInstance().getHosts();
     this.consumePendingPairUriIfNeeded();
@@ -341,6 +354,7 @@ struct NativeChatPage {
 
   onPageHide(): void {
     this.pageIsForeground = false;
+    this.stopHoldingHandListener();
     this.lastBackPressAt = 0;
     this.stopTerminalScreenSync();
     LocalNotificationService.getInstance().setActiveChatSession('');
@@ -573,6 +587,75 @@ struct NativeChatPage {
     return Math.min(355, Math.round(baseW * 0.84));
   }
 
+  private startHoldingHandListener(): void {
+    if (this.holdListenerActive || !canIUse('SystemCapability.MultimodalAwareness.Motion')) {
+      return;
+    }
+    this.holdListenerActive = true;
+    try {
+      motion.on('holdingHandChanged', this.onHoldingHandChanged);
+    } catch (error) {
+      this.holdListenerActive = false;
+      this.rightHandHeld = false;
+      this.applyDrawerSide();
+      console.info(`[OrcaGrip] holdingHandChanged unavailable: ${(error as BusinessError).code}`);
+    }
+  }
+
+  private stopHoldingHandListener(): void {
+    if (!this.holdListenerActive) {
+      return;
+    }
+    this.holdListenerActive = false;
+    try {
+      motion.off('holdingHandChanged', this.onHoldingHandChanged);
+    } catch (error) {
+      console.warn(`[OrcaGrip] could not unsubscribe: ${(error as BusinessError).code}`);
+    }
+  }
+
+  private applyDrawerSide(): void {
+    // Keep the drawer on its original side until the close animation has finished.
+    if (!this.drawerMounted) {
+      this.drawerOnRight = this.rightHandHeld;
+    }
+  }
+
+  private drawerInwardDirection(): number {
+    return this.drawerOnRight ? -1 : 1;
+  }
+
+  private beginDrawerDrag(): void {
+    this.drawerAnimGen += 1;
+    this.drawerMounted = true;
+    this.drawerDragStartProgress = this.drawerProgress;
+  }
+
+  private updateDrawerDrag(offsetX: number): void {
+    const dragProgress = (offsetX * this.drawerInwardDirection()) / this.getDrawerWidthVp();
+    this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + dragProgress));
+  }
+
+  private endDrawerDrag(velocityX: number, opening: boolean): void {
+    const inwardVelocity = velocityX * this.drawerInwardDirection();
+    const shouldOpen = opening
+      ? this.drawerProgress > 0.28 || inwardVelocity > 420
+      : this.drawerProgress >= 0.72 && inwardVelocity >= -420;
+    if (shouldOpen) {
+      this.openDrawerAnimated();
+    } else {
+      this.closeDrawerAnimated();
+    }
+  }
+
+  private cancelDrawerDrag(): void {
+    if (this.showDrawer) {
+      this.openDrawerAnimated();
+    } else {
+      this.closeDrawerAnimated();
+    }
+  }
+
   private openDrawerAnimated(): void {
     this.drawerAnimGen += 1;
     this.drawerMounted = true;
@@ -596,6 +679,7 @@ struct NativeChatPage {
     if (immediate || this.drawerProgress <= 0.001) {
       this.drawerProgress = 0;
       this.drawerMounted = false;
+      this.applyDrawerSide();
       return;
     }
     try {
@@ -605,6 +689,7 @@ struct NativeChatPage {
         onFinish: () => {
           if (this.drawerAnimGen === gen && !this.showDrawer && this.drawerProgress <= 0.001) {
             this.drawerMounted = false;
+            this.applyDrawerSide();
           }
         }
       }, () => {
@@ -613,6 +698,7 @@ struct NativeChatPage {
     } catch {
       this.drawerProgress = 0;
       this.drawerMounted = false;
+      this.applyDrawerSide();
     }
   }
 
@@ -5842,54 +5928,70 @@ struct NativeChatPage {
   private buildCapsuleStatusIndicator() {
     if (this.capsuleIndicatorState === 'working') {
       Stack({ alignContent: Alignment.Center }) {
-        Circle({ width: 18, height: 18 })
-          .fill(this.theme().isDark ? '#7A2FD180' : '#661FA866')
-          .scale({ x: this.breathExpanded ? 1.24 : 0.74, y: this.breathExpanded ? 1.24 : 0.74 })
-          .opacity(this.breathExpanded ? 0.58 : 0.16)
-          .animation({
-            duration: 1000,
-            curve: Curve.EaseInOut,
-            iterations: -1,
-            playMode: PlayMode.Alternate
+        Column()
+          .width(22)
+          .height(22)
+          .radialGradient({
+            center: ['50%', '50%'],
+            radius: 11,
+            colors: [
+              [this.theme().isDark ? '#9E34E28B' : '#9E16A35F', 0.12],
+              [this.theme().isDark ? '#5734E28B' : '#5716A35F', 0.48],
+              [this.theme().isDark ? '#1A34E28B' : '#1A16A35F', 0.8],
+              [Color.Transparent, 1]
+            ]
           })
+          .scale({ x: this.breathExpanded ? 1.85 : 0.8, y: this.breathExpanded ? 1.85 : 0.8 })
+          .opacity(this.breathExpanded ? 1 : 0.16)
 
-        Circle({ width: 13, height: 13 })
-          .fill(this.theme().isDark ? '#4D2FD180' : '#401FA866')
-          .scale({ x: this.breathExpanded ? 1.15 : 0.84, y: this.breathExpanded ? 1.15 : 0.84 })
-          .opacity(this.breathExpanded ? 0.78 : 0.34)
-          .animation({
-            duration: 1000,
-            curve: Curve.EaseInOut,
-            iterations: -1,
-            playMode: PlayMode.Alternate
+        Column()
+          .width(20)
+          .height(20)
+          .radialGradient({
+            center: ['50%', '50%'],
+            radius: 10,
+            colors: [
+              [this.theme().isDark ? '#9934E28B' : '#9916A35F', 0.25],
+              [this.theme().isDark ? '#4234E28B' : '#4216A35F', 0.65],
+              [Color.Transparent, 1]
+            ]
           })
+          .scale({ x: this.breathExpanded ? 1.15 : 0.65, y: this.breathExpanded ? 1.15 : 0.65 })
+          .opacity(this.breathExpanded ? 0.9 : 0.32)
 
-        Circle({ width: 7.5, height: 7.5 })
-          .fill(this.theme().isDark ? '#2FD180' : '#1FA866')
+        Column()
+          .width(8)
+          .height(8)
+          .borderRadius(4)
+          .backgroundColor(this.breathExpanded
+            ? (this.theme().isDark ? '#72EDA9' : '#24B76C')
+            : (this.theme().isDark ? '#32D688' : '#15965A'))
           .shadow({
-            radius: 7,
-            color: this.theme().isDark ? '#B82FD180' : '#8C1FA866',
+            radius: this.breathExpanded ? 10 : 4,
+            color: this.breathExpanded
+              ? (this.theme().isDark ? '#C734E28B' : '#C716A35F')
+              : (this.theme().isDark ? '#6134E28B' : '#6116A35F'),
             offsetX: 0,
             offsetY: 0
           })
-          .scale({ x: this.breathExpanded ? 1.08 : 0.90, y: this.breathExpanded ? 1.08 : 0.90 })
-          .opacity(this.breathExpanded ? 1.0 : 0.82)
-          .animation({
-            duration: 1000,
-            curve: Curve.EaseInOut,
-            iterations: -1,
-            playMode: PlayMode.Alternate
-          })
+          .scale({ x: this.breathExpanded ? 1.12 : 0.88, y: this.breathExpanded ? 1.12 : 0.88 })
       }
       .width(22)
       .height(22)
+      .clip(false)
       .onAppear(() => {
-        this.breathExpanded = false;
-        setTimeout(() => {
-          if (this.capsuleIndicatorState === 'working') {
-            this.breathExpanded = true;
+        this.getUIContext().keyframeAnimateTo({ iterations: -1 }, [
+          {
+            duration: 990,
+            curve: Curve.EaseInOut,
+            event: () => { this.breathExpanded = true; }
+          },
+          {
+            duration: 1260,
+            curve: Curve.EaseInOut,
+            event: () => { this.breathExpanded = false; }
           }
-        }, 30);
+        ]);
       })
     } else if (this.capsuleIndicatorState === 'done' || this.capsuleIndicatorState === 'leaving') {
       Stack({ alignContent: Alignment.Center }) {
@@ -5920,6 +6022,7 @@ struct NativeChatPage {
       .height(40)
       .backgroundColor(Color.Transparent)
       .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+      .accessibilityText('打开会话抽屉')
       .onClick(() => {
         this.openDrawerAnimated();
       })
@@ -6011,6 +6114,7 @@ struct NativeChatPage {
         .height(40)
         .backgroundColor(Color.Transparent)
         .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+        .accessibilityText('新建会话')
         .onClick(() => {
           this.handleHeaderNewChatClick();
         })
@@ -6019,6 +6123,7 @@ struct NativeChatPage {
     .width('100%')
     .height('100%')
     .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .reverse(this.drawerOnRight)
     .alignItems(VerticalAlign.Center)
   }
 
@@ -6403,34 +6508,23 @@ struct NativeChatPage {
 
   @Builder
   private buildV2DrawerOverlay() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      // Right-side scrim covering ONLY the pushed-right chat home page (moves in lockstep with Navigation)
+    Stack({ alignContent: this.drawerOnRight ? Alignment.TopEnd : Alignment.TopStart }) {
+      // Move the scrim with the chat page so it only covers the area outside the drawer.
       Column()
         .width('100%')
         .height('100%')
         .backgroundColor(this.theme().isDark ? '#B3000000' : '#730F172A')
         .opacity(this.drawerProgress)
-        .translate({ x: this.getDrawerWidthVp() * this.drawerProgress })
+        .translate({ x: this.drawerInwardDirection() * this.getDrawerWidthVp() * this.drawerProgress })
         .onClick(() => {
           this.closeDrawerAnimated();
         })
         .gesture(
-          PanGesture({ direction: PanDirection.Left, distance: 8 })
-            .onActionStart(() => {
-              this.drawerAnimGen += 1;
-              this.drawerDragStartProgress = this.drawerProgress;
-            })
-            .onActionUpdate((event: GestureEvent) => {
-              const w = this.getDrawerWidthVp();
-              this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + event.offsetX / w));
-            })
-            .onActionEnd((event: GestureEvent) => {
-              if (this.drawerProgress < 0.72 || event.velocityX < -420) {
-                this.closeDrawerAnimated();
-              } else {
-                this.openDrawerAnimated();
-              }
-            })
+          PanGesture({ direction: this.drawerOnRight ? PanDirection.Right : PanDirection.Left, distance: 8 })
+            .onActionStart(() => this.beginDrawerDrag())
+            .onActionUpdate((event: GestureEvent) => this.updateDrawerDrag(event.offsetX))
+            .onActionEnd((event: GestureEvent) => this.endDrawerDrag(event.velocityX, false))
+            .onActionCancel(() => this.cancelDrawerDrag())
         )
 
       // Edge-to-edge full-height push drawer with HarmonyOS 7.0 Navigation Title Bar ImmersiveMaterial
@@ -6687,31 +6781,23 @@ struct NativeChatPage {
       .width(this.getDrawerWidthVp())
       .height('100%')
       .backgroundEffect(ImmersiveMaterialHelper.drawerGlassEffect(this.theme().isDark))
-      .border({ width: { right: 1 }, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .border({
+        width: this.drawerOnRight ? { left: 1 } : { right: 1 },
+        color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark)
+      })
       .shadow({
         radius: 32,
         color: this.theme().isDark ? '#70000000' : '#261C345E',
-        offsetX: 12,
+        offsetX: 12 * this.drawerInwardDirection(),
         offsetY: 0
       })
-      .translate({ x: -this.getDrawerWidthVp() * (1 - this.drawerProgress) })
+      .translate({ x: -this.drawerInwardDirection() * this.getDrawerWidthVp() * (1 - this.drawerProgress) })
       .gesture(
-        PanGesture({ direction: PanDirection.Left, distance: 12 })
-          .onActionStart(() => {
-            this.drawerAnimGen += 1;
-            this.drawerDragStartProgress = this.drawerProgress;
-          })
-          .onActionUpdate((event: GestureEvent) => {
-            const w = this.getDrawerWidthVp();
-            this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + event.offsetX / w));
-          })
-          .onActionEnd((event: GestureEvent) => {
-            if (this.drawerProgress < 0.72 || event.velocityX < -420) {
-              this.closeDrawerAnimated();
-            } else {
-              this.openDrawerAnimated();
-            }
-          })
+        PanGesture({ direction: this.drawerOnRight ? PanDirection.Right : PanDirection.Left, distance: 12 })
+          .onActionStart(() => this.beginDrawerDrag())
+          .onActionUpdate((event: GestureEvent) => this.updateDrawerDrag(event.offsetX))
+          .onActionEnd((event: GestureEvent) => this.endDrawerDrag(event.velocityX, false))
+          .onActionCancel(() => this.cancelDrawerDrag())
       )
     }
     .width('100%')
@@ -8867,33 +8953,23 @@ struct NativeChatPage {
       .width('100%')
       .height('100%')
       .backgroundColor(Color.Transparent)
-      .translate({ x: this.getDrawerWidthVp() * this.drawerProgress })
+      .translate({ x: this.drawerInwardDirection() * this.getDrawerWidthVp() * this.drawerProgress })
 
-      // Left-edge right-swipe detector to pull open V2 push-drawer smoothly under the finger
+      // Pull the drawer inward from the edge that holds the drawer button.
       if (!this.showDrawer) {
         Column()
           .width(20)
           .height('78%')
-          .position({ x: 0, y: this.statusBarHeightVp + 74 })
+          .position(this.drawerOnRight
+            ? { right: 0, top: this.statusBarHeightVp + 74 }
+            : { left: 0, top: this.statusBarHeightVp + 74 })
           .backgroundColor(Color.Transparent)
           .gesture(
-            PanGesture({ direction: PanDirection.Right, distance: 8 })
-              .onActionStart(() => {
-                this.drawerAnimGen += 1;
-                this.drawerMounted = true;
-                this.drawerDragStartProgress = this.drawerProgress;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                const w = this.getDrawerWidthVp();
-                this.drawerProgress = Math.max(0, Math.min(1, this.drawerDragStartProgress + event.offsetX / w));
-              })
-              .onActionEnd((event: GestureEvent) => {
-                if (this.drawerProgress > 0.28 || event.velocityX > 420) {
-                  this.openDrawerAnimated();
-                } else {
-                  this.closeDrawerAnimated();
-                }
-              })
+            PanGesture({ direction: this.drawerOnRight ? PanDirection.Left : PanDirection.Right, distance: 8 })
+              .onActionStart(() => this.beginDrawerDrag())
+              .onActionUpdate((event: GestureEvent) => this.updateDrawerDrag(event.offsetX))
+              .onActionEnd((event: GestureEvent) => this.endDrawerDrag(event.velocityX, true))
+              .onActionCancel(() => this.cancelDrawerDrag())
           )
       }
 

@@ -25,11 +25,17 @@
 }
 .device-v2 .app { transition: transform .23s ease; }
 .device-v2.drawer-open .app { transform: translateX(var(--drawer-width)); }
+.device-v2[data-drawer-side='right'].drawer-open .app { transform: translateX(calc(-1 * var(--drawer-width))); }
 .device-v2 .status-bar, .device-v2 .gesture-bar { z-index: 4; }
 .device-v2 .notification-banner, .device-v2 #toast { z-index: 5; }
 
 #v2-edge { position: absolute; top: var(--status-height); bottom: 130px; left: 0; width: 12px; touch-action: pan-y; }
+.device-v2[data-drawer-side='right'] #v2-edge { right: 0; left: auto; }
 .device-v2.drawer-open #v2-edge { display: none; }
+.v2-grip-preview { grid-template-rows: 44px auto; align-content: center; }
+.v2-grip-preview .device-v2 { height: min(var(--device-height), calc(100dvh - 44px)); }
+.v2-grip-review { display: flex; align-items: center; gap: 10px; color: var(--text); }
+.v2-grip-review select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: inherit; font: inherit; }
 .v2-toggle svg, .v2-drawer svg, .v2-host-sheet svg, .v2-context svg { width: 18px; height: 18px; flex: none; }
 .v2-chat-header { display: flex; align-items: center; gap: 10px; }
 .v2-chat-title-capsule {
@@ -103,43 +109,45 @@
   pointer-events: none;
 }
 .v2-breath-lamp {
+  --breath-color: 52 226 139;
+  --breath-core: #32d688;
+  --breath-peak: #72eda9;
+  --breath-duration: 2.25s;
   position: relative;
   display: inline-grid;
   place-items: center;
   width: 20px;
   height: 20px;
 }
+:root[data-theme='light'] .v2-breath-lamp {
+  --breath-color: 22 163 95;
+  --breath-core: #15965a;
+  --breath-peak: #24b76c;
+}
 .v2-breath-halo {
   position: absolute;
-  width: 18px;
-  height: 18px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgb(47 209 128 / 48%) 0%, rgb(47 209 128 / 12%) 58%, transparent 100%);
-  animation: v2-breath-halo 2s cubic-bezier(.4, 0, .2, 1) infinite;
+  background: radial-gradient(circle, rgb(var(--breath-color) / 62%) 10%, rgb(var(--breath-color) / 34%) 44%, rgb(var(--breath-color) / 10%) 69%, transparent 86%);
+  animation: v2-breath-halo var(--breath-duration) ease-in-out infinite;
 }
 .v2-breath-ring {
   position: absolute;
-  width: 13px;
-  height: 13px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: rgb(47 209 128 / 24%);
-  animation: v2-breath-ring 2s cubic-bezier(.4, 0, .2, 1) infinite;
+  background: radial-gradient(circle, rgb(var(--breath-color) / 60%) 22%, rgb(var(--breath-color) / 26%) 60%, transparent 84%);
+  animation: v2-breath-ring var(--breath-duration) ease-in-out infinite;
 }
 .v2-breath-core {
   position: relative;
-  width: 7.5px;
-  height: 7.5px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: #2FD180;
-  box-shadow: 0 0 8px rgb(47 209 128 / 72%);
-  animation: v2-breath-core 2s cubic-bezier(.4, 0, .2, 1) infinite;
-}
-:root[data-theme='light'] .v2-breath-core {
-  background: #1FA866;
-  box-shadow: 0 0 7px rgb(31 168 102 / 55%);
-}
-:root[data-theme='light'] .v2-breath-halo {
-  background: radial-gradient(circle, rgb(31 168 102 / 38%) 0%, rgb(31 168 102 / 10%) 58%, transparent 100%);
+  background: var(--breath-core);
+  box-shadow: 0 0 4px rgb(var(--breath-color) / 38%);
+  animation: v2-breath-core var(--breath-duration) ease-in-out infinite;
 }
 .v2-done-badge {
   display: inline-grid;
@@ -166,16 +174,25 @@
   animation: v2-check-draw .3s ease-out .06s forwards;
 }
 @keyframes v2-breath-halo {
-  0%, 100% { transform: scale(.74); opacity: .26; }
-  50% { transform: scale(1.26); opacity: .95; }
+  0%, 100% { transform: scale(.52); opacity: .16; }
+  44% { transform: scale(1.2); opacity: 1; }
 }
 @keyframes v2-breath-ring {
-  0%, 100% { transform: scale(.84); opacity: .35; }
-  50% { transform: scale(1.16); opacity: .78; }
+  0%, 100% { transform: scale(.65); opacity: .32; }
+  44% { transform: scale(1.15); opacity: .9; }
 }
 @keyframes v2-breath-core {
-  0%, 100% { transform: scale(.9); opacity: .82; }
-  50% { transform: scale(1.08); opacity: 1; }
+  0%, 100% { transform: scale(.88); }
+  44% {
+    transform: scale(1.12);
+    background: var(--breath-peak);
+    box-shadow: 0 0 10px rgb(var(--breath-color) / 78%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .v2-breath-lamp > i { animation: none; }
+  .v2-breath-halo { transform: scale(.78); opacity: .46; }
+  .v2-breath-ring { transform: scale(.88); opacity: .56; }
 }
 @keyframes v2-done-pop {
   0% { transform: scale(.55); opacity: 0; }
@@ -205,8 +222,11 @@
 @keyframes v2-host-pulse { 0%, 100% { opacity: .35; transform: scale(.92); } 50% { opacity: .85; transform: scale(1.18); } }
 @keyframes v2-host-blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 .v2-drawer { position: absolute; z-index: 3; inset: 0 auto 0 0; display: flex; flex-direction: column; width: var(--drawer-width); min-width: 0; padding: calc(var(--status-height) + 6px) 0 var(--nav-height); background: var(--page); border-right: 1px solid var(--border); box-shadow: 12px 0 32px #0002; visibility: hidden; transform: translateX(-100%); transition: transform .23s ease, visibility .23s; touch-action: pan-y; }
+.device-v2[data-drawer-side='right'] .v2-drawer { inset: 0 0 0 auto; border-left: 1px solid var(--border); border-right: 0; box-shadow: -12px 0 32px #0002; transform: translateX(100%); }
 .drawer-open .v2-drawer { visibility: visible; transform: translateX(0); }
+.device-v2[data-drawer-side='right'].drawer-open .v2-drawer { transform: translateX(0); }
 .v2-scrim { position: absolute; z-index: 2; inset: 0 0 0 var(--drawer-width); width: auto; margin: 0; padding: 0; border: 0; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity .23s ease; }
+.device-v2[data-drawer-side='right'] .v2-scrim { inset: 0 var(--drawer-width) 0 0; }
 .drawer-open .v2-scrim { opacity: .72; pointer-events: auto; }
 .v2-drawer-top { padding: 0 12px 12px; background: var(--page); }
 .v2-host-trigger { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; min-height: 49px; padding: 5px 7px; border: 0; border-radius: 9px; text-align: left; background: transparent; }

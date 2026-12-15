@@ -22,6 +22,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   let menuTarget;
   let hostToRemove;
   let swipe;
+  let requestedDrawerSide = 'left';
+  let drawerClosing;
 
   const symbols = {
     menu: '<path d="M4 7h16M4 12h12M4 17h8"/>',
@@ -356,6 +358,31 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     drawer.querySelector('.v2-drawer-scroll').scrollTop = offset;
   }
 
+  function placeHeaderActions() {
+    const toggle = app.querySelector('.v2-toggle');
+    if (!toggle) return;
+    const header = toggle.parentElement;
+    const chatActions = header.querySelector('.v2-chat-actions');
+    const newChat = chatActions?.querySelector('.v2-chat-new');
+    const focused = document.activeElement;
+    if (device.dataset.drawerSide === 'right') {
+      if (header.lastElementChild !== toggle) header.append(toggle);
+      if (chatActions && header.firstElementChild !== chatActions) header.prepend(chatActions);
+      if (newChat && chatActions.firstElementChild !== newChat) chatActions.prepend(newChat);
+    } else {
+      if (header.firstElementChild !== toggle) header.prepend(toggle);
+      if (chatActions && header.lastElementChild !== chatActions) header.append(chatActions);
+      if (newChat && chatActions.lastElementChild !== newChat) chatActions.append(newChat);
+    }
+    if (focused !== document.activeElement && header.contains(focused)) focused.focus({ preventScroll: true });
+  }
+
+  function applyDrawerSide() {
+    if (drawerOpen || drawerClosing || swipe || device.dataset.drawerSide === requestedDrawerSide) return;
+    device.dataset.drawerSide = requestedDrawerSide;
+    placeHeaderActions();
+  }
+
   function setDrawer(open, restoreFocus = true) {
     if (drawerOpen === open) return;
     drawerOpen = open;
@@ -369,7 +396,16 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     if (open) {
       drawDrawer();
       drawer.querySelector('.v2-host-trigger')?.focus({ preventScroll: true });
-    } else if (restoreFocus) trigger?.focus({ preventScroll: true });
+    } else {
+      if (restoreFocus) trigger?.focus({ preventScroll: true });
+      const closing = Promise.allSettled(drawer.getAnimations().map(animation => animation.finished));
+      drawerClosing = closing;
+      closing.then(() => {
+        if (drawerClosing !== closing) return;
+        drawerClosing = undefined;
+        applyDrawerSide();
+      });
+    }
   }
 
   function withinDrawer(next, replace = false) {
@@ -675,6 +711,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   views.hosts = views.workspace = renderHome;
   render = options => {
     sharedRender(options);
+    placeHeaderActions();
     if (sheet.startsWith('v2-location')) sheetTrigger = app.querySelector('[data-action="v2-location"]');
     drawDrawer();
   };
@@ -777,7 +814,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   drawer.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary) return;
     const row = event.target.closest('[data-kind]');
-    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, direction: -1 };
+    const direction = device.dataset.drawerSide === 'right' ? 1 : -1;
+    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, direction, open: false };
     if (!row) return;
     const timer = setTimeout(() => {
       if (!drawerOpen || overlay.open || !row.isConnected) return;
@@ -787,19 +825,26 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     sessionPress = { timer, id: event.pointerId, x: event.clientX, y: event.clientY };
   });
   edge.addEventListener('pointerdown', event => {
-    if (event.button === 0 && event.isPrimary && app.querySelector('.v2-toggle')) swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, direction: 1 };
+    if (event.button !== 0 || !event.isPrimary || !app.querySelector('.v2-toggle')) return;
+    const direction = device.dataset.drawerSide === 'right' ? -1 : 1;
+    swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, direction, open: true };
   });
   document.addEventListener('pointerup', event => {
     if (swipe?.id !== event.pointerId) return;
-    const { x, y, direction } = swipe;
+    const { x, y, direction, open } = swipe;
     swipe = undefined;
     const dx = (event.clientX - x) * direction;
     if (!overlay.open && dx > 48 && dx > Math.abs(event.clientY - y) * 1.25) {
       suppressLongPressClick = true;
-      setDrawer(direction === 1);
+      setDrawer(open);
     }
+    applyDrawerSide();
   });
-  document.addEventListener('pointercancel', event => { if (swipe?.id === event.pointerId) swipe = undefined; });
+  document.addEventListener('pointercancel', event => {
+    if (swipe?.id !== event.pointerId) return;
+    swipe = undefined;
+    applyDrawerSide();
+  });
   drawer.addEventListener('contextmenu', event => {
     const row = event.target.closest('[data-kind]');
     if (row) { event.preventDefault(); openContext(row); }
@@ -826,5 +871,19 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   if (hostId) {
     const workspace = workspaceFor();
     if (route.page === 'hosts' || route.page === 'workspace' || route.sessionId && !workspace.sessions[route.sessionId]) prepareRoute(landing(hostId));
+  }
+  const grip = params.get('grip');
+  if (grip !== null) {
+    const select = document.getElementById('v2-grip');
+    const states = ['left', 'right', 'both', 'unknown'];
+    select.value = states.includes(grip) ? grip : 'unknown';
+    const updateGrip = () => {
+      requestedDrawerSide = select.value === 'right' ? 'right' : 'left';
+      applyDrawerSide();
+    };
+    document.getElementById('v2-grip-review').hidden = false;
+    document.body.classList.add('v2-grip-preview');
+    select.addEventListener('change', updateGrip);
+    updateGrip();
   }
 };

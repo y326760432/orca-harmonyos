@@ -32,6 +32,9 @@
         "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
       },
       {
+        "name": "ohos.permission.DETECT_GESTURE"
+      },
+      {
         "name": "ohos.permission.MICROPHONE",
         "reason": "$string:reason_microphone",
         "usedScene": {
