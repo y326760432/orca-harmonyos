@@ -1,4 +1,4 @@
-import { KeyboardAvoidMode, LengthMetrics, promptAction, router, window } from '@kit.ArkUI';
+import { curves, KeyboardAvoidMode, LengthMetrics, promptAction, router, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
@@ -126,6 +126,8 @@ struct NativeChatPage {
   @State drawerMounted: boolean = false;
   @State drawerProgress: number = 0;
   @State drawerOnRight: boolean = false;
+  @State headerOnRight: boolean = false;
+  @State headerSwapDip: boolean = false;
   @State rootWidthVp: number = 390;
   @State showTaskSettingsSheet: boolean = false;
   @State taskSheetView: 'main' | 'host' | 'group' | 'agent' | 'create-group' = 'main';
@@ -616,8 +618,28 @@ struct NativeChatPage {
 
   private applyDrawerSide(): void {
     // Keep the drawer on its original side until the close animation has finished.
-    if (!this.drawerMounted) {
-      this.drawerOnRight = this.rightHandHeld;
+    if (this.drawerMounted || this.drawerOnRight === this.rightHandHeld) {
+      return;
+    }
+    this.drawerOnRight = this.rightHandHeld;
+    this.animateHeaderSide();
+  }
+
+  // Matches the reviewed prototype: header buttons slide across in 600ms and dip while passing the title capsule.
+  private animateHeaderSide(): void {
+    const ui = this.getUIContext();
+    const target = this.drawerOnRight;
+    try {
+      ui.animateTo({ duration: 600, curve: curves.cubicBezierCurve(0.4, 0, 0.2, 1) }, () => {
+        this.headerOnRight = target;
+      });
+      ui.keyframeAnimateTo({ iterations: 1 }, [
+        { duration: 240, curve: Curve.EaseOut, event: () => { this.headerSwapDip = true; } },
+        { duration: 360, curve: Curve.EaseInOut, event: () => { this.headerSwapDip = false; } }
+      ]);
+    } catch {
+      this.headerOnRight = target;
+      this.headerSwapDip = false;
     }
   }
 
@@ -6022,6 +6044,8 @@ struct NativeChatPage {
       .height(40)
       .backgroundColor(Color.Transparent)
       .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+      .scale({ x: this.headerSwapDip ? 0.82 : 1, y: this.headerSwapDip ? 0.82 : 1 })
+      .opacity(this.headerSwapDip ? 0.35 : 1)
       .accessibilityText('打开会话抽屉')
       .onClick(() => {
         this.openDrawerAnimated();
@@ -6114,6 +6138,8 @@ struct NativeChatPage {
         .height(40)
         .backgroundColor(Color.Transparent)
         .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+        .scale({ x: this.headerSwapDip ? 0.82 : 1, y: this.headerSwapDip ? 0.82 : 1 })
+        .opacity(this.headerSwapDip ? 0.35 : 1)
         .accessibilityText('新建会话')
         .onClick(() => {
           this.handleHeaderNewChatClick();
@@ -6123,7 +6149,7 @@ struct NativeChatPage {
     .width('100%')
     .height('100%')
     .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
-    .reverse(this.drawerOnRight)
+    .reverse(this.headerOnRight)
     .alignItems(VerticalAlign.Center)
   }
 

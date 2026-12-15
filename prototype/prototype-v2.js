@@ -377,10 +377,39 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     if (focused !== document.activeElement && header.contains(focused)) focused.focus({ preventScroll: true });
   }
 
+  function headerSwapItems() {
+    const header = app.querySelector('.v2-toggle')?.parentElement;
+    if (!header) return [];
+    return [...header.children].flatMap(item => item.classList.contains('v2-chat-actions') ? [...item.children] : [item]);
+  }
+
+  // FLIP: measure before and after the reorder, then slide every header item from its old spot.
+  function animateHeaderSwap(before) {
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    before.forEach((left, item) => {
+      if (!item.isConnected) return;
+      const dx = left - item.getBoundingClientRect().left;
+      if (Math.abs(dx) < 1) return;
+      item.getAnimations().forEach(animation => animation.cancel());
+      if (reduce) {
+        item.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, easing: 'ease-out' });
+        return;
+      }
+      const crossing = Math.abs(dx) > 80;
+      item.animate([
+        { transform: `translateX(${dx}px)`, opacity: 1 },
+        ...(crossing ? [{ transform: `translateX(${dx * 0.5}px) scale(.82)`, opacity: .35, offset: .5 }] : []),
+        { transform: 'none', opacity: 1 }
+      ], { duration: crossing ? 600 : 500, easing: 'cubic-bezier(.4, 0, .2, 1)' });
+    });
+  }
+
   function applyDrawerSide() {
     if (drawerOpen || drawerClosing || swipe || device.dataset.drawerSide === requestedDrawerSide) return;
+    const before = new Map(headerSwapItems().map(item => [item, item.getBoundingClientRect().left]));
     device.dataset.drawerSide = requestedDrawerSide;
     placeHeaderActions();
+    animateHeaderSwap(before);
   }
 
   function setDrawer(open, restoreFocus = true) {
