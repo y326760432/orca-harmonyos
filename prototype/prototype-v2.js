@@ -21,6 +21,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   let activity = 0;
   let menuTarget;
   let hostToRemove;
+  let newSessionSetup;
   let swipe;
   let requestedDrawerSide = 'left';
   let drawerClosing;
@@ -275,7 +276,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   function renderHome() {
     const host = hosts.find(item => item.id === route.hostId);
     const header = `<header class="topbar compact-bar">${drawerButton()}<h1 class="grow ellipsis">${host ? escapeHtml(host.name) : 'Orca'}</h1></header>`;
-    if (!host) return `${header}<div class="center-state"><h2>连接你的桌面主机</h2><p class="muted">配对后即可打开这台主机上的会话。</p>${button('配对主机', 'pair', 'blue lg')}</div>`;
+    if (!host) return `${header}<div class="center-state"><h2>连接你的桌面主机</h2><p class="muted">配对后即可打开这台主机上的会话。</p>${button('配对主机', 'pair', 'primary lg')}</div>`;
     const { phase } = workspaceFor(host.id);
     if (phase === 'loading') return `${header}${loading('正在连接主机…')}`;
     if (phase === 'error') return `${header}<div class="center-state"><h2>主机当前离线</h2><p class="error">暂时无法同步会话，请重新连接。</p><div class="row v2-home-actions">
@@ -345,7 +346,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
         ${hostStatusIcon(drawerHostState, 'is-lg')}<span class="grow"><strong class="ellipsis">${escapeHtml(host?.name || '选择主机')}</strong>
         <span class="v2-host-caption">${host ? online ? (host.relay ? 'Cloud Relay · 在线' : '局域网 · 在线') : workspace?.phase === 'loading' ? '连接中…' : '离线' : '未配对'}</span></span>${icon('chevron')}</button>
       <button class="v2-mini" type="button" data-action="settings" aria-label="设置">${icon('settings')}</button>
-      </div><button class="v2-new" type="button" data-action="v2-new-session" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button></header>
+      </div><button class="v2-new" type="button" data-action="v2-drawer-new-session" aria-haspopup="dialog" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button></header>
       <div class="v2-drawer-scroll scroll">${workspace ? online ? `
       <section class="v2-drawer-section" aria-label="最近会话"><div class="v2-section-head">${sectionToggle('recent', '最近', state.recent)}</div>
       ${state.recent ? `${entries.slice(0, state.more ? entries.length : 5).map(([id, session]) => sessionRow(id, session)).join('') || '<p class="v2-empty-note">暂无会话</p>'}
@@ -462,7 +463,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     }).join('');
     openSheet('v2-hosts', `<section class="sheet v2-host-sheet">${sheetHeader(managing ? '管理已配对主机' : '选择主机', '', '关闭')}
       ${cards ? `<div class="v2-host-list">${cards}</div>` : '<p class="muted">暂无已配对主机</p>'}
-      <div class="row">${button('配对主机', 'pair', 'blue lg grow')}${cards ? button(managing ? '返回选择' : '管理主机', managing ? 'v2-host-picker' : 'v2-manage-hosts', 'lg grow') : ''}</div></section>`);
+      <div class="row">${button('配对主机', 'pair', 'primary lg grow')}${cards ? button(managing ? '返回选择' : '管理主机', managing ? 'v2-host-picker' : 'v2-manage-hosts', 'lg grow') : ''}</div></section>`);
   }
 
   function showRemoveHost(id) {
@@ -487,16 +488,21 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     toast('已移除主机');
   }
 
-  function startSession(groupId) {
+  function startSession(groupId, setup) {
     if (!hostId) return;
     const workspace = workspaceFor();
     if (workspace.phase !== 'ready') return;
     const group = workspace.groups.find(item => item.id === groupId) || defaultGroup(workspace);
     const sessionId = `session-${++sequence}`;
     workspace.sessions[sessionId] = {
-      title: '新会话', kind: 'chat', agent: agents.antigravity.title,
+      title: '新会话', kind: 'chat', agent: agents[setup?.agentId || 'antigravity'].title,
       status: 'idle', draftGroupId: group.id
     };
+    if (setup) {
+      const chat = getConversation({ hostId, sessionId });
+      chat.modelId = setup.model?.id || '';
+      chat.modelLabel = setup.model?.label || '默认模型';
+    }
     navigate({ page: 'chat', hostId, sessionId });
   }
 
@@ -525,6 +531,110 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       : `<div class="v2-location-row">${content}</div>`;
   }
 
+  function selectableGroups(workspace) {
+    return [defaultGroup(workspace), ...workspace.groups.filter(group => group.id !== defaultGroupId && !group.drawerHidden)];
+  }
+
+  function newSessionGroupLabel(group) {
+    return group.id === defaultGroupId ? `~（${defaultGroupName}）` : group.drawerName || group.name;
+  }
+
+  function openNewSessionSetup() {
+    const host = hosts.find(item => item.id === hostId);
+    if (!host || workspaceFor(hostId).phase !== 'ready') return;
+    newSessionSetup = {
+      host, groupId: defaultGroupId, agentId: host.defaultAgentId,
+      model: null, models: [], request: 0, phase: 'loading'
+    };
+    loadNewSessionModels();
+  }
+
+  function loadNewSessionModels() {
+    const setup = newSessionSetup;
+    const request = ++setup.request;
+    setup.phase = 'loading';
+    showNewSessionSetup();
+    setTimeout(() => {
+      if (newSessionSetup !== setup || request !== setup.request || !sheet.startsWith('v2-new-')) return;
+      const scenario = params.get('scenario');
+      if (scenario === 'new-session-error' && request === 1) {
+        setup.phase = 'error';
+      } else {
+        setup.models = scenario === 'model-empty' ? [] : demoModelsByAgent[setup.agentId];
+        const preferredId = setup.model?.id || setup.host.defaultModelIds[setup.agentId];
+        setup.model = setup.models.find(model => model.id === preferredId)
+          || setup.models.find(model => model.badge === '默认') || null;
+        setup.phase = 'ready';
+      }
+      if (sheet === 'v2-new-setup') showNewSessionSetup();
+    }, params.get('scenario') === 'new-session-loading' ? 2000 : 300);
+  }
+
+  function showNewSessionSetup() {
+    const setup = newSessionSetup;
+    const groups = selectableGroups(workspaceFor(setup.host.id));
+    const group = groups.find(item => item.id === setup.groupId) || groups[0];
+    const agent = agents[setup.agentId];
+    const ready = setup.phase === 'ready';
+    let modelLabel = setup.model?.label || '桌面默认模型';
+    if (setup.phase === 'loading') modelLabel = '正在读取模型…';
+    if (setup.phase === 'error') modelLabel = '读取失败';
+    openSheet('v2-new-setup', `<section class="sheet v2-location-sheet">
+      ${sheetHeader('新建会话', '', '关闭')}
+      <div class="v2-host-list">
+        ${locationRow('分组', newSessionGroupLabel(group), 'v2-new-groups')}
+        ${locationRow('Agent', agent.title, 'v2-new-agents', renderSessionAgent(agent.title))}
+        ${locationRow('模型', modelLabel, ready && setup.models.length > 0 && 'v2-new-models')}
+      </div>
+      ${setup.phase === 'error' ? `<div class="row spread"><p class="error" role="alert">暂时无法读取桌面端模型。</p>${button('重试', 'v2-new-retry', 'sm blue-soft')}</div>` : ''}
+      ${button('开始会话', 'v2-new-confirm', 'lg primary fill', ready ? '' : 'disabled')}
+    </section>`);
+  }
+
+  function showNewSessionGroups() {
+    const { host, groupId } = newSessionSetup;
+    const options = selectableGroups(workspaceFor(host.id)).map(group =>
+      locationOption('v2-new-set-group', group.id, icon('folder'), newSessionGroupLabel(group), group.id === groupId));
+    showLocationOptions('v2-new-groups', '选择分组', options.join(''), { backAction: 'v2-new-setup' });
+  }
+
+  function showNewSessionAgents() {
+    const options = Object.entries(agents).map(([id, agent]) =>
+      locationOption('v2-new-set-agent', id, renderSessionAgent(agent.title), agent.title, id === newSessionSetup.agentId));
+    showLocationOptions('v2-new-agents', '选择 Agent', options.join(''), { backAction: 'v2-new-setup' });
+  }
+
+  function showNewSessionModels() {
+    const { models, model } = newSessionSetup;
+    const options = models.map(item => locationOption('v2-new-set-model', item.id, '', item.label, item.id === model?.id));
+    showLocationOptions('v2-new-models', '选择模型', options.join(''), { backAction: 'v2-new-setup' });
+  }
+
+  function setNewSessionGroup(id) {
+    if (newSessionSetup.groupId === id) { showNewSessionSetup(); return; }
+    newSessionSetup.groupId = id;
+    loadNewSessionModels();
+  }
+
+  function setNewSessionAgent(id) {
+    if (newSessionSetup.agentId === id) { showNewSessionSetup(); return; }
+    newSessionSetup.agentId = id;
+    newSessionSetup.model = null;
+    loadNewSessionModels();
+  }
+
+  function setNewSessionModel(id) {
+    newSessionSetup.model = newSessionSetup.models.find(model => model.id === id);
+    showNewSessionSetup();
+  }
+
+  function confirmNewSession() {
+    const setup = newSessionSetup;
+    if (setup?.phase !== 'ready' || setup.host.id !== hostId) return;
+    newSessionSetup = undefined;
+    startSession(setup.groupId, setup);
+  }
+
   function showLocation() {
     if (route.page !== 'chat') return;
     const workspace = workspaceFor(route.hostId);
@@ -548,9 +658,9 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       ${selected ? '<span class="success-mark" aria-hidden="true">✓</span>' : ''}</button>`;
   }
 
-  function showLocationOptions(type, title, options, footer = '') {
+  function showLocationOptions(type, title, options, { backAction = 'v2-location', footer = '' } = {}) {
     openSheet(type, `<section class="sheet v2-host-sheet v2-location-sheet">
-      <header class="row spread">${button('返回', 'v2-location', 'sm')}<h2 id="overlay-title">${title}</h2>${sheetCloseButton()}</header>
+      <header class="row spread">${button('返回', backAction, 'sm')}<h2 id="overlay-title">${title}</h2>${sheetCloseButton()}</header>
       <div class="v2-host-list">${options}</div>${footer}</section>`);
   }
 
@@ -567,9 +677,9 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const session = editableDraft();
     if (!session) return;
     const workspace = workspaceFor(route.hostId);
-    const groups = [defaultGroup(workspace), ...workspace.groups.filter(group => group.id !== defaultGroupId && !group.drawerHidden)];
+    const groups = selectableGroups(workspace);
     const options = groups.map(group => locationOption('v2-set-group', group.id, icon('folder'), group.drawerName || group.name, group.id === session.draftGroupId));
-    showLocationOptions('v2-location-groups', '选择分组', options.join(''), button('新建分组', 'v2-create-group', 'lg blue-soft fill'));
+    showLocationOptions('v2-location-groups', '选择分组', options.join(''), { footer: button('新建分组', 'v2-create-group', 'lg blue-soft fill') });
   }
 
   function showLocationAgents() {
@@ -782,7 +892,17 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     'v2-pick-host': pickHost,
     'v2-remove-host': showRemoveHost,
     'v2-confirm-remove-host': removeHost,
-    'v2-new-session': startSession,
+    'v2-drawer-new-session': openNewSessionSetup,
+    'v2-new-setup': showNewSessionSetup,
+    'v2-new-groups': showNewSessionGroups,
+    'v2-new-agents': showNewSessionAgents,
+    'v2-new-models': showNewSessionModels,
+    'v2-new-set-group': setNewSessionGroup,
+    'v2-new-set-agent': setNewSessionAgent,
+    'v2-new-set-model': setNewSessionModel,
+    'v2-new-retry': loadNewSessionModels,
+    'v2-new-confirm': confirmNewSession,
+    'v2-new-session': groupId => startSession(groupId),
     'v2-new-in-current-group': startInCurrentGroup,
     'v2-location': showLocation,
     'v2-location-hosts': showLocationHosts,

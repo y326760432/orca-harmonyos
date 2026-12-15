@@ -8,7 +8,7 @@
 
 | 审核路径 | 操作 |
 | --- | --- |
-| 抽屉 → 新建会话 | 直接进入当前主机的空白会话，标题栏显示「默认分组」。首次发送后，会话出现在「最近」和所选分组下。 |
+| 抽屉 → 新建会话 | 打开「新建会话」弹层，分组预选 `~（默认分组）`，Agent 和模型取当前主机的 Orca 默认值。可修改三项，切换 Agent 时自动填入该 Agent 的默认模型。点「开始会话」进入空白会话，首次发送后会话出现在「最近」和所选分组下。关闭弹层可回到抽屉。 |
 | 会话标题栏 → 主机或分组 | 打开「任务运行设置」。首次发送前可以更换主机、选择或新建分组，也可以选 Agent。切换主机后回到该主机的默认分组，已输入的消息保留。 |
 | 任务运行设置 → 分组 → 新建分组 | 输入名称即可创建并选中。检查空名称、同名反馈和取消返回。 |
 | 发送首条消息 → 再点标题栏主机或分组 | 主机和分组仅供查看。直接发送会归入默认分组，也可测试选好分组后发送。 |
@@ -22,6 +22,10 @@
 | `?scenario=session-action-error`、`?theme=light` | 检查会话改名或删除失败的反馈，也可以检查浅色抽屉。 |
 
 握姿审核可组合 `?grip=right&scenario=empty`、`?grip=right&scenario=no-sessions` 或 `?grip=right&scenario=offline`。检查未配对和无会话时的入口，离线时点「重新连接」查看加载态并确认按钮位于对应侧。
+
+[新建会话审核](index-v2.html#chat/mac/codex)从抽屉的「新建会话」进入。Mac-Studio 示例预填 Codex 和 Codex Mini，[Windows 示例](index-v2.html#chat/windows/codex)预填 Antigravity 和 Gemini 3 Pro，两个示例都预填 `~（默认分组）`。分别检查[模型加载](index-v2.html?scenario=new-session-loading#chat/mac/codex)、[读取失败与重试](index-v2.html?scenario=new-session-error#chat/mac/codex)、[无可选模型](index-v2.html?scenario=model-empty#chat/mac/codex)。无可选模型时可用桌面默认配置新建。
+
+在[浅色原型](index-v2.html?theme=light#chat/mac/codex)中，「开始会话」和主机选择中的「配对主机」都使用黑色主按钮配色。切到深色主题，两处按钮的配色也一致。加载和读取失败时，「开始会话」处于禁用状态。
 
 [设置页](index-v2.html?grip=right#settings)中，主题下方是「智感握姿」开关，默认打开。在右手握姿下关闭开关并返回会话，抽屉按钮和新建会话按钮滑回默认位置。重新开启后恢复跟随握姿。[不支持握姿的设备](index-v2.html?grip=unsupported#settings)上，查看同一行的禁用开关。
 

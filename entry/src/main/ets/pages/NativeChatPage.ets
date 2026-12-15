@@ -9,6 +9,7 @@ import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from '../tra
 import {
   AgentModelOption,
   AgentSessionCursor,
+  AgentSessionOptionsSnapshot,
   AgentSessionSnapshotResult,
   ChatActivityGroupPayload,
   ChatActivityStep,
@@ -56,6 +57,12 @@ interface OutboundSendJob {
   initialChips: ChatAttachmentChip[];
   sessionKind: 'agent-chat' | 'terminal';
   generation: number;
+}
+
+interface DraftSessionPreset {
+  agentId: string;
+  options: AgentSessionOptionsSnapshot;
+  modelExplicitlySelected: boolean;
 }
 
 @Entry
@@ -120,6 +127,8 @@ struct NativeChatPage {
   @State defaultHostAgentId: string = 'antigravity';
   @State loadingHostAgents: boolean = false;
   private sessionCommittedAgent: string = '';
+  private draftModelExplicitlySelected: boolean = false;
+  private modelOptionsRequest: number = 0;
 
   // V2 Drawer, Sheets & Modals state
   @State showDrawer: boolean = false;
@@ -131,6 +140,18 @@ struct NativeChatPage {
   @State rootWidthVp: number = 390;
   @State showTaskSettingsSheet: boolean = false;
   @State taskSheetView: 'main' | 'host' | 'group' | 'agent' | 'create-group' = 'main';
+  @State showNewSessionSheet: boolean = false;
+  @State newSessionSheetView: 'main' | 'group' | 'agent' | 'model' = 'main';
+  @State newSessionGroupId: string = V2_DEFAULT_GROUP_ID;
+  @State newSessionAgents: HostAgentOption[] = [];
+  @State newSessionAgentId: string = '';
+  @State newSessionModels: AgentModelOption[] = [];
+  @State newSessionModelId: string = '';
+  @State newSessionModelLabel: string = '';
+  @State newSessionLoadState: 'loading' | 'ready' | 'error' = 'loading';
+  @State newSessionError: string = '';
+  private newSessionModelExplicitlySelected: boolean = false;
+  private newSessionOptionsRequest: number = 0;
   @State showCreateGroupModal: boolean = false;
   @State newGroupNameInput: string = '';
   @State newGroupError: string = '';
@@ -292,6 +313,7 @@ struct NativeChatPage {
   }
 
   aboutToDisappear(): void {
+    this.showNewSessionSheet = false;
     this.stopHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession('');
     VoiceInputService.getInstance().shutdown();
@@ -493,6 +515,7 @@ struct NativeChatPage {
     }
     this.closeDrawerAnimated(true);
     this.showTaskSettingsSheet = false;
+    this.showNewSessionSheet = false;
     this.showHostPickerSheet = false;
     if (hasExplicitSession) {
       this.openFromExplicitRouteParams(params);
@@ -552,6 +575,14 @@ struct NativeChatPage {
         this.taskSheetView = 'main';
       } else {
         this.showTaskSettingsSheet = false;
+      }
+      return true;
+    }
+    if (this.showNewSessionSheet) {
+      if (this.newSessionSheetView === 'main') {
+        this.showNewSessionSheet = false;
+      } else {
+        this.newSessionSheetView = 'main';
       }
       return true;
     }
@@ -1160,6 +1191,10 @@ struct NativeChatPage {
       this.bootV2Home();
       return;
     }
+    this.showNewSessionSheet = false;
+    this.modelOptionsRequest += 1;
+    this.loadingModels = false;
+    this.connectionState = 'connecting';
     const loadToken = ++this.v2HostLoadToken;
     this.explicitSessionInFlight = false;
     this.teardownHostWorkspaceSubscriptions();
@@ -1574,6 +1609,8 @@ struct NativeChatPage {
     this.closeDrawerAnimated();
     this.showTaskSettingsSheet = false;
     this.showContextMenu = false;
+    this.modelOptionsRequest += 1;
+    this.loadingModels = false;
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
     this.chatSendGeneration += 1;
@@ -1636,10 +1673,13 @@ struct NativeChatPage {
     LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
   }
 
-  private startDraftSession(targetGroupId: string = V2_DEFAULT_GROUP_ID): void {
+  private startDraftSession(targetGroupId: string = V2_DEFAULT_GROUP_ID, preset?: DraftSessionPreset): void {
     this.closeDrawerAnimated();
     this.showTaskSettingsSheet = false;
+    this.showNewSessionSheet = false;
     this.showContextMenu = false;
+    this.modelOptionsRequest += 1;
+    this.loadingModels = false;
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
     this.chatSendGeneration += 1;
@@ -1653,7 +1693,8 @@ struct NativeChatPage {
     this.phase = 'ready';
     this.errorMessage = '';
     this.draftGroupId = targetGroupId.length > 0 ? targetGroupId : V2_DEFAULT_GROUP_ID;
-    this.draftAgent = this.defaultHostAgentId.length > 0 ? this.defaultHostAgentId : 'antigravity';
+    this.draftAgent = preset?.agentId || this.defaultHostAgentId || 'antigravity';
+    this.draftModelExplicitlySelected = preset?.modelExplicitlySelected ?? false;
     this.pendingDraftSessionId = '';
     this.pendingDraftSessionHostId = '';
     this.pendingDraftSessionWorktree = '';
@@ -1675,17 +1716,24 @@ struct NativeChatPage {
     this.isWorking = false;
     this.inputText = '';
     this.pendingAttachments = [];
-    this.availableModels = [];
-    this.currentModelId = '';
-    this.currentModelLabel = '默认模型';
+    this.availableModels = preset?.options.models ?? [];
+    this.currentModelId = preset?.options.currentModelId ?? '';
+    this.currentModelLabel = preset?.options.currentModelLabel || '默认模型';
     this.syncDraftWorktreeFields();
-    this.loadDraftModels();
+    if (!preset) {
+      this.loadDraftModels();
+    }
     LocalNotificationService.getInstance().setActiveChatSession('');
   }
 
+  private linkedDraftGroup(groupId: string): V2DrawerGroup | null {
+    const group = this.findSelectableGroupById(groupId);
+    return group && !group.isDefault && !group.isCustom && group.worktreeSelector.length > 0 ? group : null;
+  }
+
   private syncDraftWorktreeFields(): void {
-    const grp = this.findSelectableGroupById(this.draftGroupId);
-    if (grp && !grp.isDefault && !grp.isCustom && grp.worktreeSelector.length > 0) {
+    const grp = this.linkedDraftGroup(this.draftGroupId);
+    if (grp) {
       this.worktreeId = grp.worktreeId;
       this.worktreeSelector = grp.worktreeSelector;
       this.worktreeName = grp.worktreeName;
@@ -1763,6 +1811,123 @@ struct NativeChatPage {
     this.startDraftSession(curGroupId);
   }
 
+  private openNewSessionSheet(): void {
+    if (this.rpcClient?.getSnapshot().state !== 'connected') {
+      return;
+    }
+    this.newSessionSheetView = 'main';
+    this.newSessionGroupId = V2_DEFAULT_GROUP_ID;
+    this.newSessionAgents = [];
+    this.newSessionAgentId = '';
+    this.newSessionModels = [];
+    this.newSessionModelId = '';
+    this.newSessionModelLabel = '';
+    this.newSessionModelExplicitlySelected = false;
+    this.showNewSessionSheet = true;
+    this.loadNewSessionOptions();
+  }
+
+  private isCurrentNewSessionRequest(request: number, hostId: string, rpc: OrcaRpcClient): boolean {
+    return this.showNewSessionSheet && request === this.newSessionOptionsRequest &&
+      hostId === this.hostId && rpc === this.rpcClient;
+  }
+
+  private async loadNewSessionOptions(): Promise<void> {
+    const request = ++this.newSessionOptionsRequest;
+    const hostId = this.hostId;
+    const rpc = this.rpcClient;
+    this.newSessionLoadState = 'loading';
+    this.newSessionError = '';
+    if (!rpc || rpc.getSnapshot().state !== 'connected') {
+      this.newSessionLoadState = 'error';
+      this.newSessionError = '当前主机尚未连接。';
+      return;
+    }
+
+    try {
+      if (this.newSessionAgents.length === 0) {
+        const catalog = await OrcaNativeService.loadHostAgents(rpc, this.v2RecentSessions, false, true);
+        if (!this.isCurrentNewSessionRequest(request, hostId, rpc)) {
+          return;
+        }
+        if (catalog.agents.length === 0) {
+          throw new Error('当前主机没有可用的 Agent。');
+        }
+        const defaultAgent = catalog.agents.find((agent: HostAgentOption) => agent.id === catalog.defaultAgentId);
+        this.newSessionAgents = catalog.agents;
+        this.newSessionAgentId = defaultAgent?.id ?? catalog.agents[0].id;
+      }
+
+      const worktree = this.linkedDraftGroup(this.newSessionGroupId)?.worktreeSelector ??
+        this.v2DefaultWorktree?.selector ?? '';
+      const options = await OrcaNativeService.loadSessionOptions(rpc, '', worktree, this.newSessionAgentId, true);
+      if (!this.isCurrentNewSessionRequest(request, hostId, rpc)) {
+        return;
+      }
+      const chosen = this.newSessionModelExplicitlySelected
+        ? options.models.find((model: AgentModelOption) => model.id === this.newSessionModelId)
+        : undefined;
+      this.newSessionModels = options.models;
+      this.newSessionModelId = chosen?.id ?? options.currentModelId;
+      this.newSessionModelLabel = chosen?.label ?? options.currentModelLabel;
+      this.newSessionModelExplicitlySelected = chosen !== undefined;
+      this.newSessionLoadState = 'ready';
+    } catch (e) {
+      if (this.isCurrentNewSessionRequest(request, hostId, rpc)) {
+        this.newSessionLoadState = 'error';
+        this.newSessionError = (e as Error).message || '暂时无法读取桌面端设置。';
+      }
+    }
+  }
+
+  private selectNewSessionGroup(groupId: string): void {
+    this.newSessionSheetView = 'main';
+    if (this.newSessionGroupId !== groupId) {
+      this.newSessionGroupId = groupId;
+      this.loadNewSessionOptions();
+    }
+  }
+
+  private selectNewSessionAgent(agentId: string): void {
+    this.newSessionSheetView = 'main';
+    if (this.newSessionAgentId !== agentId) {
+      this.newSessionAgentId = agentId;
+      this.newSessionModelExplicitlySelected = false;
+      this.loadNewSessionOptions();
+    }
+  }
+
+  private selectNewSessionModel(model: AgentModelOption): void {
+    this.newSessionModelId = model.id;
+    this.newSessionModelLabel = model.label;
+    this.newSessionModelExplicitlySelected = true;
+    this.newSessionSheetView = 'main';
+  }
+
+  private confirmNewSession(): void {
+    if (this.newSessionLoadState !== 'ready') {
+      return;
+    }
+    if (this.rpcClient?.getSnapshot().state !== 'connected') {
+      this.newSessionLoadState = 'error';
+      this.newSessionError = '当前主机尚未连接。';
+      return;
+    }
+    if (this.newSessionGroupId !== V2_DEFAULT_GROUP_ID && !this.findSelectableGroupById(this.newSessionGroupId)) {
+      this.selectNewSessionGroup(V2_DEFAULT_GROUP_ID);
+      return;
+    }
+    this.startDraftSession(this.newSessionGroupId, {
+      agentId: this.newSessionAgentId,
+      options: {
+        currentModelId: this.newSessionModelId,
+        currentModelLabel: this.newSessionModelLabel,
+        models: this.newSessionModels
+      },
+      modelExplicitlySelected: this.newSessionModelExplicitlySelected
+    });
+  }
+
   private applyLoadedHostAgents(agents: HostAgentOption[], defaultId: string): void {
     if (agents.length > 0) {
       this.availableHostAgents = agents;
@@ -1779,6 +1944,7 @@ struct NativeChatPage {
       if (!currentSupported) {
         this.draftAgent = this.defaultHostAgentId;
         this.agentName = this.draftAgent;
+        this.draftModelExplicitlySelected = false;
         this.pendingDraftSessionId = '';
         this.availableModels = [];
         this.currentModelId = '';
@@ -1894,6 +2060,7 @@ struct NativeChatPage {
     }
     // Preserve draft text & attachments, reset to new host's default group!
     this.draftGroupId = V2_DEFAULT_GROUP_ID;
+    this.draftModelExplicitlySelected = false;
     this.taskSheetView = 'main';
     this.selectAndConnectHost(targetHostId, true);
   }
@@ -1913,6 +2080,7 @@ struct NativeChatPage {
       if (this.draftAgent !== agent) {
         this.draftAgent = agent;
         this.agentName = agent;
+        this.draftModelExplicitlySelected = false;
         this.pendingDraftSessionId = '';
         this.availableModels = [];
         this.currentModelId = '';
@@ -3774,20 +3942,33 @@ struct NativeChatPage {
           this.currentFence = 1;
         }
 
-        // Apply pre-selected model if user picked one in draft
+        // Apply the draft model before sending the first message.
         if (this.currentModelId.length > 0) {
+          const requireModel = this.draftModelExplicitlySelected;
           try {
-            const mRes = await OrcaNativeService.setSessionModel(
-              this.rpcClient,
-              draftSessionIdToCommit,
-              this.currentModelId,
-              this.currentFence
-            );
+            const rpc = this.rpcClient;
+            const modelId = this.currentModelId;
+            let mRes = await OrcaNativeService.setSessionModel(rpc, draftSessionIdToCommit, modelId, this.currentFence);
+            if (job.generation !== this.chatSendGeneration) {
+              return;
+            }
+            if (requireModel && !mRes.ok && mRes.fence !== null && mRes.fence !== this.currentFence) {
+              this.currentFence = mRes.fence;
+              mRes = await OrcaNativeService.setSessionModel(rpc, draftSessionIdToCommit, modelId, this.currentFence);
+              if (job.generation !== this.chatSendGeneration) {
+                return;
+              }
+            }
             if (mRes.fence !== null && mRes.fence > 0) {
               this.currentFence = mRes.fence;
             }
-          } catch {
-            // best effort model preference
+            if (requireModel && !mRes.ok) {
+              throw new Error(mRes.errorMessage || '桌面端未应用所选模型');
+            }
+          } catch (e) {
+            if (requireModel) {
+              throw e as Error;
+            }
           }
         }
         this.sessionId = draftSessionIdToCommit;
@@ -4303,6 +4484,7 @@ struct NativeChatPage {
     if (!this.rpcClient || !this.isDraftSession) {
       return;
     }
+    const request = ++this.modelOptionsRequest;
     this.syncDraftWorktreeFields();
     this.loadingModels = true;
     try {
@@ -4312,7 +4494,7 @@ struct NativeChatPage {
         this.worktreeSelector,
         this.draftAgent
       );
-      if (!this.isDraftSession) {
+      if (request !== this.modelOptionsRequest || !this.isDraftSession) {
         return;
       }
       this.availableModels = opts.models;
@@ -4327,7 +4509,9 @@ struct NativeChatPage {
     } catch {
       // keep default model label
     } finally {
-      this.loadingModels = false;
+      if (request === this.modelOptionsRequest) {
+        this.loadingModels = false;
+      }
     }
   }
 
@@ -4339,6 +4523,7 @@ struct NativeChatPage {
     if (!this.rpcClient || this.sessionKind !== 'agent-chat' || this.sessionId.length === 0) {
       return;
     }
+    const request = ++this.modelOptionsRequest;
     this.loadingModels = true;
     const isPendingAgentSwitch = this.pendingSwitchAgent.trim().length > 0;
     const targetAgent = isPendingAgentSwitch ? this.pendingSwitchAgent.trim() : this.agentName;
@@ -4349,6 +4534,9 @@ struct NativeChatPage {
         this.worktreeSelector,
         targetAgent
       );
+      if (request !== this.modelOptionsRequest) {
+        return;
+      }
       this.availableModels = opts.models;
       if (opts.currentModelId.length > 0) {
         this.currentModelId = opts.currentModelId;
@@ -4359,7 +4547,9 @@ struct NativeChatPage {
     } catch {
       // keep existing model label if host does not expose options
     } finally {
-      this.loadingModels = false;
+      if (request === this.modelOptionsRequest) {
+        this.loadingModels = false;
+      }
     }
   }
 
@@ -6533,8 +6723,9 @@ struct NativeChatPage {
         .borderRadius(22)
         .backgroundColor(Color.Transparent)
         .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+        .enabled(this.connectionState === 'connected')
         .onClick(() => {
-          this.startDraftSession(V2_DEFAULT_GROUP_ID);
+          this.openNewSessionSheet();
         })
       }
     }
@@ -6840,6 +7031,237 @@ struct NativeChatPage {
     }
     .width('100%')
     .height('100%')
+  }
+
+  @Builder
+  private buildNewSessionOption(label: string, selected: boolean, onSelect: () => void,
+    agentId: string = '', isGroup: boolean = false) {
+    Row({ space: 10 }) {
+      if (isGroup) {
+        SymbolGlyph($r('sys.symbol.folder'))
+          .fontSize(18)
+          .fontColor([this.theme().textMuted])
+      } else if (agentId.length > 0) {
+        this.buildAgentBrandIcon(agentId, 21)
+      }
+      Text(label)
+        .fontSize(14)
+        .fontColor(this.theme().textPrimary)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(14)
+          .fontColor([this.theme().accentSoftText])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .backgroundColor(selected ? this.theme().accentSoftBg : this.theme().glassCardBg)
+    .accessibilityText(selected ? `${label}，已选中` : label)
+    .onClick(onSelect)
+  }
+
+  private newSessionSheetTitle(view: string): string {
+    switch (view) {
+      case 'group': return '选择分组';
+      case 'agent': return '选择 Agent';
+      case 'model': return '选择模型';
+      default: return '新建会话';
+    }
+  }
+
+  private newSessionAgentLabel(agents: HostAgentOption[], agentId: string, loadState: string): string {
+    const agent = agents.find((item: HostAgentOption) => item.id === agentId);
+    return agent?.displayName ?? (loadState === 'error' ? '读取失败' : '正在读取 Agent…');
+  }
+
+  private newSessionModelValue(loadState: string, modelLabel: string): string {
+    if (loadState === 'loading') {
+      return '正在读取模型…';
+    }
+    if (loadState === 'error') {
+      return '读取失败';
+    }
+    return modelLabel || '桌面默认模型';
+  }
+
+  @Builder
+  private buildNewSessionSheet() {
+    Column({ space: 14 }) {
+      Row({ space: 10 }) {
+        if (this.newSessionSheetView !== 'main') {
+          Button('返回')
+            .height(32)
+            .fontSize(13)
+            .fontColor(this.theme().textSecondary)
+            .backgroundColor(this.theme().glassIconBg)
+            .borderRadius(16)
+            .onClick(() => {
+              this.newSessionSheetView = 'main';
+            })
+        }
+        Text(this.newSessionSheetTitle(this.newSessionSheetView))
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.theme().textPrimary)
+          .layoutWeight(1)
+        this.buildV2CloseCircleButton(() => {
+          this.showNewSessionSheet = false;
+        })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.newSessionSheetView === 'main') {
+        Column() {
+          Row({ space: 9 }) {
+            Text('分组')
+              .fontSize(14)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+            Text(this.newSessionGroupId === V2_DEFAULT_GROUP_ID
+              ? '~（默认分组）' : (this.findSelectableGroupById(this.newSessionGroupId)?.name || '~（默认分组）'))
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 180 })
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(13)
+              .fontColor([this.theme().textMuted])
+          }
+          .width('100%')
+          .height(50)
+          .padding({ left: 12, right: 12 })
+          .onClick(() => { this.newSessionSheetView = 'group'; })
+
+          Divider().color(this.theme().divider).strokeWidth(0.5)
+
+          Row({ space: 9 }) {
+            Text('Agent')
+              .fontSize(14)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+            if (this.newSessionAgentId.length > 0) {
+              this.buildAgentBrandIcon(this.newSessionAgentId, 16)
+            }
+            Text(this.newSessionAgentLabel(this.newSessionAgents, this.newSessionAgentId, this.newSessionLoadState))
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 180 })
+            if (this.newSessionAgents.length > 0) {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(13)
+                .fontColor([this.theme().textMuted])
+            }
+          }
+          .width('100%')
+          .height(50)
+          .padding({ left: 12, right: 12 })
+          .enabled(this.newSessionAgents.length > 0)
+          .onClick(() => { this.newSessionSheetView = 'agent'; })
+
+          Divider().color(this.theme().divider).strokeWidth(0.5)
+
+          Row({ space: 9 }) {
+            Text('模型')
+              .fontSize(14)
+              .fontColor(this.theme().textPrimary)
+              .layoutWeight(1)
+            Text(this.newSessionModelValue(this.newSessionLoadState, this.newSessionModelLabel))
+              .fontSize(14)
+              .fontColor(this.theme().textSecondary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 180 })
+            if (this.newSessionLoadState === 'ready' && this.newSessionModels.length > 0) {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(13)
+                .fontColor([this.theme().textMuted])
+            }
+          }
+          .width('100%')
+          .height(50)
+          .padding({ left: 12, right: 12 })
+          .enabled(this.newSessionLoadState === 'ready' && this.newSessionModels.length > 0)
+          .onClick(() => { this.newSessionSheetView = 'model'; })
+        }
+        .width('100%')
+        .backgroundColor(this.theme().glassCardBg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.theme().glassBorder })
+
+        if (this.newSessionLoadState === 'error') {
+          Row({ space: 10 }) {
+            Text(this.newSessionError)
+              .fontSize(13)
+              .fontColor(this.theme().dangerSoftText)
+              .layoutWeight(1)
+            Button('重试')
+              .height(32)
+              .fontSize(13)
+              .fontColor(this.theme().accentSoftText)
+              .backgroundColor(this.theme().accentSoftBg)
+              .borderRadius(16)
+              .onClick(() => {
+                this.loadNewSessionOptions();
+              })
+          }
+          .width('100%')
+        }
+
+        Button('开始会话')
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.theme().buttonPrimaryText)
+          .backgroundColor(this.theme().buttonPrimaryBg)
+          .borderRadius(22)
+          .enabled(this.newSessionLoadState === 'ready')
+          .onClick(() => {
+            this.confirmNewSession();
+          })
+      } else {
+        Scroll() {
+          Column({ space: 6 }) {
+            if (this.newSessionSheetView === 'group') {
+              if (this.v2SelectableGroups.length === 0) {
+                this.buildNewSessionOption('~（默认分组）', true, () => {
+                  this.selectNewSessionGroup(V2_DEFAULT_GROUP_ID);
+                }, '', true)
+              }
+              ForEach(this.v2SelectableGroups, (group: V2DrawerGroup) => {
+                this.buildNewSessionOption(group.isDefault ? '~（默认分组）' : group.name,
+                  group.id === this.newSessionGroupId, () => { this.selectNewSessionGroup(group.id); }, '', true)
+              }, (group: V2DrawerGroup) => `${group.id}_${group.name}`)
+            } else if (this.newSessionSheetView === 'agent') {
+              ForEach(this.newSessionAgents, (agent: HostAgentOption) => {
+                this.buildNewSessionOption(agent.displayName, agent.id === this.newSessionAgentId,
+                  () => { this.selectNewSessionAgent(agent.id); }, agent.id)
+              }, (agent: HostAgentOption) => agent.id)
+            } else {
+              ForEach(this.newSessionModels, (model: AgentModelOption) => {
+                this.buildNewSessionOption(model.label, model.id === this.newSessionModelId,
+                  () => { this.selectNewSessionModel(model); })
+              }, (model: AgentModelOption) => model.id)
+            }
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 320 })
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
   }
 
   @Builder
@@ -9012,6 +9434,17 @@ struct NativeChatPage {
       }
 
       // Native HarmonyOS 7.0 ImmersiveMaterial bindSheet anchors (Real native 沉浸光感 semi-modals!)
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showNewSessionSheet, this.buildNewSessionSheet(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
       Row()
         .width(0)
         .height(0)

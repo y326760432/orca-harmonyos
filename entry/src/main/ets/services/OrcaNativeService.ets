@@ -1035,9 +1035,13 @@ export class OrcaNativeService {
   static async loadHostAgents(
     rpc: OrcaRpcClient,
     existingSessions: NativeSessionSummary[] = [],
-    forceRefresh: boolean = false
+    forceRefresh: boolean = false,
+    requireSettings: boolean = false
   ): Promise<HostAgentCatalogResult> {
     if (rpc.getSnapshot().state !== 'connected') {
+      if (requireSettings) {
+        throw new Error('主机尚未连接');
+      }
       return { agents: [], defaultAgentId: 'antigravity' };
     }
     const res = await Promise.all([
@@ -1045,6 +1049,9 @@ export class OrcaNativeService {
       rpc.sendRequest('settings.get', null, 10000).catch((): RpcResponse => ({ id: '', ok: false })),
       OrcaNativeService.fetchInstalledAgents(rpc, forceRefresh)
     ]);
+    if (requireSettings && !res[1].ok && res[1].error?.code !== 'method_not_found') {
+      throw new Error('暂时无法读取桌面端默认设置。');
+    }
     return OrcaNativeService.parseHostAgentCatalog(res[0], res[1], res[2], existingSessions);
   }
 
@@ -2548,7 +2555,8 @@ export class OrcaNativeService {
     rpc: OrcaRpcClient,
     sessionId: string,
     worktreeSelector: string = '',
-    agent: string = ''
+    agent: string = '',
+    requireCatalog: boolean = false
   ): Promise<AgentSessionOptionsSnapshot> {
     let currentModelId = '';
     let models: AgentModelOption[] = [];
@@ -2570,25 +2578,37 @@ export class OrcaNativeService {
     }
 
     // Fallback to modelCatalog if options did not return models
-    if (models.length === 0 && worktreeSelector.length > 0 && agent.length > 0) {
+    if (models.length === 0 && agent.length > 0 && (worktreeSelector.length > 0 || requireCatalog)) {
       try {
-        const catParams: Record<string, Object> = {
-          'worktree': worktreeSelector,
-          'agent': agent
-        };
+        const catParams: Record<string, Object> = { 'agent': agent };
+        if (worktreeSelector.length > 0) {
+          catParams['worktree'] = worktreeSelector;
+        }
+        if (requireCatalog) {
+          catParams['waitForListing'] = true;
+        }
         if (sessionId.length > 0) {
           catParams['sessionId'] = sessionId;
         }
-        const catResp = await rpc.sendRequest('agentSession.modelCatalog', catParams, 12000);
+        const catResp = await rpc.sendRequest('agentSession.modelCatalog', catParams, requireCatalog ? 30000 : 12000);
         if (catResp.ok && catResp.result) {
           const rec = asRecord(catResp.result);
+          if (requireCatalog && (getBool(rec, 'waitExpired', false) || getBool(rec, 'listingInProgress', false))) {
+            throw new Error('桌面端尚未返回模型列表。');
+          }
           models = OrcaNativeService.parseModelsArray(getArr(rec, 'models'));
           if (currentModelId.length === 0) {
             currentModelId = getStr(rec, 'defaultModelId') || getStr(rec, 'currentModel');
           }
+        } else if (requireCatalog && catResp.error?.code !== 'method_not_found' &&
+          catResp.error?.code !== 'capability_unsupported') {
+          throw new Error('暂时无法读取桌面端模型。');
         }
       } catch (e) {
         hilog.warn(0xFF00, 'OrcaNative', 'agentSession.modelCatalog failed: %{public}s', (e as Error).message);
+        if (requireCatalog) {
+          throw e as Error;
+        }
       }
     }
 

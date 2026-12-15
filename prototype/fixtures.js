@@ -73,8 +73,14 @@ const agents = {
 };
 
 const demoHosts = [
-  { id: 'mac', name: 'Mac-Studio', endpoint: 'ws://192.0.2.10:6768', relay: true, last: '刚刚', root: demoRoot },
-  { id: 'windows', name: 'DESKTOP-ORCA', endpoint: 'ws://192.0.2.20:6768', relay: false, last: '12 分钟前', root: windowsRoot }
+  {
+    id: 'mac', name: 'Mac-Studio', endpoint: 'ws://192.0.2.10:6768', relay: true, last: '刚刚', root: demoRoot,
+    defaultAgentId: 'codex', defaultModelIds: { codex: 'gpt-5.3-codex-mini' }
+  },
+  {
+    id: 'windows', name: 'DESKTOP-ORCA', endpoint: 'ws://192.0.2.20:6768', relay: false, last: '12 分钟前', root: windowsRoot,
+    defaultAgentId: 'antigravity', defaultModelIds: { antigravity: 'gemini-3-pro' }
+  }
 ];
 
 const demoSessions = {
