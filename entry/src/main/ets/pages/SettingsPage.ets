@@ -12,9 +12,12 @@ struct SettingsPage {
   @StorageProp('colorScheme') colorScheme: string = 'dark';
   @StorageProp('statusBarHeightVp') statusBarHeightVp: number = 36;
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
+  @StorageProp('smartGripUnavailable') smartGripUnavailable: boolean =
+    !canIUse('SystemCapability.MultimodalAwareness.Motion');
   @State cacheStatus: string = '';
   @State notificationsEnabled: boolean = true;
   @State bgKeepAliveEnabled: boolean = true;
+  @State smartGripEnabled: boolean = true;
   @State systemNotifyGranted: boolean = false;
   @State notifyStatusHint: string = '';
   private navStack: NavPathStack = new NavPathStack();
@@ -26,6 +29,7 @@ struct SettingsPage {
   aboutToAppear(): void {
     this.notificationsEnabled = HostStore.getInstance().getNotificationsEnabled();
     this.bgKeepAliveEnabled = HostStore.getInstance().getBackgroundKeepAliveEnabled();
+    this.smartGripEnabled = HostStore.getInstance().getSmartGripEnabled();
     this.refreshSystemNotifyPermission();
   }
 
@@ -74,6 +78,12 @@ struct SettingsPage {
       await LocalNotificationService.getInstance().stopBackgroundKeepAlive();
     }
     this.showToast(isOn ? '已开启按需后台保活' : '已关闭后台保活');
+  }
+
+  private async handleToggleSmartGrip(isOn: boolean): Promise<void> {
+    this.smartGripEnabled = isOn;
+    await HostStore.getInstance().setSmartGripEnabled(isOn);
+    this.showToast(isOn ? '已开启智感握姿' : '已关闭智感握姿，按钮固定在左侧');
   }
 
   private async handleRequestPermission(): Promise<void> {
@@ -136,21 +146,10 @@ struct SettingsPage {
         router.back();
       })
 
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.gearshape'))
-          .fontSize(16)
-          .fontColor([this.theme().accentSoftText])
-        Text('设置')
-          .fontSize(16)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.theme().textPrimary)
-      }
-      .height(40)
-      .padding({ left: 16, right: 18 })
-      .borderRadius(20)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
-      .alignItems(VerticalAlign.Center)
+      Text('设置')
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.theme().textPrimary)
 
       Blank()
     }
@@ -201,6 +200,46 @@ struct SettingsPage {
                   })
               }
               .width('100%')
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .borderRadius(18)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+            .alignItems(HorizontalAlign.Start)
+
+            // One-handed use
+            Column({ space: 12 }) {
+              Text('单手操作')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+
+              Row({ space: 10 }) {
+                Column({ space: 2 }) {
+                  Text('智感握姿')
+                    .fontSize(14)
+                    .fontColor(this.theme().textPrimary)
+                  Text(this.smartGripUnavailable
+                    ? '当前设备不支持握姿识别，按钮固定在左侧。'
+                    : '识别左右手握持，把抽屉入口和新建会话按钮移到拇指一侧。关闭后固定在左侧。')
+                    .fontSize(12)
+                    .fontColor(this.theme().textMuted)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+
+                Toggle({ type: ToggleType.Switch, isOn: !this.smartGripUnavailable && this.smartGripEnabled })
+                  .selectedColor(this.theme().accent)
+                  .enabled(!this.smartGripUnavailable)
+                  .accessibilityText('智感握姿')
+                  .onChange((isOn: boolean) => {
+                    this.handleToggleSmartGrip(isOn);
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
             .padding(16)

@@ -38,6 +38,7 @@ const KEY_COLOR_SCHEME = 'color_scheme';
 const KEY_PREFER_NATIVE_UI = 'prefer_native_ui';
 const KEY_NOTIFICATIONS_ENABLED = 'notifications_enabled';
 const KEY_BG_KEEP_ALIVE_ENABLED = 'bg_keep_alive_enabled';
+const KEY_SMART_GRIP_ENABLED = 'smart_grip_enabled';
 
 export class HostStore {
   private static instance: HostStore | null = null;
@@ -173,6 +174,20 @@ export class HostStore {
   async setBackgroundKeepAliveEnabled(enabled: boolean): Promise<void> {
     const prefs = this.ensureHostPrefs();
     prefs.putSync(KEY_BG_KEEP_ALIVE_ENABLED, enabled ? '1' : '0');
+    await prefs.flush();
+  }
+
+  getSmartGripEnabled(): boolean {
+    if (!this.hostPrefs) {
+      return true;
+    }
+    const v = this.hostPrefs.getSync(KEY_SMART_GRIP_ENABLED, '1') as string;
+    return v !== '0';
+  }
+
+  async setSmartGripEnabled(enabled: boolean): Promise<void> {
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_SMART_GRIP_ENABLED, enabled ? '1' : '0');
     await prefs.flush();
   }
 

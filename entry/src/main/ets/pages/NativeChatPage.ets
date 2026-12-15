@@ -590,7 +590,15 @@ struct NativeChatPage {
   }
 
   private startHoldingHandListener(): void {
-    if (this.holdListenerActive || !canIUse('SystemCapability.MultimodalAwareness.Motion')) {
+    if (!HostStore.getInstance().getSmartGripEnabled()) {
+      // Smart grip turned off in settings: stop sensing and slide the header back to the default side.
+      this.stopHoldingHandListener();
+      this.rightHandHeld = false;
+      this.applyDrawerSide();
+      return;
+    }
+    if (this.holdListenerActive || !canIUse('SystemCapability.MultimodalAwareness.Motion') ||
+      AppStorage.get<boolean>('smartGripUnavailable') === true) {
       return;
     }
     this.holdListenerActive = true;
@@ -600,7 +608,11 @@ struct NativeChatPage {
       this.holdListenerActive = false;
       this.rightHandHeld = false;
       this.applyDrawerSide();
-      console.info(`[OrcaGrip] holdingHandChanged unavailable: ${(error as BusinessError).code}`);
+      const code = (error as BusinessError).code;
+      if (code === 801) {
+        AppStorage.setOrCreate('smartGripUnavailable', true);
+      }
+      console.info(`[OrcaGrip] holdingHandChanged unavailable: ${code}`);
     }
   }
 

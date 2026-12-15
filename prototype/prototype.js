@@ -8,6 +8,9 @@ const params = new URLSearchParams(location.search);
 const notificationPreview = params.get('notify');
 const notificationStorageKey = 'orca-ui-notification-settings';
 const notificationSettings = loadNotificationSettings();
+const smartGripStorageKey = 'orca-ui-smart-grip';
+const smartGripSupported = params.get('grip') !== 'unsupported';
+let smartGripEnabled = loadSmartGripEnabled();
 const hosts = params.get('scenario') === 'empty' ? [] : demoHosts.slice();
 const workspaceStates = new Map();
 const conversations = new Map();
@@ -260,6 +263,7 @@ function renderSettings() {
       <section class="card settings-card"><h2>外观主题</h2><div class="choice-row">
         ${['dark', 'light'].map(value => button(value === 'dark' ? '深色模式' : '浅色模式', 'theme', `md${value === theme ? ' primary' : ''}`, `${valueAttribute(value)} aria-pressed="${value === theme}"`)).join('')}
       </div></section>
+      ${window.initOrcaPrototypeV2 ? renderSmartGripSettings() : ''}
       ${renderNotificationSettings()}
       <section class="card settings-card"><h2>本地缓存管理</h2><p>清理本地预览图片缓存与临时上传文件，不影响已配对主机与对话记录。</p>
         ${button('清除本地缓存', 'clear-cache', 'danger md fill')}${cacheStatus ? `<span class="info" role="status">${cacheStatus}</span>` : ''}
@@ -268,6 +272,28 @@ function renderSettings() {
         <p>设备认证：Ed25519 Device Key / Pairing Ticket</p><p>界面引擎：HarmonyOS NEXT 原生 ArkUI 对话界面</p>
       </section>
     </div>`;
+}
+
+function loadSmartGripEnabled() {
+  try { return localStorage.getItem(smartGripStorageKey) !== 'off'; } catch { return true; }
+}
+
+function renderSmartGripSettings() {
+  const description = smartGripSupported
+    ? '识别左右手握持，把抽屉入口和新建会话按钮移到拇指一侧。关闭后固定在左侧。'
+    : '当前设备不支持握姿识别，按钮固定在左侧。';
+  return `<section class="card settings-card notification-settings" aria-labelledby="grip-settings-title">
+    <h2 id="grip-settings-title">单手操作</h2>
+    ${renderNotificationSwitch('smart-grip', '智感握姿', description, smartGripSupported && smartGripEnabled, !smartGripSupported)}
+  </section>`;
+}
+
+function toggleSmartGrip() {
+  smartGripEnabled = !smartGripEnabled;
+  try { localStorage.setItem(smartGripStorageKey, smartGripEnabled ? 'on' : 'off'); } catch { /* Keep this tab's setting. */ }
+  renderNotificationFeedback('smart-grip');
+  toast(smartGripEnabled ? '已开启智感握姿' : '已关闭智感握姿，按钮固定在左侧');
+  document.dispatchEvent(new CustomEvent('orca-smart-grip-change'));
 }
 
 function loadNotificationSettings() {
@@ -1781,6 +1807,7 @@ const actions = {
   theme: value => { setTheme(value); render({ keep: true }); },
   'task-notifications': toggleTaskNotifications,
   'background-keep-alive': toggleBackgroundKeepAlive,
+  'smart-grip': toggleSmartGrip,
   'authorize-notifications': () => requestNotificationPermission('authorize'),
   'test-notification': () => requestNotificationPermission('test'),
   'resolve-notification-permission': value => resolveNotificationPermission(value === 'allow'),

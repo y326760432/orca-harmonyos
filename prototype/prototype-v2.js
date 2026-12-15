@@ -406,6 +406,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
 
   function applyDrawerSide() {
     if (drawerOpen || drawerClosing || swipe || device.dataset.drawerSide === requestedDrawerSide) return;
+    // Wait until a page with the drawer button is visible, so the swap is seen when returning from settings.
+    if (!app.querySelector('.v2-toggle')) return;
     const before = new Map(headerSwapItems().map(item => [item, item.getBoundingClientRect().left]));
     device.dataset.drawerSide = requestedDrawerSide;
     placeHeaderActions();
@@ -743,6 +745,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     placeHeaderActions();
     if (sheet.startsWith('v2-location')) sheetTrigger = app.querySelector('[data-action="v2-location"]');
     drawDrawer();
+    applyDrawerSide();
   };
   navigate = (next, replace) => {
     if (next.hostId) hostId = next.hostId;
@@ -907,9 +910,10 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const states = ['left', 'right', 'both', 'unknown'];
     select.value = states.includes(grip) ? grip : 'unknown';
     const updateGrip = () => {
-      requestedDrawerSide = select.value === 'right' ? 'right' : 'left';
+      requestedDrawerSide = smartGripSupported && smartGripEnabled && select.value === 'right' ? 'right' : 'left';
       applyDrawerSide();
     };
+    document.addEventListener('orca-smart-grip-change', updateGrip);
     document.getElementById('v2-grip-review').hidden = false;
     document.body.classList.add('v2-grip-preview');
     select.addEventListener('change', updateGrip);
