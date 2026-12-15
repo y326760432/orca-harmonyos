@@ -1184,12 +1184,14 @@ function closeSheet() {
   delete overlay.dataset.sheet;
   if (sheet.startsWith('session-')) sessionAction = undefined;
   if (sheet === 'notification-permission') pendingNotificationPermission = undefined;
+  if (sheet === 'image') lightboxState = { attachment: null, menuOpen: false, saving: false };
   sheet = '';
   sheetTrigger?.focus({ preventScroll: true });
 }
 
 function dismissSheet() {
   if (sheet.startsWith('session-') && sessionAction?.busy) return;
+  if (sheet === 'image' && lightboxState.saving) return;
   if (sheet === 'directory') showProjectSheet();
   else if (sheet === 'notification-permission') resolveNotificationPermission(false);
   else closeSheet();
@@ -1629,11 +1631,111 @@ function handleFiles(event) {
   render({ keep: true });
 }
 
+let lightboxState = { attachment: null, menuOpen: false, saving: false, openedAt: 0 };
+let lightboxPress;
+
+function renderLightboxActionSheetMarkup() {
+  const { attachment, menuOpen, saving } = lightboxState;
+  if (!attachment || !menuOpen) return '';
+  const name = escapeHtml(attachment.name || '图片');
+  const sizeText = escapeHtml(attachment.size || '152.6 KB');
+  const saveLabel = saving ? '正在保存到相册…' : '保存到相册';
+  const saveIcon = saving
+    ? '<span class="lightbox-spinner" aria-hidden="true"></span>'
+    : '<svg class="lightbox-save-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>';
+  const fileBadgeIcon = '<svg class="lightbox-file-badge" viewBox="0 0 36 36" fill="none" aria-hidden="true"><path d="M8 5a3 3 0 0 1 3-3h10.5L30 10.5V31a3 3 0 0 1-3 3H11a3 3 0 0 1-3-3V5Z" fill="#2B8CFF"/><path d="M21.5 2v6.5a2 2 0 0 0 2 2H30" fill="#77B6FF"/><circle cx="15" cy="15.5" r="2.2" fill="#fff"/><path d="M11.5 27.5 16.5 21l3.6 4.2 2.4-2.8 3.8 5.1H11.5Z" fill="#fff"/></svg>';
+  return `<div class="lightbox-sheet-scrim" data-action="lightbox-close-menu"></div>
+    <section class="lightbox-action-sheet" role="menu" aria-label="更多操作">
+      <div class="lightbox-action-card">
+        <header class="lightbox-action-header">
+          <span class="lightbox-action-heading">更多操作</span>
+          <button type="button" class="lightbox-action-close" data-action="lightbox-close-menu" aria-label="关闭" ${saving ? 'disabled' : ''}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </header>
+        <div class="lightbox-file-info">
+          ${fileBadgeIcon}
+          <div class="lightbox-file-meta">
+            <div class="lightbox-file-name ellipsis">${name}</div>
+            <div class="lightbox-file-size">${sizeText}</div>
+          </div>
+        </div>
+        <div class="lightbox-action-group">
+          <button type="button" class="lightbox-action-btn is-primary" role="menuitem" data-action="lightbox-save-gallery" ${saving ? 'disabled' : ''}>
+            ${saveIcon}<span>${saveLabel}</span>
+          </button>
+        </div>
+      </div>
+    </section>`;
+}
+
+function updateLightboxActionSheet() {
+  const root = overlay.querySelector('.lightbox');
+  const slot = overlay.querySelector('#lightbox-menu-slot');
+  if (!root || !slot) {
+    renderLightboxSheet();
+    return;
+  }
+  root.classList.toggle('has-menu', lightboxState.menuOpen);
+  slot.innerHTML = renderLightboxActionSheetMarkup();
+}
+
+function renderLightboxSheet() {
+  const { attachment, menuOpen } = lightboxState;
+  if (!attachment) return;
+  const name = escapeHtml(attachment.name || '图片');
+  openSheet('image', `<div class="lightbox${menuOpen ? ' has-menu' : ''}">
+    <h2 id="overlay-title" hidden>图片预览</h2>
+    <header class="lightbox-topbar">
+      <span class="lightbox-title ellipsis">${name}</span>
+      ${button('✕', 'dismiss', 'icon round lightbox-close', 'aria-label="关闭图片预览"')}
+    </header>
+    <div class="lightbox-stage" data-action="lightbox-stage-tap">
+      <img class="lightbox-image" src="${escapeHtml(attachment.url)}" alt="${name}" draggable="false">
+    </div>
+    <div id="lightbox-menu-slot">${renderLightboxActionSheetMarkup()}</div>
+  </div>`);
+}
+
+function openLightboxMenu() {
+  if (sheet !== 'image' || !lightboxState.attachment || lightboxState.menuOpen) return;
+  lightboxState.menuOpen = true;
+  lightboxState.saving = false;
+  lightboxState.openedAt = Date.now();
+  updateLightboxActionSheet();
+}
+
+function closeLightboxMenu() {
+  if (sheet !== 'image' || !lightboxState.menuOpen || lightboxState.saving) return;
+  if (Date.now() - lightboxState.openedAt < 350) return;
+  lightboxState.menuOpen = false;
+  updateLightboxActionSheet();
+}
+
+function saveLightboxImageToGallery() {
+  if (sheet !== 'image' || !lightboxState.attachment || lightboxState.saving) return;
+  const targetAttachment = lightboxState.attachment;
+  lightboxState.saving = true;
+  updateLightboxActionSheet();
+  setTimeout(() => {
+    if (sheet !== 'image' || lightboxState.attachment !== targetAttachment) return;
+    lightboxState.saving = false;
+    if (params.get('saveGallery') === 'fail') {
+      updateLightboxActionSheet();
+      announce('保存失败：未获得相册写入权限，请重试');
+      return;
+    }
+    lightboxState.menuOpen = false;
+    updateLightboxActionSheet();
+    announce('已保存到相册');
+  }, 460);
+}
+
 async function openAttachment(id) {
   const attachment = attachmentsById.get(id);
   if (attachment.kind === 'image') {
-    openSheet('image', `<div class="lightbox"><h2 id="overlay-title" hidden>图片预览</h2><img data-action="dismiss" src="${escapeHtml(attachment.url)}" alt="${escapeHtml(attachment.name)}">
-      ${button('✕', 'dismiss', 'icon round', 'aria-label="关闭图片预览"')}</div>`);
+    lightboxState = { attachment, menuOpen: false, saving: false, openedAt: 0 };
+    renderLightboxSheet();
   } else if (attachment.fileId) actions['open-file'](attachment.fileId);
   else if (attachment.localFile) {
     const target = route;
@@ -1828,6 +1930,12 @@ const actions = {
     render({ keep: true });
   },
   'open-attachment': openAttachment,
+  'lightbox-stage-tap': () => {
+    if (lightboxState.menuOpen) closeLightboxMenu();
+    else dismissSheet();
+  },
+  'lightbox-close-menu': closeLightboxMenu,
+  'lightbox-save-gallery': saveLightboxImageToGallery,
   'open-file': fileId => navigate({ page: 'preview', hostId: route.hostId, sessionId: route.sessionId, fileId }),
   'retry-inline-svg': key => {
     if (!Object.hasOwn(inlineSvgStates, key)) return;
@@ -1930,7 +2038,29 @@ overlay.addEventListener('click', event => {
 });
 overlay.addEventListener('cancel', event => {
   event.preventDefault();
+  if (sheet === 'image' && lightboxState.menuOpen) {
+    closeLightboxMenu();
+    return;
+  }
   dismissSheet();
+});
+overlay.addEventListener('pointerdown', event => {
+  if (sheet !== 'image' || lightboxState.menuOpen) return;
+  const stage = event.target.closest('.lightbox-stage');
+  if (!stage || event.button !== 0 || !event.isPrimary) return;
+  const timer = setTimeout(() => {
+    if (sheet !== 'image' || lightboxState.menuOpen) return;
+    suppressLongPressClick = true;
+    openLightboxMenu();
+  }, 450);
+  lightboxPress = { timer, id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+overlay.addEventListener('contextmenu', event => {
+  if (sheet !== 'image') return;
+  if (event.target.closest('.lightbox-stage')) {
+    event.preventDefault();
+    openLightboxMenu();
+  }
 });
 app.addEventListener('toggle', event => {
   const key = event.target.dataset.detail;
@@ -1964,14 +2094,21 @@ function endSessionPress(event) {
   sessionPress = undefined;
 }
 
+function endLightboxPress(event) {
+  if (lightboxPress?.id !== event.pointerId) return;
+  clearTimeout(lightboxPress.timer);
+  lightboxPress = undefined;
+}
+
 document.addEventListener('pointerdown', () => { suppressLongPressClick = false; }, true);
 document.addEventListener('keydown', () => { suppressLongPressClick = false; }, true);
 document.addEventListener('pointermove', event => {
   updateVoiceHold(event);
   if (sessionPress?.id === event.pointerId && Math.hypot(event.clientX - sessionPress.x, event.clientY - sessionPress.y) > 10) endSessionPress(event);
+  if (lightboxPress?.id === event.pointerId && Math.hypot(event.clientX - lightboxPress.x, event.clientY - lightboxPress.y) > 10) endLightboxPress(event);
 });
-document.addEventListener('pointerup', event => { finishVoiceHold(event, false); endSessionPress(event); });
-document.addEventListener('pointercancel', event => { finishVoiceHold(event, true); endSessionPress(event); });
+document.addEventListener('pointerup', event => { finishVoiceHold(event, false); endSessionPress(event); endLightboxPress(event); });
+document.addEventListener('pointercancel', event => { finishVoiceHold(event, true); endSessionPress(event); endLightboxPress(event); });
 app.addEventListener('contextmenu', event => {
   if (event.target.closest('.session') || event.target.closest('#voice-hold-btn')) event.preventDefault();
 });

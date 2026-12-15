@@ -182,9 +182,13 @@ struct NativeChatPage {
   @State visualCacheRevision: number = 0;
   @State fullScreenImageUri: string = '';
   @State fullScreenImageTitle: string = '';
+  @State fullScreenImageSizeText: string = '';
   @State fullScreenImageRawUrl: string = '';
   @State fullScreenImageLoading: boolean = false;
   @State fullScreenImageError: string = '';
+  @State showLightboxActionSheet: boolean = false;
+  @State savingLightboxImage: boolean = false;
+  private lightboxLongPressOpenedAt: number = 0;
   @State lightboxScale: number = 1;
   @State lightboxOffsetX: number = 0;
   @State lightboxOffsetY: number = 0;
@@ -485,6 +489,12 @@ struct NativeChatPage {
 
   onBackPress(): boolean {
     if (this.isImageLightboxOpen()) {
+      if (this.showLightboxActionSheet) {
+        if (!this.savingLightboxImage) {
+          this.showLightboxActionSheet = false;
+        }
+        return true;
+      }
       this.closeImageViewer();
       return true;
     }
@@ -4377,8 +4387,14 @@ struct NativeChatPage {
   }
 
   private closeImageViewer(): void {
+    if (this.savingLightboxImage) {
+      return;
+    }
+    this.showLightboxActionSheet = false;
+    this.savingLightboxImage = false;
     this.fullScreenImageUri = '';
     this.fullScreenImageTitle = '';
+    this.fullScreenImageSizeText = '';
     this.fullScreenImageRawUrl = '';
     this.fullScreenImageLoading = false;
     this.fullScreenImageError = '';
@@ -4387,7 +4403,35 @@ struct NativeChatPage {
     this.lightboxOffsetY = 0;
   }
 
+  private async saveCurrentLightboxImage(): Promise<void> {
+    if (this.savingLightboxImage || this.fullScreenImageUri.length === 0) {
+      return;
+    }
+    const targetUri = this.fullScreenImageUri;
+    const targetTitle = this.fullScreenImageTitle;
+    this.savingLightboxImage = true;
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      await ImagePreviewCache.saveImageToGallery(ctx, targetUri, targetTitle);
+      this.showLightboxActionSheet = false;
+      this.showToast('已保存到相册');
+    } catch (e) {
+      const msg = (e as Error)?.message || '未知错误';
+      this.showToast(`保存失败：${msg}`);
+    } finally {
+      this.savingLightboxImage = false;
+    }
+  }
+
+  private updateLightboxImageSize(uri: string): void {
+    const bytes = ImagePreviewCache.getImageFileSizeBytes(uri);
+    this.fullScreenImageSizeText = bytes > 0 ? formatFileSize(bytes) : '';
+  }
+
   private openImageViewer(rawUrl: string, resolvedUri: string, title: string): void {
+    this.showLightboxActionSheet = false;
+    this.savingLightboxImage = false;
+    this.fullScreenImageSizeText = '';
     this.lightboxScale = 1;
     this.lightboxOffsetX = 0;
     this.lightboxOffsetY = 0;
@@ -4402,6 +4446,7 @@ struct NativeChatPage {
     if (normalizedResolved.length > 0) {
       this.fullScreenImageLoading = false;
       this.fullScreenImageUri = normalizedResolved;
+      this.updateLightboxImageSize(normalizedResolved);
       return;
     }
 
@@ -4410,6 +4455,7 @@ struct NativeChatPage {
     if (cached.length > 0) {
       this.fullScreenImageLoading = false;
       this.fullScreenImageUri = cached;
+      this.updateLightboxImageSize(cached);
       return;
     }
 
@@ -4431,6 +4477,7 @@ struct NativeChatPage {
         this.fullScreenImageLoading = false;
         if (uri.length > 0) {
           this.fullScreenImageUri = uri;
+          this.updateLightboxImageSize(uri);
           this.applyResolvedImageUri(reqUrl, uri);
           this.imageCacheRevision += 1;
         } else {
@@ -8940,7 +8987,13 @@ struct NativeChatPage {
             .height('100%')
             .backgroundColor('#F2060A12')
             .onClick(() => {
-              this.closeImageViewer();
+              if (this.showLightboxActionSheet) {
+                if (!this.savingLightboxImage) {
+                  this.showLightboxActionSheet = false;
+                }
+              } else {
+                this.closeImageViewer();
+              }
             })
 
           if (this.fullScreenImageLoading) {
@@ -9008,22 +9061,45 @@ struct NativeChatPage {
             .clip(true)
             .gesture(
               GestureGroup(GestureMode.Parallel,
-                TapGesture({ count: 2 })
-                  .onAction(() => {
-                    if (this.lightboxScale > 1.15) {
-                      this.lightboxScale = 1;
-                      this.lightboxOffsetX = 0;
-                      this.lightboxOffsetY = 0;
-                    } else {
-                      this.lightboxScale = 2.2;
-                    }
-                  }),
-                TapGesture({ count: 1 })
-                  .onAction(() => {
-                    if (this.lightboxScale <= 1.05) {
-                      this.closeImageViewer();
-                    }
-                  }),
+                GestureGroup(GestureMode.Exclusive,
+                  LongPressGesture({ repeat: false, duration: 450 })
+                    .onAction(() => {
+                      if (
+                        this.fullScreenImageUri.length > 0 &&
+                        !this.fullScreenImageLoading &&
+                        this.fullScreenImageError.length === 0
+                      ) {
+                        this.lightboxLongPressOpenedAt = Date.now();
+                        this.showLightboxActionSheet = true;
+                      }
+                    }),
+                  TapGesture({ count: 2 })
+                    .onAction(() => {
+                      if (this.showLightboxActionSheet) {
+                        return;
+                      }
+                      if (this.lightboxScale > 1.15) {
+                        this.lightboxScale = 1;
+                        this.lightboxOffsetX = 0;
+                        this.lightboxOffsetY = 0;
+                      } else {
+                        this.lightboxScale = 2.2;
+                      }
+                    }),
+                  TapGesture({ count: 1 })
+                    .onAction(() => {
+                      if (Date.now() - this.lightboxLongPressOpenedAt < 450) {
+                        return;
+                      }
+                      if (this.showLightboxActionSheet) {
+                        if (!this.savingLightboxImage) {
+                          this.showLightboxActionSheet = false;
+                        }
+                      } else if (this.lightboxScale <= 1.05) {
+                        this.closeImageViewer();
+                      }
+                    })
+                ),
                 PinchGesture({ fingers: 2 })
                   .onActionStart(() => {
                     this.lightboxPinchStartScale = this.lightboxScale;
@@ -9103,6 +9179,145 @@ struct NativeChatPage {
             colors: [['#99000000', 0.0], ['#00000000', 1.0]]
           })
           .alignItems(VerticalAlign.Center)
+
+          // Long-Press Bottom Action Sheet (WorkBuddy-style adaptive light/dark sheet + HarmonyOS SaveButton)
+          if (this.showLightboxActionSheet) {
+            Stack({ alignContent: Alignment.Bottom }) {
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor('#6B000000')
+                .onClick(() => {
+                  if (Date.now() - this.lightboxLongPressOpenedAt < 450) {
+                    return;
+                  }
+                  if (!this.savingLightboxImage) {
+                    this.showLightboxActionSheet = false;
+                  }
+                })
+
+              Column({ space: 18 }) {
+                // Header: "更多操作" + top-right X close icon
+                Row({ space: 10 }) {
+                  Text('更多操作')
+                    .fontSize(17)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.theme().isDark ? '#FFF2F6FC' : '#FF181C24')
+                    .layoutWeight(1)
+
+                  Button({ type: ButtonType.Circle }) {
+                    SymbolGlyph($r('sys.symbol.xmark'))
+                      .fontSize(16)
+                      .fontColor([this.theme().isDark ? '#FFB2BDD0' : '#FF5A6475'])
+                  }
+                  .width(34)
+                  .height(34)
+                  .backgroundColor(Color.Transparent)
+                  .enabled(!this.savingLightboxImage)
+                  .onClick(() => {
+                    this.showLightboxActionSheet = false;
+                  })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                // File info row: blue image icon + filename + file size
+                Row({ space: 13 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    SymbolGlyph($r('sys.symbol.picture'))
+                      .fontSize(21)
+                      .fontColor(['#FFFFFFFF'])
+                  }
+                  .width(40)
+                  .height(40)
+                  .borderRadius(10)
+                  .backgroundColor('#FF2B8CFF')
+
+                  Column({ space: 3 }) {
+                    Text(this.fullScreenImageTitle.length > 0 ? this.fullScreenImageTitle : '图片')
+                      .fontSize(16)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().isDark ? '#FFF2F6FC' : '#FF181C24')
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+
+                    Text(this.fullScreenImageSizeText.length > 0 ? this.fullScreenImageSizeText : '图片文件')
+                      .fontSize(13)
+                      .fontColor(this.theme().isDark ? '#FF909BB0' : '#FF8A94A6')
+                      .maxLines(1)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                // Elevated action card: Save to Gallery via HarmonyOS system SaveButton
+                Column() {
+                  if (this.savingLightboxImage) {
+                    Row({ space: 10 }) {
+                      LoadingProgress()
+                        .width(18)
+                        .height(18)
+                        .color(this.theme().isDark ? '#FFFFFFFF' : '#FF181C24')
+                      Text('正在保存到相册...')
+                        .fontSize(16)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.theme().isDark ? '#FFD0D8E8' : '#FF5A6475')
+                    }
+                    .width('100%')
+                    .height(56)
+                    .padding({ left: 18, right: 18 })
+                    .justifyContent(FlexAlign.Start)
+                    .alignItems(VerticalAlign.Center)
+                  } else {
+                    SaveButton({
+                      icon: SaveIconStyle.LINES,
+                      text: SaveDescription.SAVE_TO_GALLERY,
+                      buttonType: ButtonType.Normal
+                    })
+                      .width('100%')
+                      .height(56)
+                      .fontSize(16)
+                      .iconSize(19)
+                      .fontColor(this.theme().isDark ? '#FFFFFFFF' : '#FF181C24')
+                      .iconColor(this.theme().isDark ? '#FFFFFFFF' : '#FF181C24')
+                      .backgroundColor(this.theme().isDark ? '#FF262D3D' : '#FFFFFFFF')
+                      .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
+                        if (result === SaveButtonOnClickResult.SUCCESS) {
+                          this.saveCurrentLightboxImage();
+                        } else if (result === SaveButtonOnClickResult.TEMPORARY_AUTHORIZATION_FAILED) {
+                          this.showToast('保存失败：未获得相册临时授权，请重试');
+                        }
+                      })
+                  }
+                }
+                .width('100%')
+                .backgroundColor(this.theme().isDark ? '#FF262D3D' : '#FFFFFFFF')
+                .borderRadius(16)
+                .clip(true)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 288 })
+              .padding({
+                left: 18,
+                right: 18,
+                top: 18,
+                bottom: Math.max(48, this.navBarHeightVp + 36)
+              })
+              .backgroundColor(this.theme().isDark ? '#FF1B202C' : '#FFF5F6F8')
+              .borderRadius({ topLeft: 24, topRight: 24 })
+              .shadow({
+                radius: 28,
+                color: '#38000000',
+                offsetX: 0,
+                offsetY: -8
+              })
+            }
+            .width('100%')
+            .height('100%')
+          }
         }
         .width('100%')
         .height('100%')

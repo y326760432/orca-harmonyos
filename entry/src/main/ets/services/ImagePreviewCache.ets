@@ -1,5 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
 import { fromBase64, sha256, toHex, utf8Encode } from '../transport/crypto/CryptoPrimitives';
@@ -605,5 +607,165 @@ export class ImagePreviewCache {
     }
 
     return ImagePreviewCache.decodeAndWriteBase64(context, normalizedPath, payload.rawContent, payload.mimeType);
+  }
+
+  /**
+   * Returns the byte length of a locally cached image URI or Data URI (0 if unavailable).
+   */
+  static getImageFileSizeBytes(imageUri: string): number {
+    const trimmed = (imageUri || '').trim();
+    if (trimmed.length === 0) {
+      return 0;
+    }
+    if (trimmed.startsWith('data:image/')) {
+      const commaIdx = trimmed.indexOf(',');
+      if (commaIdx < 0) {
+        return 0;
+      }
+      const b64 = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
+      const pad = b64.endsWith('==') ? 2 : (b64.endsWith('=') ? 1 : 0);
+      return Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+    }
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return 0;
+    }
+    try {
+      let openTarget = trimmed;
+      if (openTarget.startsWith('file:///')) {
+        openTarget = safeDecodeUri(openTarget.slice(7));
+      }
+      if (openTarget.startsWith('/') && fs.accessSync(openTarget)) {
+        const stat = fs.statSync(openTarget);
+        return stat.size > 0 ? stat.size : 0;
+      }
+      const f = fs.openSync(openTarget, fs.OpenMode.READ_ONLY);
+      try {
+        const stat = fs.statSync(f.fd);
+        return stat.size > 0 ? stat.size : 0;
+      } finally {
+        fs.closeSync(f.fd);
+      }
+    } catch {
+      return 0;
+    }
+  }
+
+  private static detectImageExtension(bytes: Uint8Array, hintName: string): string {
+    if (bytes.length >= 4) {
+      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) {
+        return 'png';
+      }
+      if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+        return 'jpg';
+      }
+      if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+        return 'gif';
+      }
+      if (
+        bytes.length >= 12 &&
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+      ) {
+        return 'webp';
+      }
+      if (bytes[0] === 0x42 && bytes[1] === 0x4D) {
+        return 'bmp';
+      }
+    }
+    const clean = (hintName || '').toLowerCase().split('#')[0].split('?')[0];
+    if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) {
+      return 'jpg';
+    }
+    if (clean.endsWith('.webp')) {
+      return 'webp';
+    }
+    if (clean.endsWith('.gif')) {
+      return 'gif';
+    }
+    if (clean.endsWith('.bmp')) {
+      return 'bmp';
+    }
+    if (clean.endsWith('.heic') || clean.endsWith('.heif')) {
+      return 'heic';
+    }
+    return 'png';
+  }
+
+  private static async readImageBytesFromUri(imageUri: string): Promise<Uint8Array> {
+    const trimmed = (imageUri || '').trim();
+    if (trimmed.length === 0) {
+      throw new Error('图片地址为空');
+    }
+    if (trimmed.startsWith('data:image/')) {
+      const commaIdx = trimmed.indexOf(',');
+      if (commaIdx < 0) {
+        throw new Error('无效的 Data URI 图片');
+      }
+      const b64 = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
+      const bytes = fromBase64(b64);
+      if (bytes.length === 0) {
+        throw new Error('图片解码为空');
+      }
+      return bytes;
+    }
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const req = http.createHttp();
+      try {
+        const resp = await req.request(trimmed, {
+          method: http.RequestMethod.GET,
+          expectDataType: http.HttpDataType.ARRAY_BUFFER,
+          connectTimeout: 15000,
+          readTimeout: 20000
+        });
+        if (resp.responseCode < 200 || resp.responseCode >= 300 || !(resp.result instanceof ArrayBuffer)) {
+          throw new Error(`下载图片失败 (${resp.responseCode})`);
+        }
+        return new Uint8Array(resp.result as ArrayBuffer);
+      } finally {
+        req.destroy();
+      }
+    }
+
+    // Local file URI (`file:///data/...` or `file://media/...`) or direct sandbox path
+    let openTarget = trimmed;
+    if (openTarget.startsWith('file:///')) {
+      openTarget = safeDecodeUri(openTarget.slice(7));
+    }
+    const srcFile = fs.openSync(openTarget, fs.OpenMode.READ_ONLY);
+    try {
+      const stat = fs.statSync(srcFile.fd);
+      if (stat.size <= 0) {
+        throw new Error('图片文件为空');
+      }
+      const buf = new ArrayBuffer(stat.size);
+      fs.readSync(srcFile.fd, buf);
+      return new Uint8Array(buf);
+    } finally {
+      fs.closeSync(srcFile.fd);
+    }
+  }
+
+  /**
+   * Saves a previewed image URI (local cache file, Data URI, or HTTP URL) into the HarmonyOS system Gallery.
+   * Must be invoked right after the system `SaveButton` grants temporary media-library write authorization.
+   */
+  static async saveImageToGallery(
+    context: common.UIAbilityContext,
+    imageUri: string,
+    suggestedTitle: string = ''
+  ): Promise<string> {
+    const bytes = await ImagePreviewCache.readImageBytesFromUri(imageUri);
+    const ext = ImagePreviewCache.detectImageExtension(bytes, suggestedTitle || imageUri);
+    const helper = photoAccessHelper.getPhotoAccessHelper(context);
+    const assetUri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, ext);
+    const dstFile = fs.openSync(assetUri, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+    try {
+      const outBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      fs.writeSync(dstFile.fd, outBuf);
+    } finally {
+      fs.closeSync(dstFile.fd);
+    }
+    hilog.info(0xFF00, 'OrcaImg', 'Saved image to gallery: ext=%{public}s bytes=%{public}d', ext, bytes.length);
+    return assetUri;
   }
 }
