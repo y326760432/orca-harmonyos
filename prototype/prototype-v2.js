@@ -193,9 +193,12 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const isCurrent = route.page === 'chat' && route.sessionId === id;
     const isDoneUnread = session.status !== 'working' && session.status !== 'attention' && session.status !== 'error' && Boolean(session.unread);
     const statusBadge = renderSessionStatusBadge(session);
+    const pinBadge = session.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : '';
+    const agentBadge = renderSessionAgent(session.agent);
+    const trailing = `${statusBadge}${pinBadge}${agentBadge}`;
     return `<button class="v2-entry${isDoneUnread ? ' is-unread' : ''}" type="button" data-action="open-session" data-kind="session" ${valueAttribute(id)} aria-current="${isCurrent}" aria-keyshortcuts="Shift+F10">
-      ${statusBadge}<span class="grow ellipsis">${escapeHtml(session.title)}</span>${renderSessionAgent(session.agent)}
-      ${session.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : ''}</button>`;
+      <span class="grow ellipsis v2-sess-title">${escapeHtml(session.title)}</span>
+      ${trailing ? `<span class="v2-sess-trailing">${trailing}</span>` : ''}</button>`;
   }
 
   function groupRow(group, workspace) {

@@ -28,21 +28,41 @@ export default class EntryAbility extends UIAbility {
     if (target === 'chat' || target === 'host') {
       const hostId = this.readWantParamStr(params, 'hostId');
       if (hostId.length > 0) {
+        const sessionId = this.readWantParamStr(params, 'sessionId');
+        const terminalHandle = this.readWantParamStr(params, 'terminalHandle');
+        const tabId = this.readWantParamStr(params, 'tabId');
+        const rawKind = this.readWantParamStr(params, 'kind');
+        const kind: 'agent-chat' | 'terminal' =
+          rawKind === 'terminal' || (sessionId.length === 0 && terminalHandle.length > 0) ? 'terminal' : 'agent-chat';
         const routeParams: NativeChatRouteParams = {
           hostId,
-          kind: 'agent-chat',
-          title: this.readWantParamStr(params, 'sessionTitle') || 'Agent 对话',
+          kind,
+          title: this.readWantParamStr(params, 'sessionTitle') || (kind === 'terminal' ? '终端会话' : 'Agent 对话'),
           worktreeId: this.readWantParamStr(params, 'worktreeId'),
           worktreeSelector: this.readWantParamStr(params, 'worktreeSelector'),
           worktreeName: this.readWantParamStr(params, 'worktreeName'),
           worktreePath: this.readWantParamStr(params, 'worktreePath'),
           repoName: this.readWantParamStr(params, 'repoName'),
-          sessionId: this.readWantParamStr(params, 'sessionId'),
-          terminalHandle: '',
-          tabId: '',
+          sessionId,
+          terminalHandle,
+          tabId,
           agent: this.readWantParamStr(params, 'agent') || 'Agent'
         };
-        AppStorage.setOrCreate('pendingNotificationChatJson', JSON.stringify(routeParams));
+        const wrapped: Record<string, Object> = {
+          'params': routeParams as Object,
+          'nonce': Date.now()
+        };
+        hilog.info(
+          0xFF00,
+          'OrcaNotify',
+          'Notification tap want: target=%{public}s host=%{public}s session=%{public}s term=%{public}s title=%{public}s',
+          target,
+          hostId,
+          sessionId,
+          terminalHandle,
+          routeParams.title
+        );
+        AppStorage.setOrCreate('pendingNotificationChatJson', JSON.stringify(wrapped));
       }
     }
   }

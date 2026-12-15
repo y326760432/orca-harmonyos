@@ -15,6 +15,9 @@ export interface LocalAgentNotificationPayload {
   body: string;
   hostId: string;
   sessionId: string;
+  terminalHandle?: string;
+  tabId?: string;
+  kind?: 'agent-chat' | 'terminal';
   sessionTitle: string;
   agent: string;
   worktreeId: string;
@@ -222,10 +225,15 @@ export class LocalNotificationService {
 
   private async buildChatWantAgent(payload: LocalAgentNotificationPayload, reqCode: number): Promise<WantAgent | undefined> {
     try {
+      const termHandle = payload.terminalHandle ?? '';
+      const hasExplicitSession = payload.sessionId.length > 0 || termHandle.length > 0;
       const params: Record<string, Object> = {
-        'orcaNotifyTarget': payload.sessionId.length > 0 ? 'chat' : 'host',
+        'orcaNotifyTarget': hasExplicitSession ? 'chat' : 'host',
         'hostId': payload.hostId,
+        'kind': payload.kind ?? (payload.sessionId.length === 0 && termHandle.length > 0 ? 'terminal' : 'agent-chat'),
         'sessionId': payload.sessionId,
+        'terminalHandle': termHandle,
+        'tabId': payload.tabId ?? '',
         'sessionTitle': payload.sessionTitle,
         'agent': payload.agent,
         'worktreeId': payload.worktreeId,
@@ -335,14 +343,17 @@ export class LocalNotificationService {
     }
     AppStorage.setOrCreate('pendingNotificationChatJson', '');
     try {
-      const params = JSON.parse(raw) as NativeChatRouteParams;
+      const parsedObj = JSON.parse(raw) as Record<string, Object>;
+      const params: NativeChatRouteParams = (parsedObj && parsedObj['params'] && typeof parsedObj['params'] === 'object')
+        ? (parsedObj['params'] as NativeChatRouteParams)
+        : (parsedObj as Object as NativeChatRouteParams);
       if (!params || !params.hostId || params.hostId.length === 0) {
         return false;
       }
       if (params.sessionId.length > 0 && params.sessionId === currentSessionId) {
         return true;
       }
-      if (params.sessionId.length > 0) {
+      if (params.sessionId.length > 0 || (params.terminalHandle && params.terminalHandle.length > 0)) {
         router.pushUrl({
           url: 'pages/NativeChatPage',
           params

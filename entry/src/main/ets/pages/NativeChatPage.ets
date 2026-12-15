@@ -47,6 +47,15 @@ interface CachedWorkspaceSnapshot {
   totalSessions: number;
 }
 
+interface OutboundSendJob {
+  optimisticId: string;
+  text: string;
+  attachments: PendingLocalAttachment[];
+  initialChips: ChatAttachmentChip[];
+  sessionKind: 'agent-chat' | 'terminal';
+  generation: number;
+}
+
 @Entry
 @Component
 struct NativeChatPage {
@@ -176,6 +185,7 @@ struct NativeChatPage {
   private listScroller: Scroller = new Scroller();
   private rawScroller: Scroller = new Scroller();
   private v2NavStack: NavPathStack = new NavPathStack();
+  private drawerNavStack: NavPathStack = new NavPathStack();
   private rpcClient: OrcaRpcClient | null = null;
   private activeSubId: string = '';
   private connListener: ConnectionListener | null = null;
@@ -185,6 +195,12 @@ struct NativeChatPage {
   private rawAgentItems: Map<string, NativeChatItem> = new Map();
   private questionSelectedOptions: Map<string, string[]> = new Map();
   private questionOtherText: Map<string, string> = new Map();
+  private outboundSendQueue: OutboundSendJob[] = [];
+  private outboundQueueRunning: boolean = false;
+  private outboundJobSeq: number = 0;
+  private chatSendGeneration: number = 0;
+  private inFlightOptimisticIds: Set<string> = new Set();
+  private explicitSessionInFlight: boolean = false;
 
   // V2 Workspace & Drawer internal caches
   private v2RawWorkspaceGroups: NativeWorkspaceGroup[] = [];
@@ -219,16 +235,19 @@ struct NativeChatPage {
     this.setupKeyboardResize();
     this.v2Hosts = HostStore.getInstance().getHosts();
 
-    const params = router.getParams() as NativeChatRouteParams | undefined;
-    if (params && params.hostId && params.hostId.length > 0 && (params.sessionId.length > 0 || params.terminalHandle.length > 0)) {
-      // Opened directly with explicit chat params (e.g. legacy entry or direct jump)
-      this.openFromExplicitRouteParams(params);
-    } else {
-      // V2 Home: open directly into the active/selected host's most recently updated session
-      this.bootV2Home();
+    // Prioritize pending notification tap BEFORE bootV2Home so cold-start from notification
+    // lands directly on the notification's target session instead of v2RecentSessions[0].
+    if (!this.consumeV2NotificationNavigation()) {
+      const params = router.getParams() as NativeChatRouteParams | undefined;
+      if (params && params.hostId && params.hostId.length > 0 && (params.sessionId.length > 0 || params.terminalHandle.length > 0)) {
+        // Opened directly with explicit chat params (e.g. legacy entry or direct jump)
+        this.openFromExplicitRouteParams(params);
+      } else {
+        // V2 Home: open directly into the active/selected host's most recently updated session
+        this.bootV2Home();
+      }
     }
     this.consumePendingPairUriIfNeeded();
-    this.consumeV2NotificationNavigation();
   }
 
   aboutToDisappear(): void {
@@ -257,9 +276,17 @@ struct NativeChatPage {
       this.bootV2Home();
       return;
     }
+    if (this.explicitSessionInFlight) {
+      return;
+    }
     const activeRpc = HostSessionManager.getInstance().getActiveRpc(this.hostId);
     if (activeRpc !== null && activeRpc !== this.rpcClient) {
-      this.selectAndConnectHost(this.hostId, this.isDraftSession);
+      this.selectAndConnectHost(
+        this.hostId,
+        this.isDraftSession,
+        this.isDraftSession ? '' : this.sessionId,
+        this.isDraftSession ? '' : this.terminalHandle
+      );
       return;
     }
     if (this.rpcClient) {
@@ -327,32 +354,101 @@ struct NativeChatPage {
     return true;
   }
 
+  private parseNotificationRouteParams(raw: string): NativeChatRouteParams | null {
+    try {
+      const parsedObj = JSON.parse(raw) as Record<string, Object>;
+      if (!parsedObj || typeof parsedObj !== 'object') {
+        return null;
+      }
+      if (parsedObj['params'] && typeof parsedObj['params'] === 'object') {
+        return parsedObj['params'] as NativeChatRouteParams;
+      }
+      return parsedObj as Object as NativeChatRouteParams;
+    } catch {
+      return null;
+    }
+  }
+
+  private findSessionInLoadedGroups(sessionId: string, terminalHandle: string, titleHint: string = '', worktreeIdHint: string = ''): NativeSessionSummary | null {
+    if (sessionId.length > 0) {
+      for (let i = 0; i < this.v2RecentSessions.length; i++) {
+        if (this.v2RecentSessions[i].sessionId === sessionId) {
+          return this.v2RecentSessions[i];
+        }
+      }
+      for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+        const list = this.v2RawWorkspaceGroups[i].sessions;
+        for (let j = 0; j < list.length; j++) {
+          if (list[j].sessionId === sessionId) {
+            return list[j];
+          }
+        }
+      }
+    }
+    if (terminalHandle.length > 0) {
+      for (let i = 0; i < this.v2RecentSessions.length; i++) {
+        if (this.v2RecentSessions[i].terminalHandle === terminalHandle) {
+          return this.v2RecentSessions[i];
+        }
+      }
+      for (let i = 0; i < this.v2RawWorkspaceGroups.length; i++) {
+        const list = this.v2RawWorkspaceGroups[i].sessions;
+        for (let j = 0; j < list.length; j++) {
+          if (list[j].terminalHandle === terminalHandle) {
+            return list[j];
+          }
+        }
+      }
+    }
+    const cleanTitle = titleHint.trim().toLowerCase();
+    if (cleanTitle.length > 0) {
+      for (let i = 0; i < this.v2RecentSessions.length; i++) {
+        const s = this.v2RecentSessions[i];
+        const sTitle = s.title.trim().toLowerCase();
+        if (sTitle.length === 0) {
+          continue;
+        }
+        const titleOk = cleanTitle === sTitle || cleanTitle.includes(sTitle);
+        const wtOk = worktreeIdHint.length === 0 || s.worktreeId === worktreeIdHint;
+        if (titleOk && wtOk) {
+          return s;
+        }
+      }
+    }
+    return null;
+  }
+
   private consumeV2NotificationNavigation(): boolean {
     const raw = this.pendingNotificationChatJson;
     if (!raw || raw.length === 0) {
       return false;
     }
     this.pendingNotificationChatJson = '';
-    try {
-      const params = JSON.parse(raw) as NativeChatRouteParams;
-      if (!params || !params.hostId || params.hostId.length === 0) {
-        return false;
-      }
-      if (params.sessionId.length > 0 && params.sessionId === this.sessionId && !this.isDraftSession && params.hostId === this.hostId) {
-        return true;
-      }
-      this.closeDrawerAnimated(true);
-      this.showTaskSettingsSheet = false;
-      this.showHostPickerSheet = false;
-      if (params.sessionId.length > 0) {
-        this.openFromExplicitRouteParams(params);
-      } else {
-        this.selectAndConnectHost(params.hostId, false);
-      }
-      return true;
-    } catch {
+    const params = this.parseNotificationRouteParams(raw);
+    if (!params || !params.hostId || params.hostId.length === 0) {
       return false;
     }
+    const hasExplicitSession = (params.sessionId && params.sessionId.length > 0) ||
+      (params.terminalHandle && params.terminalHandle.length > 0);
+    if (
+      hasExplicitSession &&
+      params.hostId === this.hostId &&
+      !this.isDraftSession &&
+      ((params.sessionId.length > 0 && params.sessionId === this.sessionId) ||
+        (params.terminalHandle.length > 0 && params.terminalHandle === this.terminalHandle))
+    ) {
+      return true;
+    }
+    this.closeDrawerAnimated(true);
+    this.showTaskSettingsSheet = false;
+    this.showHostPickerSheet = false;
+    if (hasExplicitSession) {
+      this.openFromExplicitRouteParams(params);
+    } else {
+      // Fallback when remote notification omitted explicit sessionId: try resolving by title/worktreeId after connect
+      this.selectAndConnectHost(params.hostId, false, '', '', params.title || '', params.worktreeId || '');
+    }
+    return true;
   }
 
   onBackPress(): boolean {
@@ -546,6 +642,11 @@ struct NativeChatPage {
   }
 
   private openFromExplicitRouteParams(params: NativeChatRouteParams): void {
+    const sameHostConnected =
+      this.hostId === params.hostId &&
+      this.rpcClient !== null &&
+      this.rpcClient.getSnapshot().state === 'connected';
+
     this.hostId = params.hostId;
     const hostRec = HostStore.getInstance().getHostById(params.hostId);
     this.v2HostName = hostRec ? hostRec.name : 'Orca';
@@ -555,9 +656,79 @@ struct NativeChatPage {
     V2DrawerStore.getInstance().setLastSelectedHostId(params.hostId);
     this.isDraftSession = false;
     this.v2HomeState = 'chat';
-    this.applySessionParams(params);
-    this.hydrateV2CachedSnapshot(params.hostId);
-    this.connectHostAndOpenExplicit(params);
+
+    if (!sameHostConnected) {
+      this.hydrateV2CachedSnapshot(params.hostId);
+    }
+
+    // Enrich route params with cached/live session metadata when available
+    const matched = this.findSessionInLoadedGroups(
+      params.sessionId || '',
+      params.terminalHandle || '',
+      params.title || '',
+      params.worktreeId || ''
+    );
+
+    if (sameHostConnected && matched) {
+      // Fast-path in-place switch on already-connected host (zero subscription churn, zero race with onPageShow)
+      this.openSessionInPlace(matched);
+      this.refreshV2Workspaces(true);
+      return;
+    }
+
+    const enriched: NativeChatRouteParams = matched
+      ? {
+          hostId: params.hostId,
+          kind: matched.kind,
+          title: matched.title || params.title,
+          worktreeId: matched.worktreeId || params.worktreeId,
+          worktreeSelector: matched.worktreeSelector || params.worktreeSelector,
+          worktreeName: matched.worktreeName || params.worktreeName,
+          worktreePath: matched.worktreePath || params.worktreePath,
+          repoName: matched.repoName || params.repoName,
+          sessionId: matched.sessionId || params.sessionId,
+          terminalHandle: matched.terminalHandle || params.terminalHandle,
+          tabId: matched.tabId || params.tabId,
+          agent: matched.agent || params.agent
+        }
+      : params;
+
+    this.chatSendGeneration += 1;
+    this.outboundSendQueue = [];
+    this.inFlightOptimisticIds.clear();
+    this.sendStatusHint = '';
+    this.isSending = false;
+    this.messages = [];
+    this.rawAgentItems.clear();
+    this.expandedCardIds = [];
+    this.hasOlder = false;
+    this.oldestCursor = null;
+    this.terminalRawMode = false;
+    this.terminalRawText = '';
+    this.availableModels = [];
+    this.currentModelId = '';
+    this.currentModelLabel = '默认模型';
+    this.applySessionParams(enriched);
+
+    if (sameHostConnected && this.rpcClient) {
+      this.teardownSubscriptions();
+      this.clearTerminalFlushTimer();
+      this.phase = 'loading';
+      this.errorMessage = '';
+      if (this.activeSessionKey.length > 0) {
+        this.markV2SessionReadLocally(this.activeSessionKey);
+      }
+      const pk = this.sessionId.length > 0 ? `agent-session:${this.sessionId}` : this.terminalHandle;
+      if (pk.length > 0) {
+        OrcaNativeService.setSessionsRead(this.rpcClient, [pk], true, Date.now()).catch(() => {});
+      }
+      LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
+      this.startActiveSessionStream(this.rpcClient);
+      this.refreshV2Workspaces(true);
+      return;
+    }
+
+    this.connectHostAndOpenExplicit(enriched);
   }
 
   private applySessionParams(params: NativeChatRouteParams): void {
@@ -581,8 +752,10 @@ struct NativeChatPage {
 
   private async connectHostAndOpenExplicit(params: NativeChatRouteParams): Promise<void> {
     const loadToken = ++this.v2HostLoadToken;
+    this.explicitSessionInFlight = true;
     this.teardownHostWorkspaceSubscriptions();
     this.teardownSubscriptions();
+    this.clearTerminalFlushTimer();
     this.phase = 'loading';
     this.errorMessage = '';
     try {
@@ -591,15 +764,57 @@ struct NativeChatPage {
         return;
       }
       this.attachHostConnection(bundle.host, bundle.rpc);
+      if (this.activeSessionKey.length > 0) {
+        this.markV2SessionReadLocally(this.activeSessionKey);
+      }
+      const pk = this.sessionId.length > 0 ? `agent-session:${this.sessionId}` : this.terminalHandle;
+      if (pk.length > 0) {
+        OrcaNativeService.setSessionsRead(bundle.rpc, [pk], true, Date.now()).catch(() => {});
+      }
+      LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
       this.startActiveSessionStream(bundle.rpc);
       this.startV2WorkspaceSubscriptions();
-      this.refreshV2Workspaces(true);
+      this.refreshV2Workspaces(true).then(() => {
+        if (loadToken !== this.v2HostLoadToken) {
+          return;
+        }
+        // Backfill header metadata (title/group/worktree) for the target session without switching sessions
+        const synced = this.findSessionInLoadedGroups(this.sessionId, this.terminalHandle);
+        if (synced) {
+          if (synced.title.length > 0) {
+            this.title = synced.title;
+          }
+          if (this.worktreeId.length === 0 && synced.worktreeId.length > 0) {
+            this.worktreeId = synced.worktreeId;
+          }
+          if (this.worktreeSelector.length === 0 && synced.worktreeSelector.length > 0) {
+            this.worktreeSelector = synced.worktreeSelector;
+          }
+          if (this.worktreeName.length === 0 && synced.worktreeName.length > 0) {
+            this.worktreeName = synced.worktreeName;
+          }
+          if (this.worktreePath.length === 0 && synced.worktreePath.length > 0) {
+            this.worktreePath = synced.worktreePath;
+          }
+          if (this.repoName.length === 0 && synced.repoName.length > 0) {
+            this.repoName = synced.repoName;
+          }
+          if (synced.key.length > 0) {
+            this.activeSessionKey = synced.key;
+            this.markV2SessionReadLocally(synced.key);
+          }
+        }
+      }).catch(() => {});
     } catch (e) {
       if (loadToken !== this.v2HostLoadToken) {
         return;
       }
       this.phase = 'error';
       this.errorMessage = (e as Error).message;
+    } finally {
+      if (loadToken === this.v2HostLoadToken) {
+        this.explicitSessionInFlight = false;
+      }
     }
   }
 
@@ -677,13 +892,21 @@ struct NativeChatPage {
     rpc.addListener(listener);
   }
 
-  private async selectAndConnectHost(targetHostId: string, preserveDraft: boolean): Promise<void> {
+  private async selectAndConnectHost(
+    targetHostId: string,
+    preserveDraft: boolean,
+    preferredSessionId: string = '',
+    preferredTerminalHandle: string = '',
+    preferredTitleHint: string = '',
+    preferredWorktreeIdHint: string = ''
+  ): Promise<void> {
     const hostRec = HostStore.getInstance().getHostById(targetHostId);
     if (!hostRec) {
       this.bootV2Home();
       return;
     }
     const loadToken = ++this.v2HostLoadToken;
+    this.explicitSessionInFlight = false;
     this.teardownHostWorkspaceSubscriptions();
     if (!preserveDraft) {
       this.teardownSubscriptions();
@@ -765,9 +988,18 @@ struct NativeChatPage {
         return;
       }
 
-      const latest = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
-      if (latest) {
-        this.openSessionInPlace(latest);
+      const preferred =
+        (preferredSessionId.length > 0 || preferredTerminalHandle.length > 0 || preferredTitleHint.length > 0)
+          ? this.findSessionInLoadedGroups(
+              preferredSessionId,
+              preferredTerminalHandle,
+              preferredTitleHint,
+              preferredWorktreeIdHint
+            )
+          : null;
+      const targetSession = preferred ?? V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
+      if (targetSession) {
+        this.openSessionInPlace(targetSession);
       } else {
         this.v2HomeState = 'no-sessions';
         this.phase = 'ready';
@@ -1069,6 +1301,11 @@ struct NativeChatPage {
     this.showContextMenu = false;
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
+    this.chatSendGeneration += 1;
+    this.outboundSendQueue = [];
+    this.inFlightOptimisticIds.clear();
+    this.sendStatusHint = '';
+    this.isSending = false;
 
     this.isDraftSession = false;
     this.pendingDraftSessionId = '';
@@ -1128,6 +1365,11 @@ struct NativeChatPage {
     this.showContextMenu = false;
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
+    this.chatSendGeneration += 1;
+    this.outboundSendQueue = [];
+    this.inFlightOptimisticIds.clear();
+    this.sendStatusHint = '';
+    this.isSending = false;
 
     this.isDraftSession = true;
     this.v2HomeState = 'chat';
@@ -1901,7 +2143,7 @@ struct NativeChatPage {
     if (hasIncomingUser) {
       const toDrop: string[] = [];
       this.rawAgentItems.forEach((_v: NativeChatItem, key: string) => {
-        if (key.startsWith('local_optimistic_')) {
+        if (key.startsWith('local_optimistic_') && !this.inFlightOptimisticIds.has(key)) {
           toDrop.push(key);
         }
       });
@@ -2591,10 +2833,7 @@ struct NativeChatPage {
     }
   }
 
-  private async handleSend(): Promise<void> {
-    if (this.isSending) {
-      return;
-    }
+  private handleSend(): void {
     if (!this.rpcClient || this.rpcClient.getSnapshot().state !== 'connected') {
       this.showToast('发送失败：当前主机未连接，请重连后重试');
       return;
@@ -2605,21 +2844,204 @@ struct NativeChatPage {
       return;
     }
 
+    // 1. Synchronously clear input & attachments BEFORE any RPC awaits so composer responds in 0ms
     this.showAttachMenu = false;
+    this.inputText = '';
+    this.pendingAttachments = [];
+
+    // 2. Build immediate local preview chips from staged files/photos
+    const initialChips: ChatAttachmentChip[] = [];
+    for (let i = 0; i < attachmentsToSend.length; i++) {
+      const att = attachmentsToSend[i];
+      const previewUri = att.uri.startsWith('/') ? `file://${att.uri}` : att.uri;
+      initialChips.push({
+        name: att.name,
+        path: att.uploadedHostPath || att.uri,
+        isImage: att.isImage,
+        localUri: att.isImage ? previewUri : '',
+        byteLength: att.byteLength
+      });
+    }
+
+    // 3. Synchronously append optimistic user bubble into the message stream (or queue) immediately
+    this.outboundJobSeq += 1;
+    const optimisticId = `local_optimistic_${Date.now().toString(36)}_${this.outboundJobSeq}`;
+    const shouldMarkQueued = this.isWorking || this.outboundQueueRunning || this.outboundSendQueue.length > 0;
+    const initialDelivery: 'pending' | 'queued' = shouldMarkQueued ? 'queued' : 'pending';
+
+    if (this.sessionKind === 'agent-chat') {
+      let maxSeq = 1;
+      this.rawAgentItems.forEach((it: NativeChatItem) => {
+        if (it.sequence >= maxSeq) {
+          maxSeq = it.sequence + 1;
+        }
+      });
+      if (this.messages.length > 0) {
+        const lastSeq = this.messages[this.messages.length - 1].sequence + 1;
+        if (lastSeq > maxSeq) {
+          maxSeq = lastSeq;
+        }
+      }
+      const optimisticMsg: NativeChatItem = {
+        id: optimisticId,
+        kind: 'user',
+        text: text,
+        timestamp: Date.now(),
+        sequence: maxSeq,
+        sequenceIndex: 0,
+        deliveryState: initialDelivery,
+        attachments: initialChips
+      };
+      this.inFlightOptimisticIds.add(optimisticId);
+      this.rawAgentItems.set(optimisticId, optimisticMsg);
+      this.rebuildDisplayedAgentMessages();
+      this.scrollToBottom();
+    } else {
+      this.terminalActiveReplyId = '';
+      this.terminalActiveRawChunks = '';
+      this.terminalSeq += 1;
+      const userMsg: NativeChatItem = {
+        id: optimisticId,
+        kind: 'user',
+        text: text.length > 0 ? text : `已上传 ${initialChips.length} 个文件到桌面工作区`,
+        timestamp: Date.now(),
+        sequence: this.terminalSeq,
+        sequenceIndex: 0,
+        deliveryState: initialDelivery,
+        attachments: initialChips
+      };
+      const next = this.messages.slice();
+      next.push(userMsg);
+      this.messages = next;
+      this.scrollToBottom();
+    }
+
+    // 4. Enqueue into FIFO serial outbound queue so rapid follow-ups never collide or stall UI
+    this.outboundSendQueue.push({
+      optimisticId,
+      text,
+      attachments: attachmentsToSend,
+      initialChips,
+      sessionKind: this.sessionKind,
+      generation: this.chatSendGeneration
+    });
+    if (!this.outboundQueueRunning) {
+      this.drainOutboundSendQueue();
+    }
+  }
+
+  private async drainOutboundSendQueue(): Promise<void> {
+    if (this.outboundQueueRunning) {
+      return;
+    }
+    this.outboundQueueRunning = true;
     this.isSending = true;
-    this.sendStatusHint = this.isDraftSession
-      ? '正在创建会话...'
-      : (attachmentsToSend.length > 0 ? '正在上传附件...' : '正在发送...');
+
+    try {
+      while (this.outboundSendQueue.length > 0) {
+        const job = this.outboundSendQueue.shift();
+        if (!job) {
+          continue;
+        }
+        if (job.generation !== this.chatSendGeneration) {
+          this.inFlightOptimisticIds.delete(job.optimisticId);
+          continue;
+        }
+        await this.executeOutboundSendJob(job);
+      }
+    } finally {
+      this.outboundQueueRunning = false;
+      this.isSending = false;
+      this.sendStatusHint = '';
+    }
+  }
+
+  private removeOptimisticBubble(optimisticId: string, kind: 'agent-chat' | 'terminal'): void {
+    this.inFlightOptimisticIds.delete(optimisticId);
+    if (kind === 'agent-chat') {
+      if (this.rawAgentItems.has(optimisticId)) {
+        this.rawAgentItems.delete(optimisticId);
+        this.rebuildDisplayedAgentMessages();
+      }
+    } else {
+      const filtered = this.messages.filter((m: NativeChatItem) => m.id !== optimisticId);
+      if (filtered.length !== this.messages.length) {
+        this.messages = filtered;
+      }
+    }
+  }
+
+  private updateOptimisticBubbleState(
+    optimisticId: string,
+    kind: 'agent-chat' | 'terminal',
+    deliveryState: 'pending' | 'queued' | 'sent',
+    updatedChips?: ChatAttachmentChip[]
+  ): void {
+    if (kind === 'agent-chat') {
+      const existingOpt = this.rawAgentItems.get(optimisticId);
+      if (existingOpt) {
+        this.rawAgentItems.set(optimisticId, {
+          id: existingOpt.id,
+          revision: (existingOpt.revision ?? 0) + 1,
+          kind: existingOpt.kind,
+          text: existingOpt.text,
+          timestamp: existingOpt.timestamp,
+          sequence: existingOpt.sequence,
+          sequenceIndex: existingOpt.sequenceIndex,
+          deliveryState,
+          attachments: updatedChips ?? existingOpt.attachments
+        });
+        this.rebuildDisplayedAgentMessages();
+      }
+    } else {
+      const next: NativeChatItem[] = [];
+      let changed = false;
+      for (let i = 0; i < this.messages.length; i++) {
+        const m = this.messages[i];
+        if (m.id === optimisticId) {
+          changed = true;
+          next.push({
+            id: m.id,
+            revision: (m.revision ?? 0) + 1,
+            kind: m.kind,
+            text: m.text,
+            timestamp: m.timestamp,
+            sequence: m.sequence,
+            sequenceIndex: m.sequenceIndex,
+            deliveryState,
+            attachments: updatedChips ?? m.attachments
+          });
+        } else {
+          next.push(m);
+        }
+      }
+      if (changed) {
+        this.messages = next;
+      }
+    }
+  }
+
+  private async executeOutboundSendJob(job: OutboundSendJob): Promise<void> {
+    if (!this.rpcClient || this.rpcClient.getSnapshot().state !== 'connected') {
+      this.removeOptimisticBubble(job.optimisticId, job.sessionKind);
+      if (this.inputText.trim().length === 0 && this.pendingAttachments.length === 0) {
+        this.inputText = job.text;
+        this.pendingAttachments = job.attachments;
+      }
+      this.showToast('发送失败：当前主机未连接，请重连后重试');
+      return;
+    }
 
     const uploaded: UploadedFileResult[] = [];
     const chipList: ChatAttachmentChip[] = [];
-    const wasDraft = this.isDraftSession;
+    const wasDraft = job.sessionKind === 'agent-chat' && this.isDraftSession;
     let draftSessionIdToCommit = '';
     let draftTabIdToCommit = '';
 
     try {
       // 0. If sending from a blank draft, create the real Orca session first (reusing if retrying after send failure)
       if (wasDraft) {
+        this.sendStatusHint = '正在创建会话...';
         this.syncDraftWorktreeFields();
         if (this.worktreeSelector.length === 0) {
           throw new Error('当前主机暂无可用工作区目录，请先在抽屉「分组 +」添加项目');
@@ -2638,6 +3060,9 @@ struct NativeChatPage {
             this.worktreeSelector,
             this.draftAgent
           );
+          if (job.generation !== this.chatSendGeneration) {
+            return;
+          }
           if (created.sessionId.length === 0) {
             throw new Error('桌面主机未返回有效的会话标识');
           }
@@ -2670,13 +3095,12 @@ struct NativeChatPage {
       }
 
       // 1. Upload every attached image/file over E2EE v2 RPC
-      for (let i = 0; i < attachmentsToSend.length; i++) {
-        const att = attachmentsToSend[i];
-        this.sendStatusHint = `正在上传 (${i + 1}/${attachmentsToSend.length}) ${att.name}`;
-        this.updateAttachmentProgress(att.id, true, 5);
+      for (let i = 0; i < job.attachments.length; i++) {
+        const att = job.attachments[i];
+        this.sendStatusHint = `正在上传 (${i + 1}/${job.attachments.length}) ${att.name}`;
 
         let res: UploadedFileResult;
-        if (this.sessionKind === 'agent-chat' && this.sessionId.length > 0) {
+        if (job.sessionKind === 'agent-chat' && this.sessionId.length > 0) {
           res = await FileTransferService.uploadForAgentSession(
             this.rpcClient,
             this.sessionId,
@@ -2685,7 +3109,7 @@ struct NativeChatPage {
             att,
             (sent: number, total: number) => {
               const pct = total > 0 ? Math.min(99, Math.floor((sent / total) * 100)) : 100;
-              this.updateAttachmentProgress(att.id, true, pct);
+              this.sendStatusHint = `正在上传 (${i + 1}/${job.attachments.length}) ${att.name} ${pct}%`;
             }
           );
         } else {
@@ -2699,12 +3123,14 @@ struct NativeChatPage {
             att,
             (sent: number, total: number) => {
               const pct = total > 0 ? Math.min(99, Math.floor((sent / total) * 100)) : 100;
-              this.updateAttachmentProgress(att.id, true, pct);
+              this.sendStatusHint = `正在上传 (${i + 1}/${job.attachments.length}) ${att.name} ${pct}%`;
             }
           );
         }
 
-        this.updateAttachmentProgress(att.id, false, 100);
+        if (job.generation !== this.chatSendGeneration) {
+          return;
+        }
         uploaded.push(res);
         let previewLocalUri = att.uri.startsWith('/') ? `file://${att.uri}` : att.uri;
         if (res.isImage) {
@@ -2719,57 +3145,69 @@ struct NativeChatPage {
         });
       }
 
-      // 2. Dispatch message
-      this.sendStatusHint = '正在发送消息...';
-      if (this.sessionKind === 'agent-chat') {
-        await this.dispatchAgentChatMessage(text, uploaded, chipList);
+      // 2. Dispatch message to desktop host (optimistic bubble is ALREADY displayed in list)
+      this.sendStatusHint = '';
+      if (job.sessionKind === 'agent-chat') {
+        const queued = await this.dispatchAgentChatMessage(job.optimisticId, job.text, uploaded, chipList);
+        if (job.generation !== this.chatSendGeneration) {
+          return;
+        }
+        this.inFlightOptimisticIds.delete(job.optimisticId);
+        this.updateOptimisticBubbleState(
+          job.optimisticId,
+          'agent-chat',
+          queued ? 'queued' : 'sent',
+          chipList.length > 0 ? chipList : undefined
+        );
       } else {
-        await this.dispatchTerminalMessage(text, uploaded, chipList);
+        await this.dispatchTerminalMessage(job.text, uploaded);
+        if (job.generation !== this.chatSendGeneration) {
+          return;
+        }
+        this.inFlightOptimisticIds.delete(job.optimisticId);
+        this.updateOptimisticBubbleState(
+          job.optimisticId,
+          'terminal',
+          'sent',
+          chipList.length > 0 ? chipList : undefined
+        );
       }
 
       // 3. Commit blank draft into Recent & selected group ONLY AFTER first send succeeds!
       if (wasDraft && draftSessionIdToCommit.length > 0) {
-        this.commitDraftSessionAfterFirstSend(draftSessionIdToCommit, draftTabIdToCommit, text);
+        this.commitDraftSessionAfterFirstSend(draftSessionIdToCommit, draftTabIdToCommit, job.text);
       }
-
-      this.inputText = '';
-      this.pendingAttachments = [];
     } catch (e) {
+      if (job.generation !== this.chatSendGeneration) {
+        return;
+      }
+      this.removeOptimisticBubble(job.optimisticId, job.sessionKind);
       if (wasDraft) {
-        // Keep draft editable and preserve inputText & pendingAttachments for retry!
+        // Keep draft editable and preserve text & attachments for retry!
         this.sessionId = '';
         this.isDraftSession = true;
       }
+      if (this.inputText.trim().length === 0 && this.pendingAttachments.length === 0) {
+        this.inputText = job.text;
+        this.pendingAttachments = job.attachments;
+      }
       this.showToast(`发送失败：${(e as Error).message}`);
     } finally {
-      this.isSending = false;
-      this.sendStatusHint = '';
+      if (this.outboundSendQueue.length === 0) {
+        this.sendStatusHint = '';
+      }
     }
   }
 
   private async dispatchAgentChatMessage(
+    _optimisticId: string,
     text: string,
     uploaded: UploadedFileResult[],
-    chips: ChatAttachmentChip[]
-  ): Promise<void> {
+    _chips: ChatAttachmentChip[]
+  ): Promise<boolean> {
     if (!this.rpcClient) {
-      return;
+      return false;
     }
-    const optimisticId = `local_optimistic_${Date.now().toString(36)}`;
-    const maxSeq = this.messages.length > 0 ? this.messages[this.messages.length - 1].sequence + 1 : 1;
-    const optimisticMsg: NativeChatItem = {
-      id: optimisticId,
-      kind: 'user',
-      text: text,
-      timestamp: Date.now(),
-      sequence: maxSeq,
-      sequenceIndex: 0,
-      deliveryState: 'pending',
-      attachments: chips
-    };
-    this.rawAgentItems.set(optimisticId, optimisticMsg);
-    this.rebuildDisplayedAgentMessages();
-    this.scrollToBottom();
 
     let sendRes = await OrcaNativeService.sendAgentMessage(
       this.rpcClient,
@@ -2792,8 +3230,6 @@ struct NativeChatPage {
     }
 
     if (!sendRes.ok) {
-      this.rawAgentItems.delete(optimisticId);
-      this.rebuildDisplayedAgentMessages();
       throw new Error(sendRes.errorMessage || '桌面端拒绝发送');
     }
 
@@ -2802,29 +3238,12 @@ struct NativeChatPage {
     }
     this.isWorking = true;
     HostSessionManager.getInstance().markSessionWorking(this.sessionId);
-
-    // Mark optimistic bubble as sent/queued until journal batch replaces it
-    const existingOpt = this.rawAgentItems.get(optimisticId);
-    if (existingOpt) {
-      this.rawAgentItems.set(optimisticId, {
-        id: existingOpt.id,
-        revision: (existingOpt.revision ?? 0) + 1,
-        kind: existingOpt.kind,
-        text: existingOpt.text,
-        timestamp: existingOpt.timestamp,
-        sequence: existingOpt.sequence,
-        sequenceIndex: existingOpt.sequenceIndex,
-        deliveryState: sendRes.queued ? 'queued' : 'sent',
-        attachments: existingOpt.attachments
-      });
-      this.rebuildDisplayedAgentMessages();
-    }
+    return sendRes.queued;
   }
 
   private async dispatchTerminalMessage(
     text: string,
-    uploaded: UploadedFileResult[],
-    chips: ChatAttachmentChip[]
+    uploaded: UploadedFileResult[]
   ): Promise<void> {
     if (!this.rpcClient) {
       return;
@@ -2841,26 +3260,6 @@ struct NativeChatPage {
         ? `${fileRefs.join(' ')} ${outbound}`
         : fileRefs.join(' ');
     }
-
-    // Seal previous terminal output bubble and start a fresh conversational turn
-    this.terminalActiveReplyId = '';
-    this.terminalActiveRawChunks = '';
-    this.terminalSeq += 1;
-
-    const userMsg: NativeChatItem = {
-      id: `term_user_${Date.now().toString(36)}_${this.terminalSeq}`,
-      kind: 'user',
-      text: text.length > 0 ? text : `已上传 ${chips.length} 个文件到桌面工作区`,
-      timestamp: Date.now(),
-      sequence: this.terminalSeq,
-      sequenceIndex: 0,
-      deliveryState: 'sent',
-      attachments: chips
-    };
-    const next = this.messages.slice();
-    next.push(userMsg);
-    this.messages = next;
-    this.scrollToBottom();
 
     const ok = await OrcaNativeService.sendTerminalInput(
       this.rpcClient,
@@ -3292,7 +3691,7 @@ struct NativeChatPage {
   }
 
   private handleVoiceButtonTouch(event: TouchEvent): void {
-    if (this.phase !== 'ready' || this.isSending || event.touches.length === 0) {
+    if (this.phase !== 'ready' || event.touches.length === 0) {
       return;
     }
     const touch = event.touches[0];
@@ -4984,37 +5383,41 @@ struct NativeChatPage {
   @Builder
   private buildDrawerSessionRow(sess: NativeSessionSummary) {
     Row({ space: 8 }) {
-      Row({ space: 4 }) {
-        if (this.hasDrawerSessionStatusBadge(sess)) {
-          this.buildDrawerSessionStatusBadge(sess)
+      // Left: session title (left-aligned)
+      Text(sess.title)
+        .fontSize(13.5)
+        .fontWeight(
+          (!this.isDraftSession && this.activeSessionKey === sess.key) || this.isDrawerSessionDoneUnread(sess)
+            ? FontWeight.Medium
+            : FontWeight.Normal
+        )
+        .fontColor(
+          !this.isDraftSession && this.activeSessionKey === sess.key
+            ? this.theme().accentSoftText
+            : this.theme().textPrimary
+        )
+        .textAlign(TextAlign.Start)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+
+      // Right: status badge + pin icon + agent brand icon (right-aligned)
+      if (this.hasDrawerSessionStatusBadge(sess) || this.isDrawerSessionPinned(sess.key) || sess.kind === 'agent-chat') {
+        Row({ space: 6 }) {
+          if (this.hasDrawerSessionStatusBadge(sess)) {
+            this.buildDrawerSessionStatusBadge(sess)
+          }
+          if (this.isDrawerSessionPinned(sess.key)) {
+            SymbolGlyph($r('sys.symbol.pin'))
+              .fontSize(13)
+              .fontColor([this.theme().textMuted])
+          }
+          if (sess.kind === 'agent-chat') {
+            this.buildAgentBrandIcon(sess.agent, 16)
+          }
         }
-
-        Text(sess.title)
-          .fontSize(13.5)
-          .fontWeight(
-            (!this.isDraftSession && this.activeSessionKey === sess.key) || this.isDrawerSessionDoneUnread(sess)
-              ? FontWeight.Medium
-              : FontWeight.Normal
-          )
-          .fontColor(
-            !this.isDraftSession && this.activeSessionKey === sess.key
-              ? this.theme().accentSoftText
-              : this.theme().textPrimary
-          )
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-      }
-      .layoutWeight(1)
-      .alignItems(VerticalAlign.Center)
-
-      if (sess.kind === 'agent-chat') {
-        this.buildAgentBrandIcon(sess.agent, 16)
-      }
-      if (this.isDrawerSessionPinned(sess.key)) {
-        SymbolGlyph($r('sys.symbol.pin'))
-          .fontSize(13)
-          .fontColor([this.theme().textMuted])
+        .justifyContent(FlexAlign.End)
+        .alignItems(VerticalAlign.Center)
       }
     }
     .width('100%')
@@ -5040,6 +5443,92 @@ struct NativeChatPage {
           this.openSessionContextMenu(sess);
         })
     )
+  }
+
+  @Builder
+  private buildDrawerTopBar() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        // In-scope Navigation Title Bar floating glass capsule for Host Switcher (Real HarmonyOS 7.0 ImmersiveMaterial!)
+        Row({ space: 9 }) {
+          this.buildHostStatusIcon(this.resolveHostBadgeState(false), 22, this.theme().accentSoftText)
+
+          Column({ space: 1.5 }) {
+            Text(this.v2HostName)
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.hostConnectionCaption())
+              .fontSize(11)
+              .fontColor(this.theme().textMuted)
+              .maxLines(1)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(13)
+            .fontColor([this.theme().textMuted])
+        }
+        .layoutWeight(1)
+        .height(44)
+        .padding({ left: 12, right: 12 })
+        .borderRadius(22)
+        .backgroundColor(Color.Transparent)
+        .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.hostManageMode = false;
+          this.showHostPickerSheet = true;
+        })
+
+        // In-scope Navigation Title Bar circular glass Settings button (Real HarmonyOS 7.0 ImmersiveMaterial!)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.gearshape'))
+            .fontSize(17)
+            .fontColor([this.theme().textPrimary])
+        }
+        .width(38)
+        .height(38)
+        .backgroundColor(Color.Transparent)
+        .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+        .onClick(() => {
+          this.closeDrawerAnimated(true);
+          router.pushUrl({ url: 'pages/SettingsPage' }).catch(() => {});
+        })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // Full-width New Session button inside Navigation Title Bar (Real HarmonyOS 7.0 ImmersiveMaterial!)
+      if (this.v2Hosts.length > 0) {
+        Row({ space: 7 }) {
+          SymbolGlyph($r('sys.symbol.plus'))
+            .fontSize(16)
+            .fontColor([this.theme().accentSoftText])
+          Text('新建会话')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme().accentSoftText)
+        }
+        .width('100%')
+        .height(42)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .borderRadius(21)
+        .backgroundColor(Color.Transparent)
+        .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+        .onClick(() => {
+          this.startDraftSession(V2_DEFAULT_GROUP_ID);
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 8 })
+    .justifyContent(FlexAlign.Center)
   }
 
   @Builder
@@ -5074,90 +5563,9 @@ struct NativeChatPage {
             })
         )
 
-      // Edge-to-edge full-height push drawer matching V2 prototype + HarmonyOS calm frosted glass
+      // Edge-to-edge full-height push drawer with HarmonyOS 7.0 Navigation Title Bar ImmersiveMaterial
       Column({ space: 0 }) {
-        // Fixed Drawer Top: Host Trigger + Settings button + New Session CTA
-        Column({ space: 8 }) {
-          Row({ space: 8 }) {
-            Row({ space: 9 }) {
-              this.buildHostStatusIcon(this.resolveHostBadgeState(false), 24, this.theme().accentSoftText)
-
-              Column({ space: 2 }) {
-                Text(this.v2HostName)
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.theme().textPrimary)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(this.hostConnectionCaption())
-                  .fontSize(11)
-                  .fontColor(this.theme().textMuted)
-                  .maxLines(1)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              SymbolGlyph($r('sys.symbol.chevron_down'))
-                .fontSize(14)
-                .fontColor([this.theme().textMuted])
-            }
-            .layoutWeight(1)
-            .constraintSize({ minHeight: 48 })
-            .padding({ left: 7, right: 7, top: 5, bottom: 5 })
-            .borderRadius(9)
-            .alignItems(VerticalAlign.Center)
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
-            .onClick(() => {
-              this.hostManageMode = false;
-              this.showHostPickerSheet = true;
-            })
-
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.gearshape'))
-                .fontSize(16)
-                .fontColor([this.theme().textSecondary])
-            }
-            .width(30)
-            .height(30)
-            .backgroundColor(Color.Transparent)
-            .backgroundEffect(ImmersiveMaterialHelper.iconGlassEffect(this.theme().isDark))
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-            .onClick(() => {
-              this.closeDrawerAnimated(true);
-              router.pushUrl({ url: 'pages/SettingsPage' }).catch(() => {});
-            })
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
-
-          // Full-width New Session button (clean 11vp rounded glass-blue pill, enters blank draft in default group)
-          if (this.v2Hosts.length > 0) {
-            Row({ space: 7 }) {
-              SymbolGlyph($r('sys.symbol.plus'))
-                .fontSize(16)
-                .fontColor([this.theme().accentSoftText])
-              Text('新建会话')
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.theme().accentSoftText)
-            }
-            .width('100%')
-            .height(42)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(VerticalAlign.Center)
-            .backgroundColor(this.theme().isDark ? '#6613233A' : '#8ADCEBFF')
-            .borderRadius(11)
-            .border({ width: 1, color: this.theme().isDark ? '#3D58A6FF' : '#C7FFFFFF' })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-            .onClick(() => {
-              this.startDraftSession(V2_DEFAULT_GROUP_ID);
-            })
-          }
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, bottom: 12 })
-
+        Navigation(this.drawerNavStack) {
         // Scrollable Drawer Body: Recent + Groups
         Scroll() {
           Column({ space: 0 }) {
@@ -5275,14 +5683,16 @@ struct NativeChatPage {
 
                   Button({ type: ButtonType.Circle }) {
                     SymbolGlyph($r('sys.symbol.plus'))
-                      .fontSize(14)
-                      .fontColor([this.theme().textSecondary])
+                      .fontSize(15)
+                      .fontColor([this.theme().textPrimary])
                   }
-                  .width(30)
-                  .height(30)
+                  .width(32)
+                  .height(32)
                   .backgroundColor(Color.Transparent)
                   .backgroundEffect(ImmersiveMaterialHelper.iconGlassEffect(this.theme().isDark))
                   .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+                  .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
+                  .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
                   .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
                   .onClick(() => {
                     if (!this.rpcClient || this.connectionState !== 'connected') {
@@ -5378,13 +5788,32 @@ struct NativeChatPage {
           .width('100%')
           .padding({ left: 12, right: 12, top: 2, bottom: Math.max(20, this.navBarHeightVp + 10) })
         }
-        .layoutWeight(1)
+        .height('100%')
         .scrollBar(BarState.Off)
         .width('100%')
+        }
+        .mode(NavigationMode.Stack)
+        .titleMode(NavigationTitleMode.Mini)
+        .hideBackButton(true)
+        .title(
+          {
+            builder: this.buildDrawerTopBar(),
+            height: this.v2Hosts.length > 0 ? this.statusBarHeightVp + 114 : this.statusBarHeightVp + 66
+          },
+          {
+            barStyle: BarStyle.STANDARD,
+            backgroundColor: Color.Transparent,
+            paddingStart: LengthMetrics.vp(0),
+            paddingEnd: LengthMetrics.vp(0),
+            systemMaterial: ImmersiveMaterialHelper.floatingButton(this.theme().isDark)
+          }
+        )
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Color.Transparent)
       }
       .width(this.getDrawerWidthVp())
       .height('100%')
-      .padding({ top: this.statusBarHeightVp + 8 })
       .backgroundEffect(ImmersiveMaterialHelper.drawerGlassEffect(this.theme().isDark))
       .border({ width: { right: 1 }, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
       .shadow({
@@ -7200,7 +7629,7 @@ struct NativeChatPage {
           .alignItems(VerticalAlign.Center)
         } else {
           // WorkBuddy Text Input Floating Card
-          Column({ space: 6 }) {
+          Column({ space: 2 }) {
             // Pending Attachments Tray embedded inside card
             if (this.pendingAttachments.length > 0) {
               Scroll() {
@@ -7270,10 +7699,10 @@ struct NativeChatPage {
               .placeholderColor(this.theme().textMuted)
               .fontColor(this.theme().textPrimary)
               .fontSize(16)
-              .lineHeight(23)
+              .lineHeight(22)
               .backgroundColor(Color.Transparent)
-              .padding({ left: 2, right: 2, top: 2, bottom: 4 })
-              .constraintSize({ minHeight: 38, maxHeight: 112 })
+              .padding({ left: 2, right: 2, top: 2, bottom: 0 })
+              .constraintSize({ minHeight: 28, maxHeight: 108 })
               .width('100%')
               .onChange((val: string) => {
                 this.inputText = val;
@@ -7290,7 +7719,7 @@ struct NativeChatPage {
               .width(34)
               .height(34)
               .backgroundColor(Color.Transparent)
-              .enabled(!this.isSending && this.phase === 'ready')
+              .enabled(this.phase === 'ready')
               .onClick(() => {
                 this.showAttachMenu = false;
                 this.voiceMode = true;
@@ -7331,7 +7760,7 @@ struct NativeChatPage {
               .width(34)
               .height(34)
               .backgroundColor(Color.Transparent)
-              .enabled(!this.isSending && this.phase === 'ready')
+              .enabled(this.phase === 'ready')
               .onClick(() => {
                 this.showAttachMenu = true;
               })
@@ -7357,31 +7786,23 @@ struct NativeChatPage {
                 })
               } else {
                 Button({ type: ButtonType.Circle }) {
-                  if (this.isSending) {
-                    LoadingProgress()
-                      .width(16)
-                      .height(16)
-                      .color(this.theme().buttonPrimaryText)
-                  } else {
-                    SymbolGlyph($r('sys.symbol.paperplane_fill'))
-                      .fontSize(17)
-                      .fontColor([
-                        (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0) && !this.isSending
-                          ? this.theme().buttonPrimaryText
-                          : '#FFFFFF'
-                      ])
-                  }
+                  SymbolGlyph($r('sys.symbol.paperplane_fill'))
+                    .fontSize(17)
+                    .fontColor([
+                      (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0)
+                        ? this.theme().buttonPrimaryText
+                        : '#FFFFFF'
+                    ])
                 }
                 .width(36)
                 .height(36)
                 .backgroundColor(
-                  (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0) && !this.isSending
+                  (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0)
                     ? this.theme().buttonPrimaryBg
                     : (this.theme().isDark ? '#253041' : '#C9D1D9')
                 )
                 .enabled(
                   this.phase === 'ready' &&
-                  !this.isSending &&
                   (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0)
                 )
                 .onClick(() => {
@@ -7393,8 +7814,8 @@ struct NativeChatPage {
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .padding({ left: 14, right: 12, top: 10, bottom: 10 })
-          .borderRadius(26)
+          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
+          .borderRadius(24)
           .backgroundEffect(ImmersiveMaterialHelper.composerGlassEffect(this.theme().isDark))
           .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
           .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))

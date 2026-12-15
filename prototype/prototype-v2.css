@@ -81,6 +81,8 @@
 .v2-host-trigger > svg:last-child, .v2-entry[data-kind='group'] > svg:last-child { color: var(--muted); }
 .v2-entry .v2-pin { display: inline-grid; color: var(--muted); }
 .v2-entry .v2-pin svg { width: 13px; height: 13px; }
+.v2-entry .v2-sess-title { text-align: left; }
+.v2-entry .v2-sess-trailing { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; flex: none; margin-left: auto; }
 .v2-entry.is-unread > .grow { font-weight: 600; color: var(--text); }
 .v2-sess-status { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; border-radius: 50%; }
 .v2-sess-status svg { width: 13px; height: 13px; stroke-width: 2.2; }

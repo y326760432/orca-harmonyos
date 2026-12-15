@@ -71,6 +71,9 @@ export interface OrcaRemoteNotificationEvent {
   title: string;
   body: string;
   sessionId: string;
+  terminalHandle: string;
+  tabId: string;
+  paneKey: string;
   worktreeId: string;
 }
 
@@ -1362,14 +1365,53 @@ export class OrcaNativeService {
         }
         const notifId = getStr(nRec, 'notificationId') || getStr(nRec, 'id') ||
           `${getStr(nRec, 'notificationEpoch')}_${getNum(nRec, 'notificationSeq', 0)}`;
+        const targetRec = asRecord(nRec['target']) ?? asRecord(nRec['route']) ?? asRecord(nRec['context']) ?? asRecord(nRec['data']);
+        const rawPaneKey = getStr(nRec, 'paneKey') || getStr(targetRec, 'paneKey');
+        const rawTabId = getStr(nRec, 'tabId') || getStr(targetRec, 'tabId');
+        let resolvedSessionId =
+          getStr(nRec, 'sessionId') ||
+          getStr(nRec, 'agentSessionId') ||
+          getStr(targetRec, 'sessionId') ||
+          getStr(targetRec, 'agentSessionId');
+        if (resolvedSessionId.length === 0 && rawPaneKey.startsWith('agent-session:')) {
+          resolvedSessionId = rawPaneKey.slice('agent-session:'.length);
+        }
+        if (resolvedSessionId.length === 0 && rawTabId.startsWith('agent-session:')) {
+          resolvedSessionId = rawTabId.slice('agent-session:'.length);
+        }
+        const resolvedTerminalHandle =
+          getStr(nRec, 'terminalHandle') ||
+          getStr(nRec, 'terminalId') ||
+          getStr(targetRec, 'terminalHandle') ||
+          getStr(targetRec, 'terminalId');
+        const resolvedWorktreeId =
+          getStr(nRec, 'worktreeId') ||
+          getStr(nRec, 'workspaceId') ||
+          getStr(targetRec, 'worktreeId') ||
+          getStr(targetRec, 'workspaceId');
+        hilog.info(
+          0xFF00,
+          'OrcaNotify',
+          'Remote notification event: source=%{public}s state=%{public}s session=%{public}s term=%{public}s pane=%{public}s wt=%{public}s title=%{public}s',
+          getStr(nRec, 'source'),
+          getStr(nRec, 'agentState'),
+          resolvedSessionId,
+          resolvedTerminalHandle,
+          rawPaneKey,
+          resolvedWorktreeId,
+          title
+        );
         onNotification({
           notificationId: notifId,
           source: getStr(nRec, 'source'),
           agentState: getStr(nRec, 'agentState'),
           title,
           body,
-          sessionId: getStr(nRec, 'sessionId'),
-          worktreeId: getStr(nRec, 'worktreeId')
+          sessionId: resolvedSessionId,
+          terminalHandle: resolvedTerminalHandle,
+          tabId: rawTabId,
+          paneKey: rawPaneKey,
+          worktreeId: resolvedWorktreeId
         });
       },
       onEnd: () => {},

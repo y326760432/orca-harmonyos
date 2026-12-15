@@ -16,6 +16,11 @@ export interface HostConnectionBundle {
 }
 
 interface TrackedSessionMeta {
+  kind: 'agent-chat' | 'terminal';
+  sessionId: string;
+  terminalHandle: string;
+  tabId: string;
+  paneKey: string;
   title: string;
   agent: string;
   worktreeId: string;
@@ -100,10 +105,12 @@ export class HostSessionManager {
   rememberSessionMetas(sessions: NativeSessionSummary[]): void {
     for (let i = 0; i < sessions.length; i++) {
       const s = sessions[i];
-      if (s.sessionId.length === 0) {
-        continue;
-      }
-      this.sessionMetaById.set(s.sessionId, {
+      const meta: TrackedSessionMeta = {
+        kind: s.kind,
+        sessionId: s.sessionId,
+        terminalHandle: s.terminalHandle,
+        tabId: s.tabId,
+        paneKey: s.paneKey,
         title: s.title,
         agent: s.agent,
         worktreeId: s.worktreeId,
@@ -111,11 +118,73 @@ export class HostSessionManager {
         worktreeName: s.worktreeName,
         worktreePath: s.worktreePath,
         repoName: s.repoName
-      });
-      if (s.status === 'working') {
-        this.workingSessionIds.add(s.sessionId);
+      };
+      if (s.sessionId.length > 0) {
+        this.sessionMetaById.set(s.sessionId, meta);
+        if (s.status === 'working') {
+          this.workingSessionIds.add(s.sessionId);
+        }
+      }
+      if (s.paneKey.length > 0) {
+        this.sessionMetaById.set(`pane:${s.paneKey}`, meta);
+      }
+      if (s.tabId.length > 0) {
+        this.sessionMetaById.set(`tab:${s.tabId}`, meta);
+      }
+      if (s.terminalHandle.length > 0) {
+        this.sessionMetaById.set(`term:${s.terminalHandle}`, meta);
       }
     }
+  }
+
+  private resolveTrackedMeta(evt: OrcaRemoteNotificationEvent): TrackedSessionMeta | undefined {
+    if (evt.sessionId.length > 0) {
+      const bySid = this.sessionMetaById.get(evt.sessionId);
+      if (bySid) {
+        return bySid;
+      }
+    }
+    if (evt.paneKey.length > 0) {
+      const byPane = this.sessionMetaById.get(`pane:${evt.paneKey}`);
+      if (byPane) {
+        return byPane;
+      }
+    }
+    if (evt.tabId.length > 0) {
+      const byTab = this.sessionMetaById.get(`tab:${evt.tabId}`);
+      if (byTab) {
+        return byTab;
+      }
+    }
+    if (evt.terminalHandle.length > 0) {
+      const byTerm = this.sessionMetaById.get(`term:${evt.terminalHandle}`);
+      if (byTerm) {
+        return byTerm;
+      }
+    }
+    // Last-resort lookup by worktreeId + title if desktop notification omitted explicit sessionId
+    const cleanTitle = evt.title.trim().toLowerCase();
+    if (cleanTitle.length > 0) {
+      let matched: TrackedSessionMeta | undefined = undefined;
+      this.sessionMetaById.forEach((m: TrackedSessionMeta, key: string) => {
+        if (matched || key.includes(':')) {
+          return;
+        }
+        const mTitle = m.title.trim().toLowerCase();
+        if (mTitle.length === 0) {
+          return;
+        }
+        const titleMatches = cleanTitle === mTitle || cleanTitle.includes(mTitle);
+        const wtMatches = evt.worktreeId.length === 0 || m.worktreeId === evt.worktreeId;
+        if (titleMatches && wtMatches) {
+          matched = m;
+        }
+      });
+      if (matched) {
+        return matched;
+      }
+    }
+    return undefined;
   }
 
   markSessionWorking(sessionId: string): void {
@@ -256,6 +325,11 @@ export class HostSessionManager {
             existing.title = name;
           } else {
             this.sessionMetaById.set(sid, {
+              kind: 'agent-chat',
+              sessionId: sid,
+              terminalHandle: '',
+              tabId: `agent-session:${sid}`,
+              paneKey: `agent-session:${sid}`,
               title: name,
               agent: 'Agent',
               worktreeId: '',
@@ -292,6 +366,11 @@ export class HostSessionManager {
       return;
     }
     this.sessionMetaById.set(u.sessionId, {
+      kind: 'agent-chat',
+      sessionId: u.sessionId,
+      terminalHandle: '',
+      tabId: `agent-session:${u.sessionId}`,
+      paneKey: `agent-session:${u.sessionId}`,
       title: u.title.length > 0 ? u.title : `${u.agent} 对话`,
       agent: u.agent,
       worktreeId: u.workspaceId,
@@ -409,10 +488,13 @@ export class HostSessionManager {
     if (!isAttention && !isCompleted) {
       return;
     }
-    const meta = evt.sessionId.length > 0 ? this.sessionMetaById.get(evt.sessionId) : undefined;
+    const meta = this.resolveTrackedMeta(evt);
+    const resolvedSessionId = evt.sessionId.length > 0 ? evt.sessionId : (meta ? meta.sessionId : '');
+    const resolvedTerminalHandle = evt.terminalHandle.length > 0 ? evt.terminalHandle : (meta ? meta.terminalHandle : '');
+    const resolvedTabId = evt.tabId.length > 0 ? evt.tabId : (meta ? meta.tabId : '');
     const sessionTitle = (meta && meta.title.length > 0) ? meta.title : evt.title;
-    const dedupeKey = evt.sessionId.length > 0
-      ? (isAttention ? `attn:${evt.sessionId}:prompt` : `done:${evt.sessionId}`)
+    const dedupeKey = resolvedSessionId.length > 0
+      ? (isAttention ? `attn:${resolvedSessionId}:prompt` : `done:${resolvedSessionId}`)
       : `remote:${evt.notificationId}:${evt.title}`;
 
     LocalNotificationService.getInstance().publishAgentNotification({
@@ -421,7 +503,10 @@ export class HostSessionManager {
       title: evt.title.length > 0 ? evt.title : (isAttention ? `需要确认 · ${sessionTitle}` : `任务已完成 · ${sessionTitle}`),
       body: evt.body.length > 0 ? evt.body : (isAttention ? 'Agent 正在等待你的确认' : 'Agent 已完成任务'),
       hostId,
-      sessionId: evt.sessionId,
+      sessionId: resolvedSessionId,
+      terminalHandle: resolvedTerminalHandle,
+      tabId: resolvedTabId,
+      kind: resolvedSessionId.length === 0 && resolvedTerminalHandle.length > 0 ? 'terminal' : 'agent-chat',
       sessionTitle,
       agent: meta ? meta.agent : 'Agent',
       worktreeId: meta ? meta.worktreeId : evt.worktreeId,
