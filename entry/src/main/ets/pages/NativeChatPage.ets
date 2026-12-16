@@ -253,7 +253,7 @@ struct NativeChatPage {
   private outboundJobSeq: number = 0;
   private chatSendGeneration: number = 0;
   private inFlightOptimisticIds: Set<string> = new Set();
-  private explicitSessionInFlight: boolean = false;
+  private v2HostConnectionInFlight: boolean = false;
 
   // V2 Workspace & Drawer internal caches
   private v2RawWorkspaceGroups: NativeWorkspaceGroup[] = [];
@@ -263,7 +263,7 @@ struct NativeChatPage {
   private v2StatusSubId: string = '';
   private v2TabsSubId: string = '';
   private v2TabsRefreshTimer: number = -1;
-  private v2RefreshInFlight: boolean = false;
+  private v2WorkspaceRefreshRpc: OrcaRpcClient | null = null;
   private v2PendingRefreshAfterReconnect: boolean = false;
   private v2LastConnectedGeneration: number = -1;
   private v2LiveStatusBySessionId: Map<string, AgentStatusUpdate> = new Map();
@@ -305,7 +305,7 @@ struct NativeChatPage {
         // Opened directly with explicit chat params (e.g. legacy entry or direct jump)
         this.openFromExplicitRouteParams(params);
       } else {
-        // V2 Home: open directly into the active/selected host's most recently updated session
+        // V2 Home restores the active host and its last opened session.
         this.bootV2Home();
       }
     }
@@ -313,6 +313,8 @@ struct NativeChatPage {
   }
 
   aboutToDisappear(): void {
+    this.v2HostLoadToken += 1;
+    this.v2HostConnectionInFlight = false;
     this.showNewSessionSheet = false;
     this.stopHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession('');
@@ -343,17 +345,16 @@ struct NativeChatPage {
       this.bootV2Home();
       return;
     }
-    if (this.explicitSessionInFlight) {
+    if (this.v2HostConnectionInFlight) {
       return;
     }
     const activeRpc = HostSessionManager.getInstance().getActiveRpc(this.hostId);
+    if (this.v2HomeState === 'chat' && (activeRpc !== this.rpcClient || this.rpcClient === null)) {
+      this.initSession(true);
+      return;
+    }
     if (activeRpc !== null && activeRpc !== this.rpcClient) {
-      this.selectAndConnectHost(
-        this.hostId,
-        this.isDraftSession,
-        this.isDraftSession ? '' : this.sessionId,
-        this.isDraftSession ? '' : this.terminalHandle
-      );
+      this.selectAndConnectHost(this.hostId, false);
       return;
     }
     if (this.rpcClient) {
@@ -365,6 +366,9 @@ struct NativeChatPage {
         if (snap.generation !== this.v2LastConnectedGeneration) {
           this.v2LastConnectedGeneration = snap.generation;
           this.startV2WorkspaceSubscriptions();
+          if (this.v2HomeState === 'chat' && !this.isDraftSession) {
+            this.resubscribeActiveStream();
+          }
         }
         this.refreshV2Workspaces(true);
         if (this.sessionKind === 'terminal' && !this.isDraftSession && this.terminalHandle.length > 0) {
@@ -521,7 +525,7 @@ struct NativeChatPage {
       this.openFromExplicitRouteParams(params);
     } else {
       // Fallback when remote notification omitted explicit sessionId: try resolving by title/worktreeId after connect
-      this.selectAndConnectHost(params.hostId, false, '', '', params.title || '', params.worktreeId || '');
+      this.selectAndConnectHost(params.hostId, false, params.title || '', params.worktreeId || '');
     }
     return true;
   }
@@ -871,13 +875,19 @@ struct NativeChatPage {
   private teardownSubscriptions(): void {
     this.stopTerminalScreenSync();
     this.resetCapsuleIndicator();
+    this.unsubscribeActiveSession();
+  }
+
+  private unsubscribeActiveSession(): void {
     if (this.rpcClient && this.activeSubId.length > 0) {
       this.rpcClient.unsubscribe(this.activeSubId);
-      this.activeSubId = '';
     }
+    this.activeSubId = '';
   }
 
   private teardownHostWorkspaceSubscriptions(): void {
+    this.v2IsRefreshingHost = false;
+    this.v2PendingRefreshAfterReconnect = false;
     if (this.v2TabsRefreshTimer >= 0) {
       clearTimeout(this.v2TabsRefreshTimer);
       this.v2TabsRefreshTimer = -1;
@@ -993,6 +1003,7 @@ struct NativeChatPage {
     this.currentModelId = '';
     this.currentModelLabel = '默认模型';
     this.applySessionParams(enriched);
+    V2DrawerStore.getInstance().setLastOpenedSession(enriched);
 
     if (sameHostConnected && this.rpcClient) {
       this.teardownSubscriptions();
@@ -1036,9 +1047,26 @@ struct NativeChatPage {
       : (this.worktreeName || this.repoName || this.agentName);
   }
 
+  private sessionRouteParams(session: NativeSessionSummary): NativeChatRouteParams {
+    return {
+      hostId: this.hostId,
+      kind: session.kind,
+      title: session.title,
+      worktreeId: session.worktreeId,
+      worktreeSelector: session.worktreeSelector,
+      worktreeName: session.worktreeName,
+      worktreePath: session.worktreePath,
+      repoName: session.repoName,
+      sessionId: session.sessionId,
+      terminalHandle: session.terminalHandle,
+      tabId: session.tabId,
+      agent: session.agent
+    };
+  }
+
   private async connectHostAndOpenExplicit(params: NativeChatRouteParams): Promise<void> {
     const loadToken = ++this.v2HostLoadToken;
-    this.explicitSessionInFlight = true;
+    this.v2HostConnectionInFlight = true;
     this.teardownHostWorkspaceSubscriptions();
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
@@ -1099,7 +1127,7 @@ struct NativeChatPage {
       this.errorMessage = (e as Error).message;
     } finally {
       if (loadToken === this.v2HostLoadToken) {
-        this.explicitSessionInFlight = false;
+        this.v2HostConnectionInFlight = false;
       }
     }
   }
@@ -1163,7 +1191,7 @@ struct NativeChatPage {
           if (reconnected) {
             this.v2LastConnectedGeneration = s.generation;
             this.startV2WorkspaceSubscriptions();
-            if (!this.isDraftSession && this.v2HomeState === 'chat' && this.phase === 'ready') {
+            if (!this.isDraftSession && this.v2HomeState === 'chat') {
               this.resubscribeActiveStream();
             }
           }
@@ -1181,8 +1209,6 @@ struct NativeChatPage {
   private async selectAndConnectHost(
     targetHostId: string,
     preserveDraft: boolean,
-    preferredSessionId: string = '',
-    preferredTerminalHandle: string = '',
     preferredTitleHint: string = '',
     preferredWorktreeIdHint: string = ''
   ): Promise<void> {
@@ -1191,12 +1217,14 @@ struct NativeChatPage {
       this.bootV2Home();
       return;
     }
+    const drawerStore = V2DrawerStore.getInstance();
+    const remembered = preserveDraft || preferredTitleHint.length > 0 ? null : drawerStore.getLastOpenedSession(targetHostId);
     this.showNewSessionSheet = false;
     this.modelOptionsRequest += 1;
     this.loadingModels = false;
     this.connectionState = 'connecting';
     const loadToken = ++this.v2HostLoadToken;
-    this.explicitSessionInFlight = false;
+    this.v2HostConnectionInFlight = true;
     this.teardownHostWorkspaceSubscriptions();
     if (!preserveDraft) {
       this.teardownSubscriptions();
@@ -1222,6 +1250,7 @@ struct NativeChatPage {
       this.v2HomeState = 'chat';
       this.phase = 'ready';
     }
+    this.rpcClient = null;
 
     this.hostId = targetHostId;
     this.v2HostName = hostRec.name;
@@ -1232,17 +1261,24 @@ struct NativeChatPage {
     this.v2LocallyUnreadSessionIds.clear();
     this.availableHostAgents = [];
     this.defaultHostAgentId = 'antigravity';
-    V2DrawerStore.getInstance().setLastSelectedHostId(targetHostId);
+    drawerStore.setLastSelectedHostId(targetHostId);
 
     const hasCached = this.hydrateV2CachedSnapshot(targetHostId);
     if (!preserveDraft) {
-      if (hasCached && this.v2RecentSessions.length > 0) {
-        // Optimistically show header for latest cached session while connecting
+      if (remembered) {
+        const cachedSession = this.findSessionInLoadedGroups(
+          remembered.kind === 'terminal' ? '' : remembered.sessionId, remembered.terminalHandle
+        );
+        this.applySessionParams(cachedSession ? this.sessionRouteParams(cachedSession) : remembered);
+        if (cachedSession) {
+          this.activeSessionKey = cachedSession.key;
+        }
+        this.v2HomeState = 'chat';
+        this.phase = 'loading';
+      } else if (hasCached && this.v2RecentSessions.length > 0 && preferredTitleHint.length === 0) {
         const latestCached = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
         if (latestCached) {
           this.title = latestCached.title;
-          this.activeSessionKey = latestCached.key;
-          this.sessionId = latestCached.sessionId;
           this.v2HomeState = 'chat';
           this.phase = 'loading';
         }
@@ -1250,6 +1286,7 @@ struct NativeChatPage {
         this.v2HomeState = 'host-loading';
       }
     }
+    const initialSessionKey = this.activeSessionKey;
 
     try {
       const bundle = await HostSessionManager.getInstance().ensureConnected(
@@ -1271,27 +1308,37 @@ struct NativeChatPage {
       }
       this.startV2WorkspaceSubscriptions();
 
-      if (preserveDraft) {
+      if (this.isDraftSession) {
         // Stay on blank draft on the newly switched host (keeping inputText & pendingAttachments!)
-        this.draftGroupId = V2_DEFAULT_GROUP_ID;
+        if (preserveDraft) {
+          this.draftGroupId = V2_DEFAULT_GROUP_ID;
+        }
         this.v2HomeState = 'chat';
         this.phase = 'ready';
         this.loadDraftModels();
         return;
       }
 
-      const preferred =
-        (preferredSessionId.length > 0 || preferredTerminalHandle.length > 0 || preferredTitleHint.length > 0)
-          ? this.findSessionInLoadedGroups(
-              preferredSessionId,
-              preferredTerminalHandle,
-              preferredTitleHint,
-              preferredWorktreeIdHint
-            )
-          : null;
+      // Use a drawer selection made during the connection, even if it is missing from the refresh.
+      const selectedDuringConnect = this.activeSessionKey !== initialSessionKey && this.activeSessionKey.length > 0;
+      const lastOpened = selectedDuringConnect || remembered ? drawerStore.getLastOpenedSession(targetHostId) : null;
+      const preferred = lastOpened
+        ? this.findSessionInLoadedGroups(lastOpened.kind === 'terminal' ? '' : lastOpened.sessionId, lastOpened.terminalHandle)
+        : this.findSessionInLoadedGroups('', '', preferredTitleHint, preferredWorktreeIdHint);
+      if (!preferred && lastOpened) {
+        // A partial or failed workspace refresh does not establish that the saved session was removed.
+        this.applySessionParams(lastOpened);
+        LocalNotificationService.getInstance().setActiveChatSession(this.sessionId);
+        if (this.activeSubId.length === 0) {
+          this.startActiveSessionStream(bundle.rpc);
+        }
+        return;
+      }
       const targetSession = preferred ?? V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
       if (targetSession) {
-        this.openSessionInPlace(targetSession);
+        if (this.activeSubId.length === 0 || this.activeSessionKey !== targetSession.key) {
+          this.openSessionInPlace(targetSession);
+        }
       } else {
         this.v2HomeState = 'no-sessions';
         this.phase = 'ready';
@@ -1307,9 +1354,13 @@ struct NativeChatPage {
       if (preserveDraft) {
         this.showToast(`切换主机连接失败：${msg}`);
       } else {
-        this.v2HomeState = 'host-offline';
+        this.v2HomeState = this.activeSessionKey.length > 0 ? 'chat' : 'host-offline';
         this.phase = 'error';
         this.errorMessage = msg;
+      }
+    } finally {
+      if (loadToken === this.v2HostLoadToken) {
+        this.v2HostConnectionInFlight = false;
       }
     }
   }
@@ -1376,31 +1427,32 @@ struct NativeChatPage {
   }
 
   private async refreshV2Workspaces(silent: boolean): Promise<void> {
-    if (!this.rpcClient) {
+    const rpc = this.rpcClient;
+    if (!rpc) {
       return;
     }
-    if (this.rpcClient.getSnapshot().state !== 'connected') {
+    const snapshot = rpc.getSnapshot();
+    if (snapshot.state !== 'connected') {
       this.v2PendingRefreshAfterReconnect = true;
       this.v2IsRefreshingHost = false;
       return;
     }
-    if (this.v2RefreshInFlight) {
+    if (this.v2WorkspaceRefreshRpc === rpc) {
       this.v2PendingRefreshAfterReconnect = true;
       return;
     }
-    this.v2RefreshInFlight = true;
-    const reqGen = this.rpcClient.getSnapshot().generation;
+    this.v2WorkspaceRefreshRpc = rpc;
     const reqHostId = this.hostId;
     if (!silent) {
       this.v2IsRefreshingHost = true;
     }
     try {
-      const data = await OrcaNativeService.loadWorkspacesAndSessions(this.rpcClient);
-      if (this.hostId !== reqHostId || !this.rpcClient) {
+      const data = await OrcaNativeService.loadWorkspacesAndSessions(rpc);
+      if (this.hostId !== reqHostId || this.rpcClient !== rpc) {
         return;
       }
-      const curSnap = this.rpcClient.getSnapshot();
-      if (curSnap.state !== 'connected' || curSnap.generation !== reqGen) {
+      const curSnap = rpc.getSnapshot();
+      if (curSnap.state !== 'connected' || curSnap.generation !== snapshot.generation) {
         this.v2PendingRefreshAfterReconnect = true;
         return;
       }
@@ -1413,15 +1465,19 @@ struct NativeChatPage {
       this.recomputeV2Projection();
       this.persistV2WorkspaceSnapshot(merged, data.worktrees, data.sessions.length);
     } catch {
-      if (this.rpcClient && this.rpcClient.getSnapshot().state !== 'connected') {
+      if (this.rpcClient === rpc && rpc.getSnapshot().state !== 'connected') {
         this.v2PendingRefreshAfterReconnect = true;
       }
     } finally {
-      this.v2RefreshInFlight = false;
-      this.v2IsRefreshingHost = false;
-      if (this.v2PendingRefreshAfterReconnect && this.rpcClient && this.rpcClient.getSnapshot().state === 'connected') {
-        this.v2PendingRefreshAfterReconnect = false;
-        this.refreshV2Workspaces(true);
+      if (this.v2WorkspaceRefreshRpc === rpc) {
+        this.v2WorkspaceRefreshRpc = null;
+        if (this.rpcClient === rpc) {
+          this.v2IsRefreshingHost = false;
+          if (this.v2PendingRefreshAfterReconnect && rpc.getSnapshot().state === 'connected') {
+            this.v2PendingRefreshAfterReconnect = false;
+            this.refreshV2Workspaces(true);
+          }
+        }
       }
     }
   }
@@ -1439,18 +1495,19 @@ struct NativeChatPage {
   }
 
   private startV2WorkspaceSubscriptions(): void {
-    if (!this.rpcClient) {
+    const rpc = this.rpcClient;
+    if (!rpc) {
       return;
     }
     if (this.v2StatusSubId.length > 0) {
-      this.rpcClient.unsubscribe(this.v2StatusSubId);
+      rpc.unsubscribe(this.v2StatusSubId);
       this.v2StatusSubId = '';
     }
     if (this.v2TabsSubId.length > 0) {
-      this.rpcClient.unsubscribe(this.v2TabsSubId);
+      rpc.unsubscribe(this.v2TabsSubId);
       this.v2TabsSubId = '';
     }
-    this.v2StatusSubId = OrcaNativeService.subscribeAgentSessionStatus(this.rpcClient, {
+    this.v2StatusSubId = OrcaNativeService.subscribeAgentSessionStatus(rpc, {
       onSnapshot: (updates: AgentStatusUpdate[]) => {
         this.applyV2StatusUpdates(updates);
       },
@@ -1458,13 +1515,20 @@ struct NativeChatPage {
         this.applyV2StatusUpdates([update]);
       },
       onRemoved: (sessionIds: string[]) => {
+        if (this.rpcClient !== rpc) {
+          return;
+        }
         this.removeV2SessionsByIds(sessionIds);
+        V2DrawerStore.getInstance().forgetLastOpenedSession(this.hostId, sessionIds);
+        if (!this.isDraftSession && this.sessionId.length > 0 && sessionIds.includes(this.sessionId)) {
+          this.openAfterSessionRemoved();
+        }
       },
       onConversationNames: (namesBySessionId: Map<string, string>) => {
         this.applyV2ConversationNames(namesBySessionId);
       }
     });
-    this.v2TabsSubId = OrcaNativeService.subscribeAllSessionTabs(this.rpcClient, () => {
+    this.v2TabsSubId = OrcaNativeService.subscribeAllSessionTabs(rpc, () => {
       this.scheduleV2TabsRefresh();
     });
   }
@@ -1639,6 +1703,7 @@ struct NativeChatPage {
     this.sessionCommittedAgent = session.agent;
     this.pendingSwitchAgent = '';
     this.activeSessionKey = session.key;
+    V2DrawerStore.getInstance().setLastOpenedSession(this.sessionRouteParams(session));
     this.subtitle = this.repoName.length > 0 && this.worktreeName.length > 0
       ? `${this.repoName} · ${this.worktreeName}`
       : (this.worktreeName || this.repoName || this.agentName);
@@ -1661,7 +1726,7 @@ struct NativeChatPage {
     if (session.unread) {
       this.markV2SessionReadLocally(session.key);
     }
-    if (this.rpcClient) {
+    if (this.rpcClient && this.rpcClient.getSnapshot().state === 'connected') {
       const pk = session.paneKey || (session.sessionId.length > 0 ? `agent-session:${session.sessionId}` : (session.tabId || session.terminalHandle));
       if (pk.length > 0) {
         OrcaNativeService.setSessionsRead(this.rpcClient, [pk], true, Date.now()).catch(() => {});
@@ -2413,22 +2478,28 @@ struct NativeChatPage {
     if (!this.rpcClient || !this.contextSession || this.isMutatingDrawerItem) {
       return;
     }
+    const rpc = this.rpcClient;
+    const hostId = this.hostId;
     const target = this.contextSession;
     const isTerminal = target.kind === 'terminal' || target.sessionId.length === 0;
     this.isMutatingDrawerItem = true;
     try {
       if (isTerminal) {
-        await OrcaNativeService.closeSessionTab(this.rpcClient, target);
-        this.removeV2SessionByKey(target.key);
+        await OrcaNativeService.closeSessionTab(rpc, target);
       } else {
-        await OrcaNativeService.deleteAgentSession(this.rpcClient, target);
-        if (target.sessionId.length > 0) {
-          this.v2LiveStatusBySessionId.delete(target.sessionId);
-          this.v2ConvNameBySessionId.delete(target.sessionId);
-          this.removeV2SessionsByIds([target.sessionId]);
-        }
-        this.removeV2SessionByKey(target.key);
+        await OrcaNativeService.deleteAgentSession(rpc, target);
       }
+      const removedSessionIds = target.sessionId.length > 0 ? [target.sessionId] : [];
+      V2DrawerStore.getInstance().forgetLastOpenedSession(hostId, removedSessionIds, target.terminalHandle);
+      if (this.hostId !== hostId) {
+        return;
+      }
+      if (!isTerminal && removedSessionIds.length > 0) {
+        this.v2LiveStatusBySessionId.delete(target.sessionId);
+        this.v2ConvNameBySessionId.delete(target.sessionId);
+        this.removeV2SessionsByIds(removedSessionIds);
+      }
+      this.removeV2SessionByKey(target.key);
       const deletedActive = !this.isDraftSession && (
         this.activeSessionKey === target.key ||
         (target.sessionId.length > 0 && this.sessionId === target.sessionId) ||
@@ -2438,17 +2509,7 @@ struct NativeChatPage {
       this.contextSession = null;
       this.showToast(isTerminal ? '已关闭终端' : '已删除会话');
       if (deletedActive) {
-        const nextLatest = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
-        if (nextLatest) {
-          this.openSessionInPlace(nextLatest);
-        } else {
-          this.teardownSubscriptions();
-          this.clearTerminalFlushTimer();
-          this.sessionId = '';
-          this.terminalHandle = '';
-          this.activeSessionKey = '';
-          this.v2HomeState = 'no-sessions';
-        }
+        this.openAfterSessionRemoved();
       }
       this.refreshV2Workspaces(true);
     } catch (e) {
@@ -2456,6 +2517,23 @@ struct NativeChatPage {
     } finally {
       this.isMutatingDrawerItem = false;
     }
+  }
+
+  private openAfterSessionRemoved(): void {
+    const next = V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
+    if (next) {
+      this.openSessionInPlace(next);
+      return;
+    }
+    this.teardownSubscriptions();
+    this.clearTerminalFlushTimer();
+    this.sessionId = '';
+    this.terminalHandle = '';
+    this.activeSessionKey = '';
+    this.v2HomeState = 'no-sessions';
+    this.phase = 'ready';
+    this.title = '暂无会话';
+    LocalNotificationService.getInstance().setActiveChatSession('');
   }
 
   private handleConfirmRemoveGroup(): void {
@@ -2507,7 +2585,11 @@ struct NativeChatPage {
     if (this.v2Hosts.length === 0 || this.hostId.length === 0) {
       return '未配对';
     }
-    if (this.connectionState !== 'connected') {
+    const state = this.resolveHostBadgeState(false);
+    if (state === 'connecting') {
+      return '连接中…';
+    }
+    if (state === 'offline') {
       return '离线';
     }
     return this.v2ActivePath === 'relay' ? 'Cloud Relay · 在线' : '局域网 · 在线';
@@ -2536,33 +2618,71 @@ struct NativeChatPage {
     }
   }
 
-  private async initSession(): Promise<void> {
-    if (this.isDraftSession) {
+  private async initSession(preserveView: boolean = false): Promise<void> {
+    if (this.v2HostConnectionInFlight) {
+      return;
+    }
+    if (this.isDraftSession && !preserveView) {
       this.phase = 'ready';
       return;
     }
-    this.teardownSubscriptions();
-    this.phase = 'loading';
-    this.errorMessage = '';
+    const hostId = this.hostId;
+    const loadToken = ++this.v2HostLoadToken;
+    this.v2HostConnectionInFlight = true;
+    this.stopTerminalScreenSync();
+    this.unsubscribeActiveSession();
+    if (!preserveView) {
+      this.resetCapsuleIndicator();
+      this.phase = 'loading';
+      this.errorMessage = '';
+    }
 
     try {
-      let rpc = HostSessionManager.getInstance().getActiveRpc(this.hostId);
+      const manager = HostSessionManager.getInstance();
+      let rpc = manager.getActiveRpc(hostId);
+      let workspaceNeedsRefresh = false;
       if (!rpc || rpc.getSnapshot().state !== 'connected') {
-        const bundle = await HostSessionManager.getInstance().ensureConnected(this.hostId);
+        this.teardownHostWorkspaceSubscriptions();
+        this.rpcClient = null;
+        this.connectionState = 'reconnecting';
+        const bundle = await manager.ensureConnected(hostId);
+        if (loadToken !== this.v2HostLoadToken) {
+          return;
+        }
         rpc = bundle.rpc;
         this.attachHostConnection(bundle.host, bundle.rpc);
+        workspaceNeedsRefresh = true;
       } else if (this.rpcClient !== rpc) {
-        const hostRec = HostStore.getInstance().getHostById(this.hostId);
+        this.teardownHostWorkspaceSubscriptions();
+        const hostRec = manager.getActiveHost(hostId);
         if (hostRec) {
           this.attachHostConnection(hostRec, rpc);
-        } else {
-          this.rpcClient = rpc;
+          workspaceNeedsRefresh = true;
         }
       }
-      this.startActiveSessionStream(rpc);
+      if (workspaceNeedsRefresh) {
+        this.startV2WorkspaceSubscriptions();
+        this.refreshV2Workspaces(true);
+      }
+      if (!this.isDraftSession) {
+        if (preserveView) {
+          this.resubscribeActiveStream();
+        } else {
+          this.startActiveSessionStream(rpc);
+        }
+      }
     } catch (e) {
-      this.phase = 'error';
-      this.errorMessage = (e as Error).message;
+      if (loadToken === this.v2HostLoadToken) {
+        this.connectionState = 'disconnected';
+        if (this.phase === 'loading' || !preserveView) {
+          this.phase = 'error';
+          this.errorMessage = (e as Error).message;
+        }
+      }
+    } finally {
+      if (loadToken === this.v2HostLoadToken) {
+        this.v2HostConnectionInFlight = false;
+      }
     }
   }
 
@@ -2570,18 +2690,15 @@ struct NativeChatPage {
     if (!this.rpcClient) {
       return;
     }
-    if (this.activeSubId.length > 0) {
-      this.rpcClient.unsubscribe(this.activeSubId);
-      this.activeSubId = '';
-    }
+    this.unsubscribeActiveSession();
     if (this.sessionKind === 'agent-chat' && this.sessionId.length > 0) {
-      this.startAgentChatStream(this.rpcClient);
+      this.startAgentChatStream(this.rpcClient, this.phase === 'ready');
     } else if (this.terminalHandle.length > 0) {
-      this.startTerminalStream(this.rpcClient).catch(() => {});
+      this.startTerminalStream(this.rpcClient, false).catch(() => {});
     }
   }
 
-  private startAgentChatStream(rpc: OrcaRpcClient): void {
+  private startAgentChatStream(rpc: OrcaRpcClient, preserveScroll: boolean = false): void {
     this.activeSubId = OrcaNativeService.subscribeAgentSession(rpc, this.sessionId, {
       onSnapshot: (snap: AgentSessionSnapshotResult) => {
         this.currentFence = snap.fence;
@@ -2594,7 +2711,9 @@ struct NativeChatPage {
         this.rebuildDisplayedAgentMessages();
         this.phase = 'ready';
         this.setSessionWorking(snap.isWorking, true, false);
-        this.scrollToBottom();
+        if (!preserveScroll) {
+          this.scrollToBottom();
+        }
       },
       onBatch: (
         batchItems: NativeChatItem[],
@@ -2732,11 +2851,13 @@ struct NativeChatPage {
     }
   }
 
-  private async startTerminalStream(rpc: OrcaRpcClient): Promise<void> {
+  private async startTerminalStream(rpc: OrcaRpcClient, resetTranscript: boolean = true): Promise<void> {
     this.stopTerminalScreenSync();
     const syncGen = this.terminalSyncGen;
-    this.terminalRawBuffer = '';
-    this.setTerminalDisplayText('');
+    if (resetTranscript) {
+      this.terminalRawBuffer = '';
+      this.setTerminalDisplayText('');
+    }
     this.activeSubId = OrcaNativeService.subscribeTerminal(
       rpc,
       this.terminalHandle,
@@ -3651,6 +3772,7 @@ struct NativeChatPage {
       updatedAt: Date.now(),
       unread: false
     };
+    V2DrawerStore.getInstance().setLastOpenedSession(this.sessionRouteParams(newSummary));
 
     // Optimistically insert into raw workspace groups so drawer Recent & Group update immediately
     let inserted = false;
@@ -6122,26 +6244,22 @@ struct NativeChatPage {
   }
 
   @Builder
-  private buildHostStatusIcon(
-    state: 'online' | 'working' | 'connecting' | 'offline',
-    sizeVp: number,
-    iconColor: string
-  ) {
+  private buildHostStatusIcon(includeWorking: boolean, sizeVp: number) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Image($r('app.media.ic_host_monitor_notched'))
         .width(sizeVp)
         .height(sizeVp)
         .objectFit(ImageFit.Contain)
-        .fillColor(iconColor)
+        .fillColor(includeWorking ? this.theme().textMuted : this.theme().accentSoftText)
 
-      if (state === 'working') {
+      if (this.resolveHostBadgeState(includeWorking) === 'working') {
         Circle({ width: sizeVp * 0.44, height: sizeVp * 0.44 })
           .fill('#473FB950')
           .margin({ top: sizeVp * 0.01, right: sizeVp * 0.01 })
       }
 
       Circle({ width: sizeVp * 0.3, height: sizeVp * 0.3 })
-        .fill(this.hostBadgeColor(state))
+        .fill(this.hostBadgeColor(this.resolveHostBadgeState(includeWorking)))
         .margin({ top: sizeVp * 0.08, right: sizeVp * 0.08 })
     }
     .width(sizeVp)
@@ -6272,7 +6390,7 @@ struct NativeChatPage {
           if (this.v2HomeState === 'chat') {
             Row({ space: 7 }) {
               Row({ space: 4 }) {
-                this.buildHostStatusIcon(this.resolveHostBadgeState(true), 15, this.theme().textMuted)
+                this.buildHostStatusIcon(true, 15)
                 Text(this.v2HostName)
                   .fontSize(12)
                   .fontColor(this.theme().textSecondary)
@@ -6654,7 +6772,7 @@ struct NativeChatPage {
       Row({ space: 8 }) {
         // In-scope Navigation Title Bar floating glass capsule for Host Switcher (Real HarmonyOS 7.0 ImmersiveMaterial!)
         Row({ space: 9 }) {
-          this.buildHostStatusIcon(this.resolveHostBadgeState(false), 22, this.theme().accentSoftText)
+          this.buildHostStatusIcon(false, 22)
 
           Column({ space: 1.5 }) {
             Text(this.v2HostName)
@@ -6699,7 +6817,7 @@ struct NativeChatPage {
         .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
         .onClick(() => {
           this.closeDrawerAnimated(true);
-          router.pushUrl({ url: 'pages/SettingsPage' }).catch(() => {});
+          router.pushUrl({ url: 'pages/SettingsPage', params: { hostId: this.hostId } }).catch(() => {});
         })
       }
       .width('100%')
@@ -7916,7 +8034,9 @@ struct NativeChatPage {
                     return;
                   }
                   this.showHostPickerSheet = false;
-                  if (h.id !== this.hostId || this.v2HomeState === 'host-offline') {
+                  if (h.id === this.hostId && this.v2HomeState === 'chat' && this.resolveHostBadgeState(false) === 'offline') {
+                    this.initSession(true);
+                  } else if (h.id !== this.hostId || this.v2HomeState === 'host-offline') {
                     this.selectAndConnectHost(h.id, false);
                   }
                 })

@@ -83,7 +83,42 @@ const demoHosts = [
   }
 ];
 
+const demoUsageSnapshot = {
+  hostName: 'DESKTOP-ORCA',
+  capturedAt: Date.UTC(2026, 11, 16, 1, 45),
+  providers: [
+    { name: 'Codex', icon: 'codex', switchScope: '新会话', accounts: [
+      { label: '账号 1', current: true, plan: 'Plus', groups: [{ windows: [
+        { label: '5 小时额度', used: 46, resetsAt: Date.UTC(2026, 11, 16, 5, 12) },
+        { label: '每周额度', used: 12, resetsAt: Date.UTC(2026, 11, 23, 12, 5) }
+      ] }] },
+      { label: '系统账号', message: '用量暂不可用' }
+    ] },
+    { name: 'Antigravity', icon: 'antigravity', switchScope: '主机 agy 登录', accounts: [
+      { label: '账号 1', current: true, groups: [
+        { label: 'Gemini 模型', windows: [
+          { label: '5 小时额度', used: 15, resetsAt: Date.UTC(2026, 11, 16, 6, 20) },
+          { label: '每周额度', used: 70, resetsAt: Date.UTC(2026, 11, 22, 2, 10) }
+        ] },
+        { label: 'Claude 和 GPT 模型', windows: [
+          { label: '5 小时额度', used: 0 },
+          { label: '每周额度', used: 0 }
+        ] }
+      ] },
+      { label: '账号 2', message: '尚未读取用量' },
+      { label: '账号 3', message: '尚未读取用量' }
+    ] },
+    { name: 'DeepSeek', icon: 'dsh', accounts: [
+      { label: 'API 账号', balances: [{ currency: 'CNY', amount: 8.23 }] }
+    ] },
+    { name: 'GitHub Copilot', accounts: [
+      { label: '已登录账号', message: '额度暂不可用' }
+    ] }
+  ]
+};
+
 const demoSessions = {
+  'markdown-table': { title: '早报分析', agent: 'Codex', status: 'idle', updated: '08:15', preview: '已整理示例标的与核对记录。' },
   'svg-demo': { title: '鹈鹕骑车SVG动画设计', agent: 'Antigravity', status: 'idle', unread: true, updated: '刚刚', preview: '已生成海滨鹈鹕骑车交互画布与独立 SVG 动画文件。' },
   codex: { title: '核对文件预览交互', agent: 'Codex', status: 'idle', updated: '刚刚', preview: '已检查 Markdown、HTML 预览和带行号的代码链接。' },
   review: { title: '确认原型审核范围', agent: 'Antigravity', status: 'attention', unread: true, updated: '6 分钟前', preview: '需要确认要审核的页面与状态。' },

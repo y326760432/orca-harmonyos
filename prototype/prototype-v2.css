@@ -36,6 +36,11 @@
 .v2-grip-preview .device-v2 { height: min(var(--device-height), calc(100dvh - 44px)); }
 .v2-grip-review { display: flex; align-items: center; gap: 10px; color: var(--text); }
 .v2-grip-review select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: inherit; font: inherit; }
+.v2-resume-preview { grid-template-rows: 48px auto; align-content: center; }
+.v2-resume-preview .device-v2 { height: min(var(--device-height), calc(100dvh - 48px)); }
+.v2-resume-preview.v2-grip-preview { grid-template-rows: 44px 48px auto; }
+.v2-resume-preview.v2-grip-preview .device-v2 { height: min(var(--device-height), calc(100dvh - 92px)); }
+.v2-resume-review { display: flex; align-items: center; gap: 8px; }
 .v2-toggle svg, .v2-drawer svg, .v2-host-sheet svg, .v2-context svg { width: 18px; height: 18px; flex: none; }
 .v2-chat-header { display: flex; align-items: center; gap: 10px; }
 .v2-chat-title-capsule {

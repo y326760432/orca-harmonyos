@@ -35,6 +35,15 @@ let sessionAction;
 let sessionPress;
 let suppressLongPressClick = false;
 let cacheStatus = '';
+const usageScenario = params.get('usage');
+let usagePhase = ['loading', 'error', 'empty', 'offline'].includes(usageScenario) ? usageScenario : 'ready';
+let usageRefreshTimer;
+const usageActiveAccounts = new Map();
+let usageSwitchPending = '';
+let usageSwitchFailed = '';
+let usageSwitchFailureSimulated = false;
+let usagePull;
+const usagePullThreshold = 84;
 let notificationHint = '';
 let pendingNotificationPermission;
 let notificationBannerTimer;
@@ -80,6 +89,15 @@ function loading(text) {
 
 function panelHeader(title, classes = 'plain-bar') {
   return `<header class="topbar ${classes}">${backButton('返回')}<h1>${title}</h1></header>`;
+}
+
+function settingsHeader(title) {
+  return `<header class="topbar settings-bar">
+    <button class="btn icon round settings-glass-back" type="button" data-action="back" aria-label="返回">
+      ${glyph('chevron')}
+    </button>
+    <h1>${title}</h1>
+  </header>`;
 }
 
 function sheetCloseButton() {
@@ -129,7 +147,7 @@ function setTheme(theme) {
 
 function routeFromLocation() {
   const [page, hostId, sessionId, fileId] = location.hash.slice(1).split('/');
-  if (page === 'settings' || page === 'pair') return { page };
+  if (page === 'settings' || page === 'pair' || page === 'usage') return { page };
   if (['workspace', 'chat', 'preview'].includes(page) && hosts.some(host => host.id === hostId)) {
     if (page === 'workspace') return { page, hostId };
     const workspace = getWorkspace(hostId);
@@ -176,6 +194,7 @@ function goBack() {
   }
   const { page, hostId, sessionId } = route;
   if (page === 'preview') navigate({ page: 'chat', hostId, sessionId }, true);
+  else if (page === 'usage') navigate({ page: 'settings' }, true);
   else if (page === 'chat') navigate({ page: 'workspace', hostId }, true);
   else if (page !== 'hosts') navigate({ page: 'hosts' }, true);
 }
@@ -234,6 +253,7 @@ function render({ restore = false, bottom = false, keep = false } = {}) {
     else if (keep) current.scrollTop = previousTop;
     else if (route.page === 'chat') current.scrollTop = current.scrollHeight;
     else if (route.page === 'preview') scrollToLine();
+    if (route.page === 'usage') current.classList.toggle('is-at-top', current.scrollTop <= 0);
   }
   if (route.page === 'chat') updateComposer();
 }
@@ -258,12 +278,16 @@ function renderHosts() {
 
 function renderSettings() {
   const theme = document.documentElement.dataset.theme;
-  return `${panelHeader('设置', 'plain-bar settings-bar')}
+  return `${settingsHeader('设置')}
     <div class="plain-body scroll stack settings-content" data-scroll>
       <section class="card settings-card"><h2>外观主题</h2><div class="choice-row">
         ${['dark', 'light'].map(value => button(value === 'dark' ? '深色模式' : '浅色模式', 'theme', `md${value === theme ? ' primary' : ''}`, `${valueAttribute(value)} aria-pressed="${value === theme}"`)).join('')}
       </div></section>
       ${window.initOrcaPrototypeV2 ? renderSmartGripSettings() : ''}
+      <button class="card settings-usage-entry" type="button" data-action="open-usage">
+        <span class="grow"><strong>用量统计</strong><small>Agent 账号额度与余额</small></span>
+        ${glyph('chevron', 'usage-entry-chevron')}
+      </button>
       ${renderNotificationSettings()}
       <section class="card settings-card"><h2>本地缓存管理</h2>
         ${button('清除本地缓存', 'clear-cache', 'danger md fill')}${cacheStatus ? `<span class="info" role="status">${cacheStatus}</span>` : ''}
@@ -273,6 +297,220 @@ function renderSettings() {
       </section>
     </div>`;
 }
+
+function usageDate(timestamp) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).format(timestamp);
+}
+
+function usageUpdatedAt(timestamp) {
+  const date = new Date(timestamp);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const hour = String(date.getHours()).padStart(2, '0');
+  const minute = String(date.getMinutes()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day} ${hour}:${minute}`;
+}
+
+function renderUsageWindow(window) {
+  const used = window.used;
+  const fill = Math.min(100, Math.max(0, used));
+  return `<div class="usage-window">
+    <div class="row spread"><span>${escapeHtml(window.label)}</span><strong>已用 ${used}%</strong></div>
+    <span class="usage-track" aria-hidden="true"><i class="${used >= 80 ? 'is-near-limit' : ''}" style="width:${fill}%"></i></span>
+    ${window.resetsAt ? `<small>重置于 ${usageDate(window.resetsAt)}</small>` : ''}
+  </div>`;
+}
+
+function renderUsageAccount(account, key, current, canSwitch) {
+  const switching = usageSwitchPending === key;
+  const failed = usageSwitchFailed === key;
+  const switchText = switching ? '切换中' : failed ? '重试' : '切换';
+  return `<div class="usage-account" data-usage-account="${key}">
+    <div class="row usage-account-header"><strong class="grow">${escapeHtml(account.label)}</strong>
+      ${account.plan ? `<span class="usage-plan">${escapeHtml(account.plan)}</span>` : ''}
+      ${current ? '<span class="usage-current">当前</span>' : ''}
+      ${canSwitch && !current ? button(switchText, 'switch-usage-account', 'sm usage-switch-btn',
+        `${valueAttribute(key)} aria-label="${escapeHtml(switchText + ' ' + account.label)}"
+          ${usagePhase === 'offline' || usageSwitchPending || usageRefreshTimer ? 'disabled' : ''}`) : ''}
+    </div>
+    ${failed ? '<p class="usage-switch-error" role="alert">账号切换失败，请重试。</p>' : ''}
+    ${account.message ? `<p class="usage-account-note">${escapeHtml(account.message)}</p>` : ''}
+    ${(account.groups || []).map(group => `<div class="usage-window-group">
+      ${group.label ? `<h3>${escapeHtml(group.label)}</h3>` : ''}
+      ${group.windows.map(renderUsageWindow).join('')}
+    </div>`).join('')}
+    ${(account.balances || []).map(balance => `<div class="row spread usage-balance"><span>可用余额</span><strong>${
+      escapeHtml(new Intl.NumberFormat('zh-CN', { style: 'currency', currency: balance.currency }).format(balance.amount))
+    }</strong></div>`).join('')}
+  </div>`;
+}
+
+function renderUsageProvider(provider, providerIndex) {
+  const currentIndex = usageActiveAccounts.get(providerIndex) ?? provider.accounts.findIndex(account => account.current);
+  const canSwitch = Boolean(provider.switchScope && provider.accounts.length > 1);
+  return `<section class="card usage-provider">
+    <header class="row usage-provider-header">
+      ${provider.icon ? `<img src="${agents[provider.icon].icon}" alt="" class="${provider.icon === 'codex' ? 'codex-logo' : ''}">` : ''}
+      <h2 class="grow">${escapeHtml(provider.name)}</h2>
+      ${canSwitch ? `<small class="usage-switch-scope">${escapeHtml(provider.switchScope)}</small>` : ''}
+    </header>
+    ${provider.accounts.map((account, index) =>
+      renderUsageAccount(account, `${providerIndex}:${index}`, currentIndex === index, canSwitch)).join('')}
+  </section>`;
+}
+
+function switchUsageAccount(key) {
+  if (usagePhase !== 'ready' || usageSwitchPending || usageRefreshTimer) return;
+  const [providerIndex, accountIndex] = key.split(':').map(Number);
+  const provider = demoUsageSnapshot.providers[providerIndex];
+  if (!provider?.switchScope || !provider.accounts[accountIndex]) return;
+  const currentIndex = usageActiveAccounts.get(providerIndex) ?? provider.accounts.findIndex(account => account.current);
+  if (currentIndex === accountIndex) return;
+  usageSwitchPending = key;
+  usageSwitchFailed = '';
+  render({ keep: true });
+  setTimeout(() => {
+    usageSwitchPending = '';
+    const fail = usageScenario === 'switch-error' && !usageSwitchFailureSimulated;
+    if (fail) {
+      usageSwitchFailureSimulated = true;
+      usageSwitchFailed = key;
+    } else {
+      usageActiveAccounts.set(providerIndex, accountIndex);
+    }
+    if (route.page !== 'usage') return;
+    render({ keep: true });
+    if (!fail) toast('账号已切换');
+  }, 600);
+}
+
+function renderAgentUsage() {
+  const busy = usagePhase === 'loading' || Boolean(usageRefreshTimer);
+  const showingRefresh = busy && usagePhase !== 'loading';
+  const source = `<div class="usage-source">
+    <strong>${escapeHtml(demoUsageSnapshot.hostName)}</strong>
+  </div>`;
+  let content;
+  if (usagePhase === 'loading') {
+    content = `<div class="usage-state" role="status">${spinner(true)}<span>正在读取账号用量…</span></div>`;
+  } else if (usagePhase === 'error') {
+    content = `<div class="card usage-state" role="status"><strong>无法读取账号用量</strong><span>请检查主机连接后重试。</span>${button('重试', 'refresh-usage', 'primary md')}</div>`;
+  } else if (usagePhase === 'empty') {
+    content = '<div class="card usage-state" role="status"><strong>暂无已配置的 Agent 账号</strong><span>在主机的 Orca 设置中添加账号后，可在此查看用量。</span></div>';
+  } else {
+    content = `${usagePhase === 'offline' ? '<p class="usage-offline" role="status">主机离线，显示上次读取的数据。</p>' : ''}
+      ${demoUsageSnapshot.providers.map(renderUsageProvider).join('')}
+      <footer class="usage-updated">更新于 <time datetime="${new Date(demoUsageSnapshot.capturedAt).toISOString()}">${usageUpdatedAt(demoUsageSnapshot.capturedAt)}</time></footer>`;
+  }
+  return `${settingsHeader('用量统计')}<div class="plain-body scroll usage-content" data-scroll role="region" tabindex="0"
+    aria-label="账号用量，下拉或按 Enter 刷新" aria-keyshortcuts="Enter" aria-busy="${busy}">
+    <div class="usage-refresh-status${showingRefresh ? ' is-refreshing' : ''}" role="status">
+      ${showingRefresh ? `${spinner(true)}<span>正在刷新用量…</span>` : `${glyph('chevron')}<span class="usage-refresh-label"></span>`}
+    </div>
+    ${source}${content}
+  </div>`;
+}
+
+function refreshAgentUsage() {
+  if (usageRefreshTimer || usageSwitchPending) return;
+  if (usagePhase === 'error') usagePhase = 'loading';
+  usageRefreshTimer = setTimeout(() => {
+    usageRefreshTimer = undefined;
+    if (usagePhase === 'loading') usagePhase = 'ready';
+    if (route.page === 'usage') render({ keep: true });
+  }, usageScenario === 'loading' ? 1600 : 520);
+  if (route.page === 'usage') render({ keep: true });
+}
+
+function beginUsagePull(target, input, id, x, y) {
+  const scroller = target.closest('.usage-content');
+  if (!scroller || scroller.scrollTop > 0 || usageRefreshTimer || usageSwitchPending || usagePhase === 'loading' ||
+    target.closest('button, a, summary')) return;
+  usagePull = { scroller, input, id, x, y, distance: 0 };
+}
+
+function moveUsagePull(input, id, x, y, event) {
+  if (usagePull?.input !== input || usagePull.id !== id) return;
+  const { scroller } = usagePull;
+  const distance = y - usagePull.y;
+  if (!scroller.isConnected || scroller.scrollTop > 0 ||
+    (!usagePull.distance && (distance < -5 || Math.abs(x - usagePull.x) > Math.max(8, distance)))) {
+    finishUsagePull(false);
+    return;
+  }
+  if (distance < 5 && !usagePull.distance) return;
+  if (event.cancelable) event.preventDefault();
+  const indicator = scroller.querySelector('.usage-refresh-status');
+  const label = indicator.querySelector('.usage-refresh-label');
+  usagePull.distance = Math.max(0, distance);
+  const ready = distance >= usagePullThreshold;
+  indicator.style.height = `${Math.min(65, usagePull.distance * .62)}px`;
+  indicator.classList.toggle('is-ready', ready);
+  scroller.classList.add('is-pulling');
+  const message = ready ? '松开刷新' : '下拉刷新';
+  if (label.textContent !== message) label.textContent = message;
+}
+
+function finishUsagePull(released) {
+  if (!usagePull) return;
+  const { scroller, distance } = usagePull;
+  usagePull = undefined;
+  const indicator = scroller.querySelector('.usage-refresh-status');
+  indicator.style.removeProperty('height');
+  indicator.classList.remove('is-ready');
+  indicator.querySelector('.usage-refresh-label').textContent = '';
+  scroller.classList.remove('is-pulling');
+  if (released && scroller.isConnected && distance >= usagePullThreshold) refreshAgentUsage();
+}
+
+app.addEventListener('touchstart', event => {
+  if (event.touches.length !== 1) {
+    finishUsagePull(false);
+    return;
+  }
+  const touch = event.touches[0];
+  beginUsagePull(event.target, 'touch', touch.identifier, touch.clientX, touch.clientY);
+}, { passive: true });
+app.addEventListener('touchmove', event => {
+  if (usagePull?.input !== 'touch') return;
+  const touch = Array.from(event.changedTouches).find(item => item.identifier === usagePull.id);
+  if (touch) moveUsagePull('touch', touch.identifier, touch.clientX, touch.clientY, event);
+}, { passive: false });
+app.addEventListener('touchend', event => {
+  if (usagePull?.input === 'touch' && Array.from(event.changedTouches).some(item => item.identifier === usagePull.id)) {
+    finishUsagePull(true);
+  }
+});
+app.addEventListener('touchcancel', () => {
+  if (usagePull?.input === 'touch') finishUsagePull(false);
+});
+app.addEventListener('pointerdown', event => {
+  if (event.pointerType === 'mouse' && event.button === 0) {
+    beginUsagePull(event.target, 'mouse', event.pointerId, event.clientX, event.clientY);
+  }
+});
+app.addEventListener('scroll', event => {
+  if (event.target.matches('.usage-content')) {
+    event.target.classList.toggle('is-at-top', event.target.scrollTop <= 0);
+  }
+}, true);
+document.addEventListener('pointermove', event => {
+  if (event.pointerType === 'mouse') moveUsagePull('mouse', event.pointerId, event.clientX, event.clientY, event);
+});
+document.addEventListener('pointerup', event => {
+  if (usagePull?.input === 'mouse' && usagePull.id === event.pointerId) finishUsagePull(true);
+});
+document.addEventListener('pointercancel', event => {
+  if (usagePull?.input === 'mouse' && usagePull.id === event.pointerId) finishUsagePull(false);
+});
+app.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target.matches('.usage-content')) {
+    event.preventDefault();
+    refreshAgentUsage();
+  }
+});
 
 function loadSmartGripEnabled() {
   try { return localStorage.getItem(smartGripStorageKey) !== 'off'; } catch { return true; }
@@ -594,6 +832,8 @@ function renderConversation(chat, terminal) {
     initial = `${userMessage({ text: '设计一个鹈鹕骑车的svg动画', time: '21:44' })}
       ${svgProcessCard()}
       ${assistant(svgDemoMessage(), '21:52')}`;
+  } else if (route.sessionId === 'markdown-table') {
+    initial = assistant(markdownTableReview(linkToFile('readme', '示例资料与核对说明')), '08:15');
   } else if (route.sessionId === 'codex') {
     initial = `${chat.older ? button(chat.older === 'loading' ? '正在加载...' : '加载更早消息', 'older', 'sm blue-soft history', chat.older === 'loading' ? 'disabled' : '') : ''}
       ${chat.olderLoaded ? assistant('<p>我会先检查项目中的文档和源文件。</p>', '09:36') : ''}
@@ -653,6 +893,36 @@ function userMessage(message) {
 function assistant(content, time) {
   return `<article class="assistant" aria-label="Agent 消息"><div class="markdown">${content}</div>
     <footer class="row spread msg-meta"><time>${time}</time><button class="text-btn" type="button" data-action="copy-message">复制</button></footer></article>`;
+}
+
+function markdownTableReview(sourceLink) {
+  const renderCell = text => escapeHtml(text)
+    .replace(/&lt;br[ \t]*\/?&gt;/gi, '<br>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+  return `<p>以下是早报分析的示例数据。</p>
+    <div class="markdown-table-scroll">
+      <table>
+        <colgroup><col class="markdown-table-label"><col></colgroup>
+        <thead><tr><th scope="col">持仓</th><th scope="col">相关信息和我的判断</th></tr></thead>
+        <tbody>
+          <tr><td>${renderCell('**示例光电 600001**<br >40.38 元，**−1.39%**')}</td>
+            <td>${renderCell('**先核对公告日期。** 对照公司公告和前一次更新，确认两次披露指向的是同一个项目，再记录实际进展。<br />')}${sourceLink}</td></tr>
+          <tr><td>${renderCell('**示例通信 600002**<br/>38.70 元，**+0.55%**')}</td>
+            <td><strong>跟进披露。</strong> 后续补充项目投入、交付节奏和客户进展。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>核对记录</h3>
+    <div class="markdown-table-scroll" role="region" aria-label="核对记录，可横向滚动" tabindex="0">
+      <table class="markdown-table-wide" style="--markdown-table-columns: 4">
+        <thead><tr><th scope="col">日期</th><th scope="col">记录编号</th><th scope="col">状态</th><th scope="col">备注</th></tr></thead>
+        <tbody>
+          <tr><td>12 月 16 日</td><td>MorningReportDocument202612160001</td><td>已核对</td><td>${renderCell('公告日期已核对<br>项目资料待补充')}</td></tr>
+          <tr><td>12 月 17 日</td><td>MorningReportDocument202612170002</td><td>待补充</td><td></td></tr>
+        </tbody>
+      </table>
+    </div>`;
 }
 
 function svgProcessCard() {
@@ -1778,12 +2048,18 @@ async function openAttachment(id) {
   }
 }
 
-const views = { hosts: renderHosts, pair: renderPair, settings: renderSettings, workspace: renderWorkspace, chat: renderChat, preview: renderFilePreview };
+const views = { hosts: renderHosts, pair: renderPair, settings: renderSettings, usage: renderAgentUsage, workspace: renderWorkspace, chat: renderChat, preview: renderFilePreview };
 
 const actions = {
   back: goBack,
   dismiss: dismissSheet,
   settings: () => navigate({ page: 'settings' }),
+  'open-usage': () => {
+    navigate({ page: 'usage' });
+    if (usagePhase === 'loading') refreshAgentUsage();
+  },
+  'refresh-usage': refreshAgentUsage,
+  'switch-usage-account': switchUsageAccount,
   pair: () => navigate({ page: 'pair' }),
   host: id => {
     if (Date.now() < ignoreHostClickUntil) return;
@@ -2169,3 +2445,4 @@ document.documentElement.dataset.theme = preferredTheme === 'light' ? 'light' : 
 window.initOrcaPrototypeV2?.();
 history.replaceState({ orcaDepth: 0 }, '', `#${routePath()}`);
 render({ restore: true });
+if (route.page === 'usage' && usagePhase === 'loading') refreshAgentUsage();

@@ -27,11 +27,33 @@
 
 在[浅色原型](index-v2.html?theme=light#chat/mac/codex)中，「开始会话」和主机选择中的「配对主机」都使用黑色主按钮配色。切到深色主题，两处按钮的配色也一致。加载和读取失败时，「开始会话」处于禁用状态。
 
+[Markdown 表格审核（浅色）](index-v2.html?theme=light#chat/mac/markdown-table)和[深色](index-v2.html?theme=dark#chat/mac/markdown-table)使用相同的早报示例。检查两列表格的名称与价格之间的手动换行、长文本自动折行、表头与内容对齐。点「示例资料与核对说明」打开文件预览，再返回会话。横滑四列表格查看备注换行、长编号和空单元格。示例涵盖 `<br >`、`<br/>`、`<br />` 和 `<br>` 四种写法。
+
+### 主机重连与恢复会话
+
+打开[恢复会话审核](index-v2.html?review=resume#chat/mac/codex)。顶部的两个按钮用于模拟连接状态。
+
+- 在会话里输入未发送的文字。点「模拟回前台」，观察主机转为连接中再恢复在线，标题、消息和未发送文字都保留。
+- 点「模拟重连失败」，确认主机离线后仍能查看原会话。再点「模拟回前台」重试，确认恢复在线后仍在原会话。
+- 在[主机图标同步审核](index-v2.html?review=connection#chat/mac/codex)模拟重连失败，核对图标从黄色变为红色。然后点「模拟回前台」，核对连接成功后图标立即变绿，此时会话内容仍在同步。
+- 从抽屉切到 Windows 主机，首次访问打开最近更新的会话。另选一条，再切回 Mac-Studio，确认恢复上次停留的会话。再次切到 Windows，确认也能恢复它上次打开的会话。
+- 确认删除当前原生会话后才打开最近更新的会话。[无会话](index-v2.html?review=resume&scenario=no-sessions)的主机重连后仍显示「暂无会话」。
+
 [设置页](index-v2.html?grip=right#settings)中，主题下方是「智感握姿」开关，默认打开。在右手握姿下关闭开关并返回会话，抽屉按钮和新建会话按钮滑回默认位置。重新开启后恢复跟随握姿。[不支持握姿的设备](index-v2.html?grip=unsupported#settings)上，查看同一行的禁用开关。
 
 在[设置页](index-v2.html?notify=ungranted#settings)检查通知和缓存的标题与控件。初次进入时没有说明段落。点击「发送测试通知」后拒绝授权，检查失败提示。点击「清除本地缓存」检查完成提示。
 
 在 P30 上核对了 WorkBuddy 的左侧抽屉、主机选择、分组和长按菜单，以及空白会话的运行设置和已有消息会话的只读状态。V2 使用 Orca 主题和示例数据。配对、移除主机及关联主机目录沿用 Orca 操作。会话和分组的示例变更在当前页面打开期间有效。
+
+### Agent 账号用量
+
+打开[设置](index-v2.html?theme=light#settings)，点「用量统计」，核对主机名、用量百分比、重置时间和余额。所有已配置账号在各自的提供商分组内逐条列出，当前使用的账号带「当前」标记。滚动到列表顶部后下拉，看到「松开刷新」再松手，检查刷新中的提示。桌面可以用鼠标向下拖动，或将焦点移到列表后按 Enter。
+
+对照设置页和用量统计页左上角的圆形光感返回按钮。滑到用量列表最底部，核对「更新于 yyyy-MM-dd HH:mm」。离线时显示上次成功读取数据的时间。
+
+另外可直接查看[加载](index-v2.html?usage=loading#usage)、[空态](index-v2.html?usage=empty#usage)、[读取失败与重试](index-v2.html?usage=error#usage)和[主机离线时的快照](index-v2.html?usage=offline#usage)。仓库入口使用示例数据。
+
+点 Codex 或 Antigravity 的备用账号右侧「切换」，观察切换中、当前账号标记和额度状态。Codex 的选择用于新会话，Antigravity 的选择对应主机的 agy 登录。[切换失败示例](index-v2.html?usage=switch-error#usage)中，首次切换失败，原账号继续显示「当前」，再点「重试」可检查恢复。
 
 ## V1 页面入口
 

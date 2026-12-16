@@ -23,6 +23,7 @@ export struct MarkdownView {
   onSvgRetry: (rawUrl: string) => void = () => {};
   onVisualRetry: (file: string) => void = () => {};
   @State private blocks: MarkdownBlock[] = [];
+  @State private contentWidth: number = 0;
 
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
@@ -136,6 +137,55 @@ export struct MarkdownView {
     .lineHeight(Math.round(fontSize * 1.55))
     .wordBreak(WordBreak.BREAK_WORD)
     .copyOption(CopyOptions.LocalDevice)
+  }
+
+  private tableWidth(columnCount: number): number {
+    // The scroll container reserves a 1 vp border on either side.
+    const viewportWidth = Math.max(0, this.contentWidth - 2);
+    return columnCount <= 2 ? viewportWidth : Math.max(viewportWidth, columnCount * 112);
+  }
+
+  @Builder
+  private buildTableRow(cells: string[], header: boolean) {
+    Flex({ alignItems: ItemAlign.Stretch }) {
+      ForEach(cells, (cell: string, index: number) => {
+        Column() {
+          this.buildRichSpans(MarkdownParser.parseInline(cell, true), Math.max(12, this.baseFontSize - 2),
+            header ? this.theme().textPrimary : this.theme().textSecondary, header)
+        }
+        .layoutWeight(cells.length === 2 ? (index === 0 ? 2 : 3) : 1)
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+        .border({ width: { left: index === 0 ? 0 : 1 }, color: this.theme().border })
+        .clip(true)
+      }, (_cell: string, index: number) => `${index}`)
+    }
+    .width('100%')
+    .backgroundColor(header ? this.theme().tableHeaderBg : this.theme().codeBlockBg)
+    .border({ width: { top: header ? 0 : 1 }, color: this.theme().border })
+  }
+
+  @Builder
+  private buildTable(block: MarkdownBlock) {
+    if (this.contentWidth > 2) {
+      Scroll() {
+        Column() {
+          this.buildTableRow(block.tableHeaders, true)
+          ForEach(block.tableRows, (row: string[]) => {
+            this.buildTableRow(row, false)
+          }, (_row: string[], index: number) => `${index}`)
+        }
+        .width(this.tableWidth(block.tableHeaders.length))
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(block.tableHeaders.length > 2 ? BarState.Auto : BarState.Off)
+      .align(Alignment.TopStart)
+      .width('100%')
+      .backgroundColor(this.theme().codeBlockBg)
+      .borderRadius(8)
+      .border({ width: 1, color: this.theme().border })
+      .clip(true)
+    }
   }
 
   private resolveInlineImageUri(rawUrl: string): string {
@@ -585,52 +635,20 @@ export struct MarkdownView {
             .width('100%')
             .margin({ top: 4, bottom: 4 })
         } else if (block.kind === 'table') {
-          Scroll() {
-            Column() {
-              // Header row
-              Row() {
-                ForEach(block.tableHeaders, (cell: string, hIdx: number) => {
-                  Column() {
-                    this.buildRichSpans(MarkdownParser.parseInline(cell), 12, this.theme().textPrimary, true)
-                  }
-                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .constraintSize({ minWidth: 84, maxWidth: 180 })
-                  .alignItems(HorizontalAlign.Start)
-                }, (cell: string, hIdx: number) => `th_${hIdx}_${cell.length}_${this.colorScheme}`)
-              }
-              .backgroundColor(this.theme().tableHeaderBg)
-              .border({ width: { bottom: 1 }, color: this.theme().border })
-
-              // Data rows
-              ForEach(block.tableRows, (row: string[], rIdx: number) => {
-                Row() {
-                  ForEach(row, (cell: string, cIdx: number) => {
-                    Column() {
-                      this.buildRichSpans(MarkdownParser.parseInline(cell), 12, this.theme().textSecondary, false)
-                    }
-                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .constraintSize({ minWidth: 84, maxWidth: 180 })
-                    .alignItems(HorizontalAlign.Start)
-                  }, (cell: string, cIdx: number) => `td_${rIdx}_${cIdx}_${cell.length}_${this.colorScheme}`)
-                }
-                .border({ width: { bottom: 1 }, color: this.theme().divider })
-              }, (_row: string[], rIdx: number) => `tr_${rIdx}_${this.colorScheme}`)
-            }
-            .alignItems(HorizontalAlign.Start)
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-          .backgroundColor(this.theme().codeBlockBg)
-          .borderRadius(8)
-          .border({ width: 1, color: this.theme().border })
+          this.buildTable(block)
         } else {
           // Normal paragraph
           this.buildRichSpans(block.spans, this.baseFontSize, this.theme().textPrimary, false)
         }
-      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.rawText.length}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.blockVisualStateSignature(block, this.visualCacheRevision)}_${this.colorScheme}`)
+      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.kind === 'table' ? block.rawText : block.rawText.length}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.blockVisualStateSignature(block, this.visualCacheRevision)}_${this.colorScheme}`)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      const width = Number(newArea.width);
+      if (Number.isFinite(width) && width !== this.contentWidth) {
+        this.contentWidth = width;
+      }
+    })
   }
 }

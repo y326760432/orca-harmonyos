@@ -1,10 +1,16 @@
-import { LengthMetrics, promptAction, router } from '@kit.ArkUI';
+import { promptAction, router } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { HostStore } from '../storage/HostStore';
+import { V2DrawerStore } from '../storage/V2DrawerStore';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import { applyWindowThemeForContext, getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
+import { SettingsTitleBar, settingsTitleOptions } from '../components/SettingsTitleBar';
+
+interface SettingsRouteParams {
+  hostId: string;
+}
 
 @Entry
 @Component
@@ -130,33 +136,19 @@ struct SettingsPage {
     }
   }
 
+  private openAgentUsage(): void {
+    const params = router.getParams() as SettingsRouteParams | undefined;
+    const hosts = HostStore.getInstance();
+    const savedId = V2DrawerStore.getInstance().getLastSelectedHostId();
+    const hostId = params?.hostId || hosts.getHostById(savedId)?.id || hosts.getHosts()[0]?.id || '';
+    router.pushUrl({ url: 'pages/AgentUsagePage', params: { hostId } }).catch(() => {
+      this.showToast('无法打开用量统计');
+    });
+  }
+
   @Builder
   private buildTopBar() {
-    Row({ space: 10 }) {
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.chevron_left'))
-          .fontSize(18)
-          .fontColor([this.theme().textPrimary])
-      }
-      .width(40)
-      .height(40)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
-      .onClick(() => {
-        router.back();
-      })
-
-      Text('设置')
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.theme().textPrimary)
-
-      Blank()
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
-    .alignItems(VerticalAlign.Center)
+    SettingsTitleBar({ title: '设置' })
   }
 
   build() {
@@ -231,6 +223,32 @@ struct SettingsPage {
             .borderRadius(18)
             .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
             .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+
+            Row({ space: 12 }) {
+              Column({ space: 3 }) {
+                Text('用量统计')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().textPrimary)
+                Text('Agent 账号额度与余额')
+                  .fontSize(12)
+                  .fontColor(this.theme().textMuted)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(16)
+                .fontColor([this.theme().textMuted])
+            }
+            .width('100%')
+            .padding(16)
+            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+            .borderRadius(18)
+            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+            .accessibilityText('用量统计，Agent 账号额度与余额')
+            .onClick(() => this.openAgentUsage())
 
             // Local Notifications & Background Keep-Alive
             Column({ space: 12 }) {
@@ -402,13 +420,7 @@ struct SettingsPage {
       .hideBackButton(true)
       .title(
         { builder: this.buildTopBar(), height: this.statusBarHeightVp + 66 },
-        {
-          barStyle: BarStyle.STANDARD,
-          backgroundColor: Color.Transparent,
-          paddingStart: LengthMetrics.vp(0),
-          paddingEnd: LengthMetrics.vp(0),
-          systemMaterial: ImmersiveMaterialHelper.floatingButton(this.theme().isDark)
-        }
+        settingsTitleOptions(this.theme().isDark)
       )
       .width('100%')
       .height('100%')

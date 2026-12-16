@@ -201,7 +201,7 @@ export class MarkdownParser {
    * Parses inline Markdown (**bold**, *italic*, `code`, ~~strike~~, [label](url))
    * into an ordered array of styled spans for HarmonyOS native Text + Span rendering.
    */
-  static parseInline(input: string): MarkdownInlineSpan[] {
+  static parseInline(input: string, tableCell: boolean = false): MarkdownInlineSpan[] {
     const out: MarkdownInlineSpan[] = [];
     if (!input || input.length === 0) {
       return out;
@@ -317,7 +317,8 @@ export class MarkdownParser {
         let end = i + 7;
         while (end < len) {
           const c = input.charAt(end);
-          if (' \t\r\n)]}>"\'，。；、！？）'.indexOf(c) >= 0) {
+          if (' \t\r\n)]}>"\'，。；、！？）'.indexOf(c) >= 0 ||
+            (tableCell && c === '<' && /^<br[ \t]*\/?>/i.test(input.slice(end)))) {
             break;
           }
           end += 1;
@@ -341,6 +342,13 @@ export class MarkdownParser {
     }
 
     flushPlain();
+    if (tableCell) {
+      for (const span of out) {
+        if (span.kind !== 'code') {
+          span.text = span.text.replace(/<br[ \t]*\/?>/gi, '\n');
+        }
+      }
+    }
     return out;
   }
 
@@ -679,18 +687,28 @@ export class MarkdownParser {
 
       // 4. Table (| header | + | --- |)
       if (trimmed.indexOf('|') >= 0 && i + 1 < total && MarkdownParser.isTableSeparator(lines[i + 1])) {
+        const tableStart = i;
         const headers = MarkdownParser.parseTableRow(line);
         const rows: string[][] = [];
+        let columnCount = headers.length;
         i += 2;
         while (i < total) {
           const rLine = lines[i].trim();
           if (rLine.length === 0 || rLine.indexOf('|') < 0) {
             break;
           }
-          rows.push(MarkdownParser.parseTableRow(rLine));
+          const row = MarkdownParser.parseTableRow(rLine);
+          columnCount = Math.max(columnCount, row.length);
+          rows.push(row);
           i += 1;
         }
+        for (const row of [headers, ...rows]) {
+          while (row.length < columnCount) {
+            row.push('');
+          }
+        }
         const tb = makeEmptyBlock('table');
+        tb.rawText = lines.slice(tableStart, i).join('\n');
         tb.tableHeaders = headers;
         tb.tableRows = rows;
         blocks.push(tb);

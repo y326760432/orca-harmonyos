@@ -1,4 +1,5 @@
 import { HostStore } from './HostStore';
+import { NativeChatRouteParams } from '../services/OrcaModels';
 
 export const V2_DEFAULT_GROUP_ID = 'v2-default';
 export const V2_DEFAULT_GROUP_NAME = '默认分组';
@@ -65,6 +66,35 @@ export class V2DrawerStore {
     HostStore.getInstance().setV2StateJson('last_host_id', hostId).catch(() => {});
   }
 
+  getLastOpenedSession(hostId: string): NativeChatRouteParams | null {
+    try {
+      const raw = HostStore.getInstance().getV2StateJson(`last_session_${hostId}`);
+      if (raw) {
+        const session = JSON.parse(raw) as NativeChatRouteParams | null;
+        if (session && session.hostId === hostId && (session.sessionId || session.terminalHandle)) {
+          return session;
+        }
+      }
+    } catch {
+      // Ignore invalid or unavailable local state.
+    }
+    return null;
+  }
+
+  setLastOpenedSession(session: NativeChatRouteParams): void {
+    if (session.hostId && (session.sessionId || session.terminalHandle)) {
+      HostStore.getInstance().setV2StateJson(`last_session_${session.hostId}`, JSON.stringify(session)).catch(() => {});
+    }
+  }
+
+  forgetLastOpenedSession(hostId: string, sessionIds: string[], terminalHandle: string = ''): void {
+    const session = this.getLastOpenedSession(hostId);
+    if (session && (sessionIds.includes(session.sessionId) ||
+      (terminalHandle.length > 0 && session.terminalHandle === terminalHandle))) {
+      HostStore.getInstance().setV2StateJson(`last_session_${hostId}`, '').catch(() => {});
+    }
+  }
+
   getHostMeta(hostId: string): V2HostDrawerMeta {
     if (hostId.length === 0) {
       return emptyDrawerMeta();
@@ -113,6 +143,7 @@ export class V2DrawerStore {
     }
     this.metaCache.delete(hostId);
     HostStore.getInstance().setV2StateJson(`drawer_${hostId}`, '').catch(() => {});
+    HostStore.getInstance().setV2StateJson(`last_session_${hostId}`, '').catch(() => {});
   }
 
   isSessionPinned(meta: V2HostDrawerMeta, sessionKey: string): boolean {

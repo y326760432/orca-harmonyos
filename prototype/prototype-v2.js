@@ -7,6 +7,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   const edge = document.getElementById('v2-edge');
   const preparedHosts = new Set();
   const preferences = new Map();
+  const lastSessionByHost = new Map();
   // Per-session title-capsule completion indicator: { phase: 'working' | 'done' | 'leaving', timers: number[] }
   const capsuleStatusMap = new Map();
   const sharedNavigate = navigate;
@@ -25,6 +26,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   let swipe;
   let requestedDrawerSide = 'left';
   let drawerClosing;
+  const connectionReview = params.get('review') === 'connection';
 
   const symbols = {
     menu: '<path d="M4 7h16M4 12h12M4 17h8"/>',
@@ -127,6 +129,11 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   function landing(id) {
     if (!hosts.some(host => host.id === id)) return { page: 'hosts' };
     const workspace = workspaceFor(id);
+    const remembered = lastSessionByHost.get(id);
+    if (remembered && workspace.sessions[remembered]) {
+      workspace.sessions[remembered].unread = false;
+      return { page: 'chat', hostId: id, sessionId: remembered };
+    }
     const entry = workspace.phase === 'ready' && recentEntries(workspace, false)[0];
     if (!entry) return { page: 'workspace', hostId: id };
     entry[1].unread = false;
@@ -232,9 +239,9 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const groupName = escapeHtml(group?.drawerName || group?.name || defaultGroupName);
     const scenario = params.get('scenario');
     let hostState = 'online';
-    if (chat.phase === 'error' || workspacePhase === 'error') {
+    if (workspacePhase === 'error' || (!connectionReview && chat.phase === 'error')) {
       hostState = 'offline';
-    } else if (scenario === 'reconnecting' || chat.phase === 'loading' || workspacePhase === 'loading') {
+    } else if (scenario === 'reconnecting' || workspacePhase === 'loading' || (!connectionReview && chat.phase === 'loading')) {
       hostState = 'connecting';
     } else if (chat.working) {
       hostState = 'working';
@@ -447,6 +454,11 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
 
   function pickHost(id) {
     if (!hosts.some(host => host.id === id)) return;
+    if (id === hostId) {
+      closeSheet();
+      if (workspaceFor(id).phase === 'error') reconnect();
+      return;
+    }
     hostId = id;
     withinDrawer(landing(id), true);
     drawDrawer({ reset: true });
@@ -479,6 +491,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const position = hosts.findIndex(host => host.id === hostToRemove);
     if (position < 0) return;
     const [removed] = hosts.splice(position, 1);
+    lastSessionByHost.delete(removed.id);
     hostToRemove = undefined;
     if (removed.id === hostId) {
       hostId = hosts[0]?.id || '';
@@ -837,20 +850,39 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       <div class="choice-row">${button('取消', 'dismiss')}${button('移除分组', 'v2-confirm-remove-group', 'delete-confirm')}</div></section>`);
   }
 
-  function reconnect() {
+  function reconnect(fail = false) {
     const id = route.hostId;
+    if (!id) return;
     const workspace = workspaceFor(id);
+    if (workspace.phase === 'loading') return;
     workspace.phase = 'loading';
-    render();
+    render({ keep: true });
     setTimeout(() => {
-      workspace.phase = 'ready';
-      if (route.page === 'workspace' && route.hostId === id) withinDrawer(landing(id), true);
+      workspace.phase = fail ? 'error' : 'ready';
+      if (route.hostId !== id) return;
+      if (connectionReview && !fail && route.page === 'chat') {
+        const target = route;
+        const chat = getConversation(target);
+        if (chat.phase === 'ready') {
+          chat.phase = 'loading';
+          setTimeout(() => {
+            chat.phase = 'ready';
+            if (chatIsOpen(target)) render({ keep: true });
+          }, 1800);
+        }
+      }
+      if (route.page === 'workspace' && !fail) withinDrawer(landing(id), true);
+      else if (route.page === 'chat' || route.page === 'workspace') render({ keep: true });
     }, 720);
   }
 
   views.chat = () => sharedChatView(renderChatHeader);
   views.hosts = views.workspace = renderHome;
   render = options => {
+    if (route.page === 'chat') {
+      const current = workspaceFor(route.hostId).sessions[route.sessionId];
+      if (current && !current.draftGroupId) lastSessionByHost.set(route.hostId, route.sessionId);
+    }
     sharedRender(options);
     placeHeaderActions();
     if (sheet.startsWith('v2-location')) sheetTrigger = app.querySelector('[data-action="v2-location"]');
@@ -926,7 +958,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     'v2-delete-session': () => { setSessionAction(); showSessionDelete(); },
     'v2-remove-group': () => removeGroup(),
     'v2-confirm-remove-group': () => removeGroup(true),
-    'v2-reconnect': reconnect,
+    'v2-reconnect': () => reconnect(),
     'v2-demo-complete': () => {
       if (route.page !== 'chat') return;
       const chat = getConversation();
@@ -1023,6 +1055,12 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   if (hostId) {
     const workspace = workspaceFor();
     if (route.page === 'hosts' || route.page === 'workspace' || route.sessionId && !workspace.sessions[route.sessionId]) prepareRoute(landing(hostId));
+  }
+  if (params.get('review') === 'resume' || connectionReview) {
+    document.getElementById('v2-resume-review').hidden = false;
+    document.body.classList.add('v2-resume-preview');
+    document.getElementById('v2-resume').addEventListener('click', () => reconnect());
+    document.getElementById('v2-resume-offline').addEventListener('click', () => reconnect(true));
   }
   const grip = params.get('grip');
   if (grip !== null) {

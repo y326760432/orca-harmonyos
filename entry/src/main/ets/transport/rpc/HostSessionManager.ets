@@ -47,6 +47,7 @@ export class HostSessionManager {
   // In-flight handshake deduplication
   private inFlightHostId: string = '';
   private inFlightPromise: Promise<HostConnectionBundle> | null = null;
+  private connectionGeneration: number = 0;
 
   // Global notification & background keep-alive tracking
   private monitorStatusSubId: string = '';
@@ -600,9 +601,10 @@ export class HostSessionManager {
       this.activeRpc = null;
     }
 
-    const connectTask = this.performConnect(host, onStage, onLog)
+    const generation = ++this.connectionGeneration;
+    const connectTask = this.performConnect(host, generation, onStage, onLog)
       .finally(() => {
-        if (this.inFlightHostId === hostId) {
+        if (this.connectionGeneration === generation) {
           this.inFlightHostId = '';
           this.inFlightPromise = null;
         }
@@ -615,6 +617,7 @@ export class HostSessionManager {
 
   private async performConnect(
     host: PairedHostRecord,
+    generation: number,
     onStage?: (stage: string) => void,
     onLog?: (line: string) => void
   ): Promise<HostConnectionBundle> {
@@ -639,6 +642,9 @@ export class HostSessionManager {
 
     try {
       await rpc.connect();
+      if (this.connectionGeneration !== generation) {
+        throw new Error('主机连接已切换');
+      }
       this.activeHostId = host.id;
       this.activeRpc = rpc;
       this.activeHostRecord = host;
@@ -692,12 +698,13 @@ export class HostSessionManager {
   }
 
   disconnectHostIfActive(hostId: string): void {
-    if (this.activeHostId === hostId) {
+    if (this.activeHostId === hostId || this.inFlightHostId === hostId) {
       this.disconnectActive();
     }
   }
 
   disconnectActive(): void {
+    this.connectionGeneration += 1;
     this.detachMonitorConnListener();
     this.stopGlobalNotificationMonitor();
     LocalNotificationService.getInstance().stopBackgroundKeepAlive().catch(() => {});
