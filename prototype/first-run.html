@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>HOrca · 品牌与启动</title>
+  <link rel="icon" href="horca/mark.svg">
+  <link rel="stylesheet" href="prototype.css">
+  <link rel="stylesheet" href="horca/app.css">
+  <link rel="stylesheet" href="horca/first-run.css">
+  <script src="horca/first-run.js" defer></script>
+</head>
+<body>
+  <div class="device">
+    <div class="status-bar" aria-hidden="true">
+      <span>09:41</span>
+      <span class="status-icons"><i class="signal"></i><i class="wifi"></i><i class="battery">86</i></span>
+    </div>
+    <main>
+      <section id="icon" hidden>
+        <a class="hero-icon" href="horca/mark.svg" target="_blank" rel="noopener" aria-label="查看原始矢量图标">
+          <img src="horca/mark.svg" alt="HOrca 图标，一只跃出水面的虎鲸">
+        </a>
+        <h1>HOrca</h1>
+        <div class="sizes">
+          <figure><img src="horca/mark.svg" width="64" height="64" alt="圆角方形"><figcaption>64</figcaption></figure>
+          <figure><img src="horca/mark.svg" width="48" height="48" alt="圆形"><figcaption>48</figcaption></figure>
+          <figure><img src="horca/mark.svg" width="32" height="32" alt="圆角方形"><figcaption>32</figcaption></figure>
+          <figure><img src="horca/mark.svg" width="24" height="24" alt="圆形"><figcaption>24</figcaption></figure>
+        </div>
+      </section>
+      <button id="launch" hidden aria-label="预览下一步，首次隐私授权">
+        <img class="jump" src="horca/mark.svg#solo" alt="">
+        <span class="wordmark">HOrca</span>
+      </button>
+      <section id="privacy" hidden>
+        <header>
+          <img class="small-mark" src="horca/mark.svg" width="78" height="78" alt="">
+          <h1>欢迎使用 HOrca</h1>
+          <p>连接电脑，随时继续你的工作。</p>
+        </header>
+        <div class="summary">
+          <div>
+            <i class="glass"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="3"/><path d="M9 21h6m-3-4v4"/></svg></i>
+            <div><h2>连接你的电脑</h2>
+              <p>HOrca 是第三方 Orca 客户端。你发送的消息和文件会直接传到配对的电脑，或经第三方中继转发。</p></div>
+          </div>
+          <div>
+            <i class="glass"><svg viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5.5 4.4 9.2 8.5 11 4.1-1.8 8.5-5.5 8.5-11V5.5Z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></svg></i>
+            <div><h2>由你决定何时授权</h2>
+              <p>使用语音输入时才会申请麦克风权限。即使拒绝，也可以继续打字。</p></div>
+          </div>
+        </div>
+        <footer>
+          <p>请先阅读<button data-doc="terms">《用户协议》</button>和<button data-doc="policy">《隐私政策》</button></p>
+          <button class="btn xl primary" id="accept">同意并继续</button>
+          <button class="decline" id="refuse">不同意</button>
+        </footer>
+      </section>
+      <section id="declined" hidden>
+        <h1>未同意协议</h1>
+        <p>HOrca 尚未连接任何电脑。<br>你可以关闭应用，或返回查看协议。</p>
+        <button class="btn xl glass" id="return">返回查看</button>
+      </section>
+    </main>
+    <div class="gesture-bar" aria-hidden="true"><i></i></div>
+    <dialog aria-labelledby="title">
+      <div class="sheet">
+        <header>
+          <h2 id="title"></h2>
+          <button class="glass" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+        </header>
+        <article id="policy" hidden>
+          <h3>连接与存储</h3>
+          <p>扫码、粘贴或输入配对码后，HOrca 使用配对信息识别你的电脑。为便于重新连接，会在本机保存主机信息和连接凭据。可以在主机管理中移除已配对的电脑。</p>
+          <h3>消息与附件</h3>
+          <p>你发送的消息和附件会传至配对的电脑。连接可经过第三方中继。电脑端可能将内容发送给你配置的 AI 服务，请留意相应服务的数据处理规则。</p>
+          <h3>可选功能</h3>
+          <p>语音输入会使用系统语音识别。开启任务提醒后，系统可显示任务通知。你可以在系统设置中管理权限，在应用设置中清理缓存。</p>
+        </article>
+        <article id="terms" hidden>
+          <h3>适用范围</h3>
+          <p>HOrca 是独立开发的第三方客户端，未获 Orca 官方授权，与其不存在隶属关系。使用连接功能需在电脑端安装并配置 Orca。</p>
+          <h3>设备与任务</h3>
+          <p>请仅配对你有权使用的设备，妥善保管配对码。发送指令、修改文件或批准任务前，请核对目标主机和操作内容。</p>
+          <h3>第三方服务</h3>
+          <p>你在电脑端选用的模型和中继服务受相应提供方条款约束。AI 生成的内容可能有误，执行前请仔细核对。</p>
+        </article>
+        <div id="unavailable" hidden>
+          <p>暂时无法显示这份文档，请重试。</p>
+          <button id="retry" class="btn glass lg">重试</button>
+        </div>
+        <p class="draft">设计预览 · 协议内容为草稿</p>
+      </div>
+    </dialog>
+  </div>
+</body>
+</html>

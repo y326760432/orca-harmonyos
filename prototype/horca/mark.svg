@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <defs>
+    <radialGradient id="pearl" cx=".4" cy=".29" r=".79">
+      <stop stop-color="#fff"/>
+      <stop offset=".47" stop-color="#f5fbff"/>
+      <stop offset=".78" stop-color="#c4eaff"/>
+      <stop offset="1" stop-color="#87acfc"/>
+    </radialGradient>
+    <linearGradient id="ice" x1=".15" y1=".4" x2=".85" y2=".75">
+      <stop stop-color="#befaff"/>
+      <stop offset=".43" stop-color="#f4ffff"/>
+      <stop offset=".74" stop-color="#b9d9ff"/>
+      <stop offset="1" stop-color="#c4bbff"/>
+    </linearGradient>
+    <linearGradient id="glint" x2=".9" y2=".3">
+      <stop stop-color="#fff" stop-opacity=".12"/>
+      <stop offset=".45" stop-color="white"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".3"/>
+    </linearGradient>
+    <linearGradient id="ink" x1=".4" y1="0" x2=".61" y2=".93">
+      <stop stop-color="#46505e"/>
+      <stop offset=".27" stop-color="#242a34"/>
+      <stop offset=".57" stop-color="#0a0d13"/>
+      <stop offset="1" stop-color="#182235"/>
+    </linearGradient>
+    <linearGradient id="fin" x1=".7" y1=".9" x2=".3" y2="0">
+      <stop stop-color="#10151d"/>
+      <stop offset=".65" stop-color="#151b25"/>
+      <stop offset="1" stop-color="#434f63"/>
+    </linearGradient>
+    <linearGradient id="belly" x1=".25" y1=".75" x2=".85" y2=".33">
+      <stop stop-color="#93b9e6"/>
+      <stop offset=".45" stop-color="#f4fdff"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <filter id="shade" x="-40%" y="-40%" width="180%" height="190%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <path id="whale" d="M61 166C69 148 78 128 92 111C101 99 97 82 88 59Q86 53 93 55C111 59 124 70 134 81C163 65 199 63 216 86C222 95 221 103 214 111C201 128 164 136 143 151C120 167 97 171 76 175C74 198 57 209 39 209Q35 209 38 205Q48 193 49 180C37 177 28 168 23 155Q21 150 27 151C43 152 53 157 61 166Z"/>
+  </defs>
+  <style>#solo:target + g {display:none}</style>
+  <g id="solo"/>
+  <g>
+  <path fill="url(#pearl)" d="M0 0H256V256H0Z"/>
+  <path fill="url(#ice)" d="M0 162Q94 267 256 91V256H0Z"/>
+  <path fill="#8abffe" opacity=".24" d="M0 136Q78 272 256 156V256H0Z"/>
+  <path fill="none" stroke="url(#glint)" stroke-width="1.4" d="M0 162Q94 267 256 91"/>
+  <path fill="none" stroke="url(#glint)" d="M0 136Q78 272 256 156"/>
+  </g>
+  <g transform="translate(14 6) scale(.93)">
+    <use href="#whale" transform="translate(0 9)" fill="#3261ac" opacity=".26" filter="url(#shade)"/>
+    <use href="#whale" fill="url(#ink)"/>
+    <path fill="url(#belly)" d="M76 175C121 156 132 126 170 117C191 112 210 112 219 101Q218 107 214 111C201 128 164 136 143 151C120 167 97 171 76 175Z"/>
+    <path fill="url(#fin)" d="M122 137Q135 120 156 128C160 150 148 174 128 186Q117 192 120 181Q128 156 122 137"/>
+    <path fill="#fff" d="M151 107C147 101 154 92 166 88C173 86 181 87 180 92C178 99 157 113 151 107Z"/>
+    <path fill="#c4e7ff" opacity=".34" d="M134 81C163 65 199 63 216 86C188 63 154 76 122 91Z"/>
+  </g>
+</svg>

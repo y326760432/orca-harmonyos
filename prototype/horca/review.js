@@ -1,5 +1,6 @@
 'use strict';
 const groups = {
+  brand: ['品牌与启动', ['应用图标', 'start=icon'], ['启动页', 'start=launch'], ['首次隐私授权', 'start=privacy']],
   main: ['核心页面', ['空会话', 'start=welcome'], ['配对主机', '#pair'], ['设置', '#settings']],
   manage: ['会话管理', ['会话抽屉', 'start=drawer#chat/mac/codex'], ['选择主机', 'start=hosts#chat/mac/codex'], ['新建会话', 'start=create#chat/mac/codex']],
   chat: ['对话详情', ['会话内容', '#chat/mac/codex'], ['执行中', '#chat/mac/running'], ['文件预览', '#preview/mac/codex/readme']],
@@ -46,7 +47,8 @@ function setMode(value) {
 }
 
 function target(page) {
-  return `horca.html?theme=${mode}${page.startsWith('#') ? '' : '&'}${page}`;
+  const file = group === 'brand' ? 'first-run' : 'horca';
+  return `${file}.html?theme=${mode}${page.startsWith('#') ? '' : '&'}${page}`;
 }
 
 function showGroup() {

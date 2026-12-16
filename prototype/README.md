@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**视觉与交互已通过审核 · 品牌与启动**　[三屏对照](index.html?view=brand) · [从启动页体验](first-run.html) · [浅色图](horca/brand-light.png) · [深色图](horca/brand-dark.png) · [审核步骤](horca/DESIGN.md#品牌与启动视觉与交互已审核通过)
+
 **石墨黑版已通过审核**　打开 [HOrca 设计预览](index.html)，在同一屏对照空会话、配对主机和设置。顶部切换页面分组和深浅色，刷新图标重置当前分组的预览。窄屏可横滑，点每张图下的名称可单独打开。预览工具栏仅用于本次审核。
 
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 450" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="water" x1=".36" y1="0" x2=".68" y2="1">
+      <stop stop-color="#bff9ff" stop-opacity=".9"/>
+      <stop offset=".24" stop-color="#8fd3ff" stop-opacity=".46"/>
+      <stop offset=".6" stop-color="#97a5ff" stop-opacity=".27"/>
+      <stop offset="1" stop-color="#e4faff" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="wash" x1=".45" x2=".56" y2="1">
+      <stop stop-color="white" stop-opacity=".92"/>
+      <stop offset=".18" stop-color="#9edefb" stop-opacity=".64"/>
+      <stop offset=".54" stop-color="#6da8ff" stop-opacity=".07"/>
+      <stop offset="1" stop-color="#d1ddff" stop-opacity=".38"/>
+    </linearGradient>
+    <linearGradient id="foam" x1="0" y1="0" x2="1" y2=".3">
+      <stop stop-color="#abedff" stop-opacity=".05"/>
+      <stop offset=".38" stop-color="#fff"/>
+      <stop offset=".81" stop-color="#edffff" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#b8cbff" stop-opacity=".45"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-70%" width="200%" height="240%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <path id="rear" d="M-80 225C122 366 248 163 311 111S439 72 498 149"/>
+    <path id="front" d="M-68 116C90 113 175 407 477 160"/>
+    <path id="curl" d="M-88 282C56 192 170 446 463 112"/>
+  </defs>
+  <path d="M-80 225C122 366 248 163 311 111S439 72 498 149V470H-80Z" fill="url(#water)"/>
+  <path d="M-68 116C90 113 175 407 477 160V470H-68Z" fill="url(#wash)"/>
+  <path d="M-88 282C56 192 170 446 463 112V470H-88Z" fill="url(#water)" opacity=".66"/>
+  <g fill="none" stroke="url(#foam)">
+    <g stroke-width="12" filter="url(#glow)" opacity=".68"><use href="#rear"/><use href="#front"/><use href="#curl"/></g>
+    <use href="#rear" stroke-width="1.5"/>
+    <use href="#front" stroke-width="2"/>
+    <use href="#curl" stroke-width="1"/>
+    <g opacity=".53">
+      <path d="M-54 257C210 378 276 49 432 97"/>
+      <path d="M-33 105C96 140 168 358 454 201"/>
+      <path d="M-65 251C80 262 155 436 445 172"/>
+    </g>
+  </g>
+</svg>
