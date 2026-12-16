@@ -1731,13 +1731,15 @@ export class OrcaNativeService {
         const notifId = getStr(nRec, 'notificationId') || getStr(nRec, 'id') ||
           `${getStr(nRec, 'notificationEpoch')}_${getNum(nRec, 'notificationSeq', 0)}`;
         const targetRec = asRecord(nRec['target']) ?? asRecord(nRec['route']) ?? asRecord(nRec['context']) ?? asRecord(nRec['data']);
+        const structuredOrigin = asRecord(nRec['structuredOrigin']);
         const rawPaneKey = getStr(nRec, 'paneKey') || getStr(targetRec, 'paneKey');
         const rawTabId = getStr(nRec, 'tabId') || getStr(targetRec, 'tabId');
         let resolvedSessionId =
           getStr(nRec, 'sessionId') ||
           getStr(nRec, 'agentSessionId') ||
           getStr(targetRec, 'sessionId') ||
-          getStr(targetRec, 'agentSessionId');
+          getStr(targetRec, 'agentSessionId') ||
+          getStr(structuredOrigin, 'sessionId');
         if (resolvedSessionId.length === 0 && rawPaneKey.startsWith('agent-session:')) {
           resolvedSessionId = rawPaneKey.slice('agent-session:'.length);
         }

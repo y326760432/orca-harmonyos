@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**通知跳转回归预览**　[三屏对照](index.html?view=notification) · [检查步骤](#通知跳转)
+
 **待审核 · 上架前的隐私与协议**　[三屏对照](index.html?view=privacy) · [首次使用](first-run.html?start=privacy) · [设置与撤回](horca.html?theme=light#settings) · [审核步骤](horca/DESIGN.md#隐私与协议待审核) · [应用市场预览](../appgallery/preview.html)
 
 **已审核 · 隐藏与恢复**　[三屏对照](index.html?view=hidden) · [从抽屉开始](horca.html?theme=light&start=drawer&hidden=demo#chat/mac/chinese-greeting) · [审核步骤](#隐藏与恢复)
@@ -11,6 +13,18 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 通知跳转
+
+点模拟通知「orca-harmonyos - Codex 已完成」。以通知附带的会话标识定位 `Chinese Greeting`，PC 工作区名和最近打开的会话只用于展示。验证时让「鹈鹕蹬车海边动画」作为最近会话，复现触发错误跳转的条件。
+
+| 审核场景 | 预期结果 |
+| --- | --- |
+| [后台点开](horca.html?theme=light&review=notification#chat/mac/terminal) | 点击通知后从动画会话切到 `Chinese Greeting`，直接显示回复。 |
+| [冷启动或尚未同步](horca.html?theme=light&review=notification&delivery=cold#chat/mac/terminal) | 点击通知后直接显示 `Chinese Greeting` 的标题和同步状态，加载完成后显示回复。 |
+| [连接失败与重试](horca.html?theme=dark&review=notification&delivery=offline#chat/mac/terminal) | 保留 `Chinese Greeting` 的标题，展示现有的连接失败提示。点「重试」后打开同一个目标会话。 |
+
+Mac 的真实通知事件将会话 ID 放在 `structuredOrigin.sessionId`。旧解析遗漏了该字段，导致有效通知按无会话 ID 的路径处理。用真实通知结构和 ArkTS 路由代码复现了旧行为，并验证修正后会话即使从抽屉隐藏，也能按 ID 打开。ArkTS 构建与旧包名调试包签名校验通过，真机离线期间未安装验证。
 
 ## 隐藏与恢复
 

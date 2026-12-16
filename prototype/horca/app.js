@@ -118,6 +118,33 @@ function applyTheme(value) {
   if (route.page === 'settings') render({keep:true});
 }
 
+function notificationReview(mode) {
+  const hostId = 'mac';
+  const workspace = getWorkspace(hostId);
+  const target = { page: 'chat', hostId, sessionId: 'chinese-greeting' };
+  workspace.sessions[target.sessionId] = { title: 'Chinese Greeting', agent: 'Codex', kind: 'chat', status: 'idle' };
+  workspace.groups.find(group => group.id === 'harmony').sessions.push(target.sessionId);
+  getConversation(target).messages.push({ type: 'assistant', text: '隐藏与恢复功能已提交并推送。', time: '22:17' });
+  workspace.sessions.terminal.title = '鹈鹕蹬车海边动画';
+  workspace.sessions.terminal.activityAt = 100;
+  prepareRoute({ page: 'chat', hostId, sessionId: 'terminal' });
+  notificationBanner.innerHTML = `<button type="button" data-action="review-open-notification">
+    <small>HOrca · 任务通知</small><strong>orca-harmonyos - Codex 已完成</strong>
+    <span>隐藏与恢复功能已提交并推送。</span></button>`;
+  actions['review-open-notification'] = () => {
+    dismissNotificationBanner();
+    const chat = getConversation(target);
+    if (mode === 'cold' || mode === 'offline') {
+      chat.phase = 'loading';
+      setTimeout(() => {
+        chat.phase = mode === 'offline' ? 'error' : 'ready';
+        if (route.hostId === target.hostId && route.sessionId === target.sessionId) render({ keep: true });
+      }, 900);
+    }
+    navigate(target);
+  };
+}
+
 function init() {
   Object.assign(sampleImage, {name:'HOrca.webp', url:'horca/orca.webp', size:'187 KB'});
   views.pair = renderPairing;
@@ -179,6 +206,10 @@ function init() {
   });
   const start = params.get('start');
   if (start === 'manual') pair.manual = true;
+  if (params.get('review') === 'notification') {
+    notificationReview(params.get('delivery'));
+    return;
+  }
   if (location.hash === '#chat/mac/welcome' || (!location.hash && (start === 'welcome' || !params.has('scenario')))) {
     const host = hosts[0];
     if (!host || getWorkspace(host.id).phase !== 'ready') return;
