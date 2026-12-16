@@ -39,6 +39,9 @@ const KEY_PREFER_NATIVE_UI = 'prefer_native_ui';
 const KEY_NOTIFICATIONS_ENABLED = 'notifications_enabled';
 const KEY_BG_KEEP_ALIVE_ENABLED = 'bg_keep_alive_enabled';
 const KEY_SMART_GRIP_ENABLED = 'smart_grip_enabled';
+const KEY_NOTICE_VERSION = 'accepted_notice_version';
+// Change this when publishing the final text. Draft consent must not carry over.
+const NOTICE_VERSION = 'draft-1';
 
 export class HostStore {
   private static instance: HostStore | null = null;
@@ -125,9 +128,24 @@ export class HostStore {
     await prefs.flush();
   }
 
-  getColorScheme(): 'dark' | 'light' {
+  hasAcceptedNotice(): boolean {
+    return this.ensureHostPrefs().getSync(KEY_NOTICE_VERSION, '') === NOTICE_VERSION;
+  }
+
+  async acceptNotice(): Promise<void> {
     const prefs = this.ensureHostPrefs();
-    const v = prefs.getSync(KEY_COLOR_SCHEME, 'dark') as string;
+    await prefs.put(KEY_NOTICE_VERSION, NOTICE_VERSION);
+    try {
+      await prefs.flush();
+    } catch (error) {
+      prefs.deleteSync(KEY_NOTICE_VERSION);
+      throw error as Error;
+    }
+  }
+
+  getColorScheme(fallback: 'dark' | 'light' = 'dark'): 'dark' | 'light' {
+    const prefs = this.ensureHostPrefs();
+    const v = prefs.getSync(KEY_COLOR_SCHEME, fallback) as string;
     return v === 'light' ? 'light' : 'dark';
   }
 

@@ -6,11 +6,17 @@ import { HostStore } from '../storage/HostStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import { NativeChatRouteParams } from '../services/OrcaModels';
-import { applyWindowSystemBars } from '../theme/AppTheme';
+import { applyWindowSystemBars, applyWindowThemeForContext } from '../theme/AppTheme';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
+  private pendingWant?: Want;
+  private ready: boolean = false;
+  private foreground: boolean = false;
+  private starting: boolean = false;
+  private stage?: window.WindowStage;
+
   private readWantParamStr(params: Record<string, Object> | undefined, key: string): string {
     if (!params) {
       return '';
@@ -52,24 +58,16 @@ export default class EntryAbility extends UIAbility {
           'params': routeParams as Object,
           'nonce': Date.now()
         };
-        hilog.info(
-          0xFF00,
-          'OrcaNotify',
-          'Notification tap want: target=%{public}s host=%{public}s session=%{public}s term=%{public}s title=%{public}s',
-          target,
-          hostId,
-          sessionId,
-          terminalHandle,
-          routeParams.title
-        );
         AppStorage.setOrCreate('pendingNotificationChatJson', JSON.stringify(wrapped));
       }
     }
   }
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
-    LocalNotificationService.getInstance().setAbilityContext(this.context);
-    LocalNotificationService.getInstance().setForegroundState(true);
+    this.pendingWant = want;
+    this.context.eventHub.on('horca.acceptNotice', this.acceptNotice);
+    this.context.eventHub.on('horca.checkNotice', this.checkNotice);
+    this.context.eventHub.on('horca.declineNotice', this.discardPendingWant);
     try {
       errorManager.on('error', {
         onUnhandledException: (errMsg: string) => {
@@ -93,24 +91,48 @@ export default class EntryAbility extends UIAbility {
     } catch (e) {
       hilog.warn(DOMAIN, 'Orca', 'setColorMode failed: %{public}s', (e as Error).message);
     }
+  }
+
+  private startServices(): void {
+    if (this.ready) {
+      return;
+    }
+    LocalNotificationService.getInstance().setAbilityContext(this.context);
+    LocalNotificationService.getInstance().setForegroundState(this.foreground);
     try {
       webview.WebviewController.initializeWebEngine();
     } catch (e) {
       hilog.warn(DOMAIN, 'Orca', 'initializeWebEngine failed: %{public}s', (e as Error).message);
     }
-    this.handleIncomingWant(want);
+    this.ready = true;
+    if (this.pendingWant) {
+      this.handleIncomingWant(this.pendingWant);
+      this.pendingWant = undefined;
+    }
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
-    this.handleIncomingWant(want);
+    if (this.ready) {
+      this.handleIncomingWant(want);
+    } else {
+      this.pendingWant = want;
+    }
   }
 
   onForeground(): void {
+    this.foreground = true;
+    if (!this.ready) {
+      return;
+    }
     LocalNotificationService.getInstance().setForegroundState(true);
     HostSessionManager.getInstance().onAppForeground();
   }
 
   onBackground(): void {
+    this.foreground = false;
+    if (!this.ready) {
+      return;
+    }
     LocalNotificationService.getInstance().setForegroundState(false);
     HostSessionManager.getInstance().onAppBackground();
   }
@@ -165,30 +187,78 @@ export default class EntryAbility extends UIAbility {
       });
   }
 
+  private discardPendingWant = (): void => {
+    this.pendingWant = undefined;
+  };
+
+  private acceptNotice = (): void => {
+    if (AppStorage.get<string>('startupPhase') === 'notice') {
+      this.continueStartup(true);
+    }
+  };
+
+  private checkNotice = (): void => {
+    this.continueStartup(false);
+  };
+
+  private async continueStartup(accept: boolean): Promise<void> {
+    const stage = this.stage;
+    if (!stage || this.starting) {
+      return;
+    }
+    this.starting = true;
+    AppStorage.setOrCreate('startupPhase', 'loading');
+    try {
+      const store = HostStore.getInstance();
+      await store.init(this.context);
+      if (this.stage !== stage) {
+        return;
+      }
+      const scheme = store.getColorScheme(this.systemScheme());
+      applyWindowThemeForContext(this.context, scheme);
+      if (accept) {
+        await store.acceptNotice();
+      }
+      if (!store.hasAcceptedNotice()) {
+        AppStorage.setOrCreate('startupPhase', 'notice');
+        return;
+      }
+      const win = await stage.getMainWindow();
+      if (this.stage === stage) {
+        this.startServices();
+        await win.getUIContext().getRouter().replaceUrl({ url: 'pages/NativeChatPage' });
+      }
+    } catch {
+      hilog.error(DOMAIN, 'Orca', 'Startup failed');
+      AppStorage.setOrCreate('startupPhase', 'error');
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private systemScheme(): 'dark' | 'light' {
+    return this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK ? 'dark' : 'light';
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    HostStore.getInstance().init(this.context)
-      .then(() => {
-        const savedScheme = HostStore.getInstance().getColorScheme();
-        try {
-          this.context.getApplicationContext().setColorMode(
-            savedScheme === 'light'
-              ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
-              : ConfigurationConstant.ColorMode.COLOR_MODE_DARK
-          );
-        } catch {
-          // ignore
-        }
-        AppStorage.setOrCreate('colorScheme', savedScheme);
-        windowStage.loadContent('pages/NativeChatPage', (err) => {
-          if (err.code) {
-            hilog.error(DOMAIN, 'Orca', 'Failed to load content: %{public}s', JSON.stringify(err));
-            return;
-          }
-          this.configureImmersiveWindow(windowStage, savedScheme);
-        });
-      })
-      .catch((e: Error) => {
-        hilog.error(DOMAIN, 'Orca', 'HostStore init failed: %{public}s', e.message);
-      });
+    this.stage = windowStage;
+    AppStorage.setOrCreate('startupPhase', 'loading');
+    this.configureImmersiveWindow(windowStage, this.systemScheme());
+    windowStage.loadContent('pages/FirstRunPage', (err) => {
+      if (err.code) {
+        hilog.error(DOMAIN, 'Orca', 'Failed to load startup page: %{public}d', err.code);
+        return;
+      }
+    });
+  }
+
+  onWindowStageDestroy(): void {
+    this.stage = undefined;
+  }
+
+  onDestroy(): void {
+    this.context.eventHub.off('horca.acceptNotice', this.acceptNotice);
+    this.context.eventHub.off('horca.checkNotice', this.checkNotice);
+    this.context.eventHub.off('horca.declineNotice', this.discardPendingWant);
   }
 }

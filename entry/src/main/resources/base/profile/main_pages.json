@@ -1,5 +1,6 @@
 {
   "src": [
+    "pages/FirstRunPage",
     "pages/Index",
     "pages/PairPage",
     "pages/NativeHostPage",
