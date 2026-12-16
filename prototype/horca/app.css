@@ -5,6 +5,7 @@
   --border: #cddbf0; --divider: #819ac632; --secondary: #e4e7ec; --input: #ffffffb8;
   --fog: #ffffff91; --thick: #f1f6fff0; --rim: #fffe; --shine: #fff; --shadow: #3a62921b;
   --sky: #baddff; --mist: #c5f4ff; --violet: #d6d2ff; --surf: .84; --scrim: #1c324653;
+  --drawer-veil: rgb(250 251 254 / 66%);
   --send-disabled: #8c919b; --active: linear-gradient(168deg,#343539,#18191c 54%,#111215);
   --button-edge: #111215b3; --button-shadow: #12141b29; --message: #202125;
 }
@@ -14,6 +15,7 @@
   --border: #374766; --divider: #9ebcff26; --secondary: #233653; --input: #24314b;
   --fog: #182944af; --thick: #122038f2; --rim: #cee8ff32; --shine: #f6faff29; --shadow: #0004;
   --sky: #134173; --mist: #0d3a5b; --violet: #302f66; --surf: .27; --scrim: #0007;
+  --drawer-veil: rgb(16 23 35 / 62%);
   --card: #1b2a42; --sub-card: #233452; --sheet: #162138; --assistant: #152239;
   --send-disabled: #525967; --active: linear-gradient(168deg,#fff,#f3f4f6 55%,#e3e5ea);
   --button-edge: #ffffffb3; --button-shadow: #0004; --message: #35383f;
@@ -164,7 +166,38 @@ button:active:not(:disabled) { transform:scale(.98) }
 .usage-state span { font-size:14px; line-height:1.7 }
 
 /* Drawer and bottom sheets */
-.v2-drawer { background:linear-gradient(var(--fog),var(--fog)),var(--aura),var(--thick); border-color:var(--rim); backdrop-filter:blur(30px) }
+.device-v2 { --drawer-radius:48px; --drawer-corners:var(--drawer-radius) 0 0 var(--drawer-radius) }
+.device-v2[data-drawer-side=right] { --drawer-corners:0 var(--drawer-radius) var(--drawer-radius) 0 }
+.device-v2 .app {
+  position:relative; z-index:1; overflow:clip;
+  transition:transform .23s ease, border-radius .23s ease;
+}
+.device-v2 #v2-edge { z-index:1 }
+.device-v2.drawer-open :is(.app,.v2-scrim) { border-radius:var(--drawer-corners) }
+.device-v2 .v2-scrim {
+  background:var(--drawer-veil);
+  backdrop-filter:blur(2px) saturate(.75);
+  box-shadow:0 0 18px #0c1c341f;
+  transition:opacity .23s ease, visibility .23s ease, inset .23s ease, border-radius .23s ease;
+  visibility:hidden;
+}
+.device-v2:not(.drawer-open) .v2-scrim { inset:0 }
+.device-v2.drawer-open .v2-scrim { visibility:visible; opacity:1; transform:none }
+@media (prefers-reduced-transparency:reduce) {
+  .device-v2 .v2-scrim { background:var(--page); backdrop-filter:none }
+}
+/* Extend the drawer material beneath the two curved corners of the chat. */
+.device-v2 .v2-drawer,.device-v2[data-drawer-side=right] .v2-drawer {
+  z-index:0; background:none; border:none; box-shadow:none;
+}
+.v2-drawer::before {
+  content:""; position:absolute; inset:0 auto 0 0; z-index:-1; pointer-events:none;
+  width:100%; transition:width .23s ease;
+  background:linear-gradient(var(--fog),var(--fog)),var(--aura),var(--thick);
+  backdrop-filter:blur(30px);
+}
+.drawer-open .v2-drawer::before { width:min(100vw,var(--device-width)) }
+.device-v2[data-drawer-side=right] .v2-drawer::before { inset:0 0 0 auto }
 .v2-drawer-top { background:none; padding:0 17px 12px }
 .v2-host-trigger { padding:6px 0 }
 .v2-host-trigger strong { font-size:17px }
@@ -216,7 +249,7 @@ button:active:not(:disabled) { transform:scale(.98) }
   .pref { gap:8px }
 }
 @media(prefers-reduced-transparency:reduce) { .device { --fog:var(--card); --thick:var(--sheet) } }
-@media(prefers-reduced-motion:reduce) { .device * { transition:none!important; animation:none!important } }
+@media(prefers-reduced-motion:reduce) { .device *, .v2-drawer::before { transition:none!important; animation:none!important } }
 
 
 .device .preview-bar .btn,.device .preview-render { background:var(--fog); border:1px solid var(--rim); box-shadow:var(--lift) }

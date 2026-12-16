@@ -4,6 +4,14 @@
 
 HOrca 是鸿蒙客户端，H 代表 HarmonyOS。电脑端仍叫 Orca，配对指引沿用桌面菜单的英文名称。预览顶部的鲸尾图标、页面分组和主题切换仅供审稿。应用包名、启动图标和商店资料未改动。
 
+## 抽屉遮罩与会话页圆角（已审核通过）
+
+[浅深对照图](drawer-preview.png) · [浅色](../horca.html?theme=light&start=drawer#chat/mac/codex) · [深色](../horca.html?theme=dark&start=drawer#chat/mac/codex) · [反向抽屉](../horca.html?theme=dark&grip=right&start=drawer#chat/mac/codex)
+
+1. 打开抽屉，会话页靠近抽屉的上下两角随滑动过渡到 48px，阴影沿弧线延伸，反向打开时左右镜像。浅色参考 WorkBuddy 的白雾，深色使用蓝黑色半透明遮罩。两种主题都加 2px 背景模糊，按钮轮廓仍可辨认。点遮罩收起，确认会话恢复清晰和直角。
+2. 切换到[空会话](../horca.html?start=drawer#chat/mac/welcome)、[无历史会话](../horca.html?scenario=no-sessions&start=drawer)和[主机离线](../horca.html?scenario=offline&start=drawer)，检查遮罩范围和抽屉文字清晰度。
+3. 从[会话加载失败](../horca.html?start=drawer#chat/mac/failed)收起抽屉，点重试后立即重新打开，观察加载到恢复期间遮罩是否连续。
+
 ## 先看这三页
 
 1. [空会话](../horca.html?start=welcome)保留主机、分组、Agent 和输入栏。玻璃虎鲸下方只留「你好，我是 HOrca」和「今天想一起做点什么？」。发送第一条消息后，欢迎区消失，背景光减弱，正文排版沿用会话页。
