@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Orca · HarmonyOS UI 原型</title>
+  <link rel="stylesheet" href="prototype.css">
+  <script src="fixtures.js" defer></script>
+  <script src="prototype.js" defer></script>
+</head>
+<body>
+  <div class="device">
+    <div class="status-bar" aria-hidden="true">
+      <span>09:41</span>
+      <span class="status-icons"><i class="signal"></i><i class="wifi"></i><i class="battery">86</i></span>
+    </div>
+    <main id="app" class="app" aria-label="Orca"></main>
+    <div class="gesture-bar" aria-hidden="true"><i></i></div>
+    <div id="notification-banner" class="notification-banner" aria-live="polite"></div>
+    <dialog id="overlay" aria-labelledby="overlay-title"></dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <input id="media-picker" type="file" accept="image/*,video/*" multiple hidden>
+    <input id="file-picker" type="file" multiple hidden>
+    <noscript>开启 JavaScript 后即可操作原型。</noscript>
+  </div>
+</body>
+</html>

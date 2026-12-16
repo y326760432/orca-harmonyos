@@ -4,6 +4,7 @@ const app = document.getElementById('app');
 const overlay = document.getElementById('overlay');
 const toastRegion = document.getElementById('toast');
 const notificationBanner = document.getElementById('notification-banner');
+const appName = app.getAttribute('aria-label') || 'Orca';
 const params = new URLSearchParams(location.search);
 const notificationPreview = params.get('notify');
 const notificationStorageKey = 'orca-ui-notification-settings';
@@ -578,7 +579,7 @@ function requestNotificationPermission(intent) {
   }
   pendingNotificationPermission = intent;
   openSheet('notification-permission', `<section class="permission-modal">
-    <h2 id="overlay-title">允许 Orca 发送通知？</h2><div class="choice-row">
+    <h2 id="overlay-title">允许 ${appName} 发送通知？</h2><div class="choice-row">
     ${button('不允许', 'resolve-notification-permission', 'md', valueAttribute('deny'))}
     ${button('允许', 'resolve-notification-permission', 'blue md', valueAttribute('allow'))}</div></section>`);
 }
@@ -593,15 +594,15 @@ function finishNotificationPermission(intent, granted) {
   notificationSettings.granted = granted;
   saveNotificationSettings();
   if (intent === 'enable') {
-    notificationHint = granted ? '已开启任务完成与确认提醒' : '系统通知权限未开启，请在手机「设置 → 通知 → Orca」中允许横幅与提醒';
+    notificationHint = granted ? '已开启任务完成与确认提醒' : `系统通知权限未开启，请在手机「设置 → 通知 → ${appName}」中允许横幅与提醒`;
     renderNotificationFeedback('task-notifications');
   } else if (intent === 'test') {
-    notificationHint = granted ? '测试通知已发送，请查看顶部横幅或通知栏' : '发送失败：请先在系统设置中允许 Orca 发送通知';
+    notificationHint = granted ? '测试通知已发送，请查看顶部横幅或通知栏' : `发送失败：请先在系统设置中允许 ${appName} 发送通知`;
     renderNotificationFeedback('test-notification');
     if (granted) showTestNotificationBanner();
     toast(granted ? '测试通知已发送' : '通知权限未开启');
   } else {
-    notificationHint = granted ? '系统通知权限已开启' : '请前往手机「设置 → 通知 → Orca」手动开启允许通知与横幅';
+    notificationHint = granted ? '系统通知权限已开启' : `请前往手机「设置 → 通知 → ${appName}」手动开启允许通知与横幅`;
     renderNotificationFeedback(granted ? 'test-notification' : 'authorize-notifications');
     toast(granted ? '通知权限已授权' : '未获得系统通知权限');
   }
@@ -633,8 +634,8 @@ function dismissNotificationBanner() {
 
 function showTestNotificationBanner() {
   clearTimeout(notificationBannerTimer);
-  notificationBanner.innerHTML = `<button type="button" data-action="dismiss-notification-banner" aria-label="关闭 Orca 测试通知">
-    <small>Orca · 已完成</small><strong>Orca 本地通知已开启</strong>
+  notificationBanner.innerHTML = `<button type="button" data-action="dismiss-notification-banner" aria-label="关闭 ${appName} 测试通知">
+    <small>${appName} · 已完成</small><strong>${appName} 本地通知已开启</strong>
     <span>当 Agent 完成任务或需要你手动确认时，你将第一时间收到此类横幅提醒。</span></button>`;
   notificationBannerTimer = setTimeout(dismissNotificationBanner, 4500);
 }
@@ -855,7 +856,7 @@ function renderConversation(chat, terminal) {
   } else if (route.sessionId === 'failed') {
     initial = assistant('<p>已重新连接桌面主机，会话同步完成。</p>', '09:41');
   }
-  if (!initial && !chat.messages.length) initial = `<div class="empty-chat"><h2>开始一段新对话</h2><p class="muted">在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。</p></div>`;
+  if (!initial && !chat.messages.length) initial = window.horca?.welcome() ?? `<div class="empty-chat"><h2>开始一段新对话</h2><p class="muted">在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。</p></div>`;
   const messages = chat.messages.map(item => {
     if (item.type === 'user') return userMessage(item);
     if (item.type === 'output') return outputCard(item.id, item.text);
@@ -1835,7 +1836,7 @@ function selectChatModel(modelId) {
 
 function openVoicePermissionModal() {
   openSheet('voice-permission', `<section class="permission-modal">
-    <h2 id="overlay-title">允许 Orca 使用麦克风进行系统语音识别？</h2>
+    <h2 id="overlay-title">允许 ${appName} 使用麦克风进行系统语音识别？</h2>
     <p class="muted">将调用华为鸿蒙系统语音能力（Core Speech Kit）把语音转为文字，不在本地保留录音文件。</p>
     <div class="choice-row">${button('不允许', 'resolve-voice-permission', 'md', valueAttribute('deny'))}
     ${button('允许', 'resolve-voice-permission', 'blue md', valueAttribute('allow'))}</div></section>`);
@@ -2205,7 +2206,7 @@ const actions = {
     const allowed = value === 'allow';
     voiceGranted = allowed;
     closeSheet();
-    toast(allowed ? '已授权麦克风，请按住说话开始语音输入' : '未获得麦克风权限，请在系统设置中允许 Orca 使用麦克风');
+    toast(allowed ? '已授权麦克风，请按住说话开始语音输入' : `未获得麦克风权限，请在系统设置中允许 ${appName} 使用麦克风`);
   },
   'pick-attachment': kind => {
     if (kind === 'camera') showCamera();
@@ -2443,6 +2444,7 @@ document.getElementById('file-picker').addEventListener('change', handleFiles);
 const preferredTheme = params.get('theme') || savedTheme();
 document.documentElement.dataset.theme = preferredTheme === 'light' ? 'light' : 'dark';
 window.initOrcaPrototypeV2?.();
+window.horca?.init();
 history.replaceState({ orcaDepth: 0 }, '', `#${routePath()}`);
 render({ restore: true });
 if (route.page === 'usage' && usagePhase === 'loading') refreshAgentUsage();

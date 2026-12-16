@@ -282,6 +282,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
 
   function renderHome() {
     const host = hosts.find(item => item.id === route.hostId);
+    if (window.horca) return window.horca.home(drawerButton(), host, host && workspaceFor(host.id).phase);
     const header = `<header class="topbar compact-bar">${drawerButton()}<h1 class="grow ellipsis">${host ? escapeHtml(host.name) : 'Orca'}</h1></header>`;
     if (!host) return `${header}<div class="center-state"><h2>连接你的桌面主机</h2><p class="muted">配对后即可打开这台主机上的会话。</p>${button('配对主机', 'pair', 'primary lg')}</div>`;
     const { phase } = workspaceFor(host.id);

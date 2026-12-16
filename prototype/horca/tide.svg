@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 440" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="tide" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#97edff" stop-opacity=".03"/>
+      <stop offset=".32" stop-color="#65bdff" stop-opacity=".46"/>
+      <stop offset=".64" stop-color="#959cff" stop-opacity=".27"/>
+      <stop offset="1" stop-color="#adadff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".3" y2="1">
+      <stop stop-color="#fff"/><stop offset=".14" stop-color="#c2eaff" stop-opacity=".84"/>
+      <stop offset=".55" stop-color="#84dcff" stop-opacity=".2"/><stop offset="1" stop-color="#aeafff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2=".2">
+      <stop stop-color="#e3faff" stop-opacity=".04"/><stop offset=".5" stop-color="white" stop-opacity=".88"/>
+      <stop offset=".73" stop-color="#ffffff" stop-opacity=".32"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-100%" width="160%" height="300%"><feGaussianBlur stdDeviation="8"/></filter>
+    <path id="crest" d="M-30 225C83 326 318 273 396 124Q433 56 480 53"/>
+    <path id="surf" d="M-20 82C137 148 94 341 480 170"/>
+  </defs>
+  <path fill="url(#tide)" d="M-30 225C83 326 318 273 396 124Q433 56 480 53V440H-30Z"/>
+  <path fill="url(#ice)" d="M-20 82C137 148 94 341 480 170V440H-20Z"/>
+  <g fill="none" stroke="url(#rim)">
+    <g filter="url(#soft)" stroke-width="15"><use href="#crest"/><use href="#surf"/></g>
+    <use href="#crest"/><use href="#surf"/>
+    <path d="M-50 137C120 130 165 351 501 113" opacity=".62"/>
+    <path d="M-60 186C180 421 361 67 477 91" opacity=".45"/>
+  </g>
+</svg>

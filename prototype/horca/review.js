@@ -1,0 +1,69 @@
+'use strict';
+const groups = {
+  main: ['核心页面', ['空会话', 'start=welcome'], ['配对主机', '#pair'], ['设置', '#settings']],
+  manage: ['会话管理', ['会话抽屉', 'start=drawer#chat/mac/codex'], ['选择主机', 'start=hosts#chat/mac/codex'], ['新建会话', 'start=create#chat/mac/codex']],
+  chat: ['对话详情', ['会话内容', '#chat/mac/codex'], ['执行中', '#chat/mac/running'], ['文件预览', '#preview/mac/codex/readme']],
+  connect: ['连接状态', ['首次使用', 'scenario=empty'], ['手动配对', 'start=manual#pair'], ['主机离线', 'scenario=offline']],
+  usage: ['用量统计', ['账号用量', '#usage'], ['暂无账号', 'usage=empty#usage'], ['读取失败', 'usage=error#usage']]
+};
+const query = new URLSearchParams(location.search);
+const main = document.querySelector('main');
+const root = document.documentElement;
+let group = Object.hasOwn(groups,query.get('view')) ? query.get('view') : 'main';
+let mode = query.get('theme') === 'dark' ? 'dark' : 'light';
+
+// Keep previous review links valid.
+if (location.hash || [...query.keys()].some(k => !['view','theme'].includes(k))) {
+  location.replace('index-v1.html' + location.search + location.hash);
+} else {
+  document.querySelector('nav').innerHTML = Object.entries(groups).map(([id,[title]]) =>
+    `<button data-view="${id}">${title}</button>`).join('');
+  document.querySelector('header').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.mode) setMode(b.dataset.mode);
+    else {
+      if (b.dataset.view) group = b.dataset.view;
+      showGroup();
+    }
+  };
+  window.addEventListener('resize', fit);
+  window.addEventListener('message', e => {
+    if (![...main.querySelectorAll('iframe')].some(f => f.contentWindow === e.source)) return;
+    if (e.data?.type === 'horca-theme' && ['light','dark'].includes(e.data.mode)) setMode(e.data.mode);
+  });
+  showGroup();
+}
+
+function setMode(value) {
+  mode = root.dataset.theme = value;
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode));
+  for (const frame of main.querySelectorAll('iframe')) {
+    frame.contentWindow.postMessage({type:'horca-theme', mode}, '*');
+    frame.closest('figure').querySelector('a').href = target(frame.dataset.page);
+  }
+  history.replaceState(null, '', `?view=${group}&theme=${mode}`);
+}
+
+function target(page) {
+  return `horca.html?theme=${mode}${page.startsWith('#') ? '' : '&'}${page}`;
+}
+
+function showGroup() {
+  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === group));
+  main.innerHTML = groups[group].slice(1).map(([title,page]) =>
+    `<figure><div class="phone"><iframe title="${title}" data-page="${page}" src="${target(page)}"></iframe></div>
+    <figcaption><a target="_blank" rel="noopener" href="${target(page)}" title="单独打开${title}">${title}
+    <svg viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></a></figcaption></figure>`).join('');
+  main.scrollLeft = 0;
+  fit();
+  setMode(mode);
+}
+
+function fit() {
+  const narrow = innerWidth < 800;
+  const height = Math.max(440, innerHeight - main.offsetTop - 66);
+  const scale = Math.min(1, height / 792, narrow ? (innerWidth - 36)/390 : (innerWidth - 120)/1170);
+  root.style.setProperty('--scale', scale);
+  root.style.setProperty('--height', Math.min(850, height / scale) + 'px');
+}
