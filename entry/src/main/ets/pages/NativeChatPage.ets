@@ -695,6 +695,13 @@ struct NativeChatPage {
     return this.drawerOnRight ? -1 : 1;
   }
 
+  private drawerChatCorners(): BorderRadiuses {
+    const radius = 48 * this.drawerProgress;
+    const left = this.drawerOnRight ? 0 : radius;
+    const right = this.drawerOnRight ? radius : 0;
+    return { topLeft: left, bottomLeft: left, topRight: right, bottomRight: right };
+  }
+
   private beginDrawerDrag(): void {
     this.drawerAnimGen += 1;
     this.drawerMounted = true;
@@ -6721,7 +6728,9 @@ struct NativeChatPage {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor(this.theme().isDark ? '#B3000000' : '#730F172A')
+        .borderRadius(this.drawerChatCorners())
+        .backgroundEffect(ImmersiveMaterialHelper.drawerVeilEffect(this.theme().isDark))
+        .shadow({ radius: 18, color: this.theme().isDark ? '#33000000' : '#1F0C1C34' })
         .opacity(this.drawerProgress)
         .translate({ x: this.drawerInwardDirection() * this.getDrawerWidthVp() * this.drawerProgress })
         .onClick(() => {
@@ -6988,17 +6997,6 @@ struct NativeChatPage {
       }
       .width(this.getDrawerWidthVp())
       .height('100%')
-      .backgroundEffect(ImmersiveMaterialHelper.drawerGlassEffect(this.theme().isDark))
-      .border({
-        width: this.drawerOnRight ? { left: 1 } : { right: 1 },
-        color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark)
-      })
-      .shadow({
-        radius: 32,
-        color: this.theme().isDark ? '#70000000' : '#261C345E',
-        offsetX: 12 * this.drawerInwardDirection(),
-        offsetY: 0
-      })
       .translate({ x: -this.drawerInwardDirection() * this.getDrawerWidthVp() * (1 - this.drawerProgress) })
       .gesture(
         PanGesture({ direction: this.drawerOnRight ? PanDirection.Right : PanDirection.Left, distance: 12 })
@@ -8758,6 +8756,16 @@ struct NativeChatPage {
         quiet: this.v2HomeState === 'chat' && (this.messages.length > 0 || this.sessionKind === 'terminal')
       })
 
+      // Continue the drawer surface behind the curved edge of the moving chat.
+      if (this.drawerMounted) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundEffect(ImmersiveMaterialHelper.drawerGlassEffect(this.theme().isDark))
+          .opacity(this.drawerProgress)
+          .hitTestBehavior(HitTestMode.None)
+      }
+
       // Official HarmonyOS 7.0 Navigation with BarStyle.STANDARD + ImmersiveMaterial title bar
       // Keeps real native uiMaterial.ImmersiveMaterial on header controls while ensuring
       // scrolling messages NEVER overlap the status bar or title bar.
@@ -9376,6 +9384,8 @@ struct NativeChatPage {
       .width('100%')
       .height('100%')
       .backgroundColor(Color.Transparent)
+      .borderRadius(this.drawerChatCorners())
+      .clip(this.drawerMounted)
       .translate({ x: this.drawerInwardDirection() * this.getDrawerWidthVp() * this.drawerProgress })
 
       // Pull the drawer inward from the edge that holds the drawer button.

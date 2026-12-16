@@ -95,7 +95,7 @@ export class ImmersiveMaterialHelper {
   }
 
   /**
-   * Translucent frosted glass backdrop for the slide-over Drawer (allows chat bubbles behind to glow softly).
+   * Drawer surface over the ambient page light.
    */
   static drawerGlassEffect(isDark: boolean): BackgroundEffectOptions {
     return {
@@ -103,6 +103,15 @@ export class ImmersiveMaterialHelper {
       saturation: 1.85,
       brightness: isDark ? 1.12 : 1.06,
       color: isDark ? '#EB122038' : '#D9F1F6FF'
+    };
+  }
+
+  static drawerVeilEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 2,
+      saturation: 0.75,
+      brightness: 1,
+      color: isDark ? '#9E101723' : '#A8FAFBFE'
     };
   }
 
