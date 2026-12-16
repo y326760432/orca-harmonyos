@@ -2,6 +2,8 @@
 
 **待审核 · 上架前的隐私与协议**　[三屏对照](index.html?view=privacy) · [首次使用](first-run.html?start=privacy) · [设置与撤回](horca.html?theme=light#settings) · [审核步骤](horca/DESIGN.md#隐私与协议待审核) · [应用市场预览](../appgallery/preview.html)
 
+**已审核 · 隐藏与恢复**　[三屏对照](index.html?view=hidden) · [从抽屉开始](horca.html?theme=light&start=drawer&hidden=demo#chat/mac/chinese-greeting) · [审核步骤](#隐藏与恢复)
+
 **视觉与交互已通过审核 · 品牌与启动**　[三屏对照](index.html?view=brand) · [从启动页体验](first-run.html) · [浅色图](horca/brand-light.png) · [深色图](horca/brand-dark.png) · [审核步骤](horca/DESIGN.md#品牌与启动视觉与交互已审核通过)
 
 **石墨黑版已通过审核**　打开 [HOrca 设计预览](index.html)，在同一屏对照空会话、配对主机和设置。顶部切换页面分组和深浅色，刷新图标重置当前分组的预览。窄屏可横滑，点每张图下的名称可单独打开。预览工具栏仅用于本次审核。
@@ -9,6 +11,28 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 隐藏与恢复
+
+在抽屉的「分组」标题右侧点「已隐藏」，查看当前主机在本机上的隐藏记录。面板可切换「分组」和「会话」，各自显示直接隐藏的条目数量。分组显示工作树，会话显示所属分组。保留现有的长按交互，也可用右键或 `Shift+F10` 打开菜单。
+
+| 审核场景 | 路径与预期 |
+| --- | --- |
+| 取消隐藏分组 | [抽屉](horca.html?theme=light&start=drawer&hidden=demo#chat/mac/chinese-greeting) → 已隐藏 → `orca-harmonyos` → 取消隐藏。面板保留，计数减一并提示成功。关闭后检查分组已展开，`Chinese Greeting` 在分组内，单独隐藏的「整理构建产物」仍在隐藏会话列表。 |
+| 取消隐藏会话 | [隐藏的会话](horca.html?theme=light&start=hidden&hidden=demo&tab=sessions#chat/mac/chinese-greeting) → 整理构建产物 → 取消隐藏。若所属分组仍隐藏，会话回到「最近」，面板给出对应提示。恢复分组后，会话也可从分组打开。 |
+| 从抽屉隐藏 | 长按可见分组 → 隐藏分组 → 取消或确认。确认后分组进入「已隐藏」，分组下可见的会话继续留在「最近」。长按任一可见会话 → 隐藏会话，该会话从「最近」和分组同时移出，当前已打开的对话可以继续使用。 |
+| 空态 | [没有隐藏记录](horca.html?theme=light&start=hidden&hidden=empty#chat/mac/codex)，分别查看「分组」和「会话」。也可通过逐条取消隐藏到达空态，入口继续保留。 |
+| 加载与读取失败 | [加载](horca.html?theme=light&start=hidden&hidden=loading#chat/mac/chinese-greeting)自动进入列表。[读取失败](horca.html?theme=light&start=hidden&hidden=read-error#chat/mac/chinese-greeting)中点「重试」，查看进度和恢复后的列表。 |
+| 保存失败 | [取消隐藏失败](horca.html?theme=dark&start=hidden&hidden=restore-error#chat/mac/chinese-greeting)中首次点击会失败，条目和计数保留。在同一行点「重试」后恢复。 |
+| 主机范围与离线 | 从抽屉切换主机后再次打开「已隐藏」，检查不同主机各自的记录。[离线](horca.html?theme=dark&start=hidden&hidden=demo&scenario=offline#chat/mac/chinese-greeting)时也可查看并恢复本机保存的隐藏状态。 |
+
+隐藏只影响手机抽屉和分组选择，PC 上的项目和会话照常显示。取消隐藏保留原有归属、置顶和会话顺序。原型中的状态在页面内模拟。
+
+### ArkTS 交付验证
+
+- 需求方确认了[交互原型](index.html?view=hidden)并授权开始实现。原生入口为「会话抽屉 → 分组旁的已隐藏」，隐藏操作沿用抽屉长按菜单。
+- 用现有 `hiddenGroupIds` 格式验证旧分组直接进入面板。执行分组与会话各自的隐藏、恢复，检查所属分组仍隐藏时会话回到「最近」。验证了主机隔离、缓存中的分组条目、重载持久化、终端会话标识、保存失败回滚与重试，以及保存期间的置顶更新。这些路径执行了 ArkTS 的分组与存储逻辑，Preferences 使用测试替身。
+- DevEco SDK 已编译当前包名的未签名 HAP。隔离目录以 `com.stablyai.orca.harmony` 生成旧包名调试 HAP，已通过签名校验。真机调试连接离线，本轮尚未在真机核对覆盖安装及原生面板显示。
 
 ## 历史原型
 

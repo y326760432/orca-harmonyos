@@ -222,6 +222,56 @@ button:active:not(:disabled) { transform:scale(.98) }
 .sheet h2 { font-size:20px }
 .sheet .v2-host-list { background:var(--fog); border:1px solid var(--rim); border-radius:20px }
 .sheet .v2-host-row,.v2-location-row { padding:12px 15px; min-height:56px; font-size:15px }
+
+.v2-group-actions { display:flex; align-items:center; gap:6px }
+.v2-hidden-entry {
+  display:inline-flex; align-items:center; gap:5px; min-height:40px; padding:0 8px; border:0;
+  border-radius:12px; background:transparent; color:var(--text-secondary); font-size:13px; white-space:nowrap;
+}
+.v2-hidden-entry:hover,.v2-hidden-entry:focus-visible { background:var(--selection) }
+.v2-drawer .v2-hidden-entry svg { width:16px; height:16px }
+.v2-hidden-count { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums }
+
+.sheet.v2-hidden-sheet { display:flex; flex-direction:column; gap:14px; height:min(382px, 80%); overflow:hidden }
+.v2-hidden-sheet header p { font-size:13px }
+.v2-hidden-tabs {
+  display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px; padding:4px;
+  border-radius:18px; background:var(--selection);
+}
+.v2-hidden-tab {
+  display:flex; align-items:center; justify-content:center; gap:6px; min-height:42px;
+  border:1px solid transparent; border-radius:14px; background:transparent; color:var(--text-secondary); font-size:14px;
+}
+.v2-hidden-tab[aria-pressed=true] { background:var(--page); border-color:var(--rim); color:var(--text); font-weight:600 }
+.v2-hidden-content { flex:1; min-height:0; overflow:auto; padding:2px; margin:-2px; scrollbar-width:thin }
+.v2-hidden-list { margin:0; padding:0; list-style:none }
+.v2-hidden-row {
+  display:grid; grid-template-columns:32px minmax(0, 1fr) auto; align-items:center; gap:9px;
+  min-height:62px; padding:8px 0;
+}
+.v2-hidden-row+.v2-hidden-row { border-top:1px solid var(--divider) }
+.v2-hidden-mark {
+  display:grid; place-items:center; width:32px; height:32px; border-radius:10px; color:var(--text-secondary); background:var(--selection);
+}
+.v2-hidden-sheet svg { width:18px; height:18px; flex:none }
+.v2-hidden-label { min-width:0; overflow-wrap:anywhere }
+.v2-hidden-label strong { display:block; font-size:15px; font-weight:600; line-height:1.3 }
+.v2-hidden-label small { display:block; margin-top:3px; color:var(--muted); font-size:12px }
+.v2-hidden-label small.error { color:var(--danger-ink) }
+.btn.v2-unhide {
+  min-height:44px; padding:0 10px; border:1px solid var(--divider); border-radius:15px;
+  color:var(--text); background:var(--fog); font-size:13px; white-space:nowrap;
+}
+.btn.v2-unhide:hover,.btn.v2-unhide:focus-visible { background:var(--selection) }
+.v2-hidden-state {
+  display:grid; place-items:center; align-content:center; gap:9px; min-height:100%; padding:14px 10px;
+  color:var(--muted); font-size:14px; text-align:center;
+}
+.v2-hidden-state svg { width:24px; height:24px }
+.v2-hidden-notice {
+  display:flex; align-items:center; gap:7px; padding:8px 10px; border:1px solid var(--divider);
+  border-radius:12px; background:var(--fog); color:var(--text-secondary); font-size:13px;
+}
 .v2-host-row .grow strong,.v2-host-row small { display:block }
 .v2-host-row .grow small { margin-top:3px; font-size:12px }
 .v2-host-row>svg { width:23px; height:23px; margin-right:6px; color:var(--blue-ink) }

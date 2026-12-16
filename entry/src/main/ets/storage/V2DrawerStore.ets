@@ -9,11 +9,19 @@ export interface V2CustomGroup {
   name: string;
 }
 
+export interface V2HiddenSession {
+  id: string;
+  title: string;
+  groupId: string;
+  groupName: string;
+}
+
 export interface V2HostDrawerMeta {
   pinnedSessionKeys: Record<string, number>;
   pinnedGroupIds: Record<string, number>;
   renamedGroups: Record<string, string>;
   hiddenGroupIds: string[];
+  hiddenSessions: V2HiddenSession[];
   customGroups: V2CustomGroup[];
   sessionGroupOverrides: Record<string, string>;
   expandedGroupIds: string[];
@@ -27,6 +35,7 @@ function emptyDrawerMeta(): V2HostDrawerMeta {
     pinnedGroupIds: {},
     renamedGroups: {},
     hiddenGroupIds: [],
+    hiddenSessions: [],
     customGroups: [],
     sessionGroupOverrides: {},
     expandedGroupIds: [],
@@ -37,11 +46,12 @@ function emptyDrawerMeta(): V2HostDrawerMeta {
 
 /**
  * Persists V2 drawer preferences per host (pinned sessions/groups, custom groups,
- * group renames, hidden groups, custom session-to-group bindings, and active host selection).
+ * group renames, hidden items, custom session-to-group bindings, and active host selection).
  */
 export class V2DrawerStore {
   private static instance: V2DrawerStore | null = null;
   private metaCache: Map<string, V2HostDrawerMeta> = new Map();
+  private pendingMetaWrites: Map<string, Promise<void>> = new Map();
 
   static getInstance(): V2DrawerStore {
     if (!V2DrawerStore.instance) {
@@ -99,34 +109,52 @@ export class V2DrawerStore {
     if (hostId.length === 0) {
       return emptyDrawerMeta();
     }
+    try {
+      return this.readHostMeta(hostId);
+    } catch {
+      return emptyDrawerMeta();
+    }
+  }
+
+  readHostMeta(hostId: string): V2HostDrawerMeta {
     const cached = this.metaCache.get(hostId);
     if (cached) {
       return cached;
     }
-    const fallback = emptyDrawerMeta();
-    try {
-      const raw = HostStore.getInstance().getV2StateJson(`drawer_${hostId}`);
-      if (raw && raw.length > 2) {
-        const parsed = JSON.parse(raw) as Partial<V2HostDrawerMeta>;
-        const hydrated: V2HostDrawerMeta = {
-          pinnedSessionKeys: parsed.pinnedSessionKeys ?? {},
-          pinnedGroupIds: parsed.pinnedGroupIds ?? {},
-          renamedGroups: parsed.renamedGroups ?? {},
-          hiddenGroupIds: Array.isArray(parsed.hiddenGroupIds) ? parsed.hiddenGroupIds : [],
-          customGroups: Array.isArray(parsed.customGroups) ? parsed.customGroups : [],
-          sessionGroupOverrides: parsed.sessionGroupOverrides ?? {},
-          expandedGroupIds: Array.isArray(parsed.expandedGroupIds) ? parsed.expandedGroupIds : [],
-          recentExpanded: parsed.recentExpanded !== false,
-          groupsExpanded: parsed.groupsExpanded !== false
-        };
-        this.metaCache.set(hostId, hydrated);
-        return hydrated;
+    const raw = HostStore.getInstance().getV2StateJson(`drawer_${hostId}`, true);
+    const parsed = raw ? JSON.parse(raw) as Partial<V2HostDrawerMeta> : emptyDrawerMeta();
+    const hydrated: V2HostDrawerMeta = {
+      pinnedSessionKeys: parsed.pinnedSessionKeys ?? {},
+      pinnedGroupIds: parsed.pinnedGroupIds ?? {},
+      renamedGroups: parsed.renamedGroups ?? {},
+      hiddenGroupIds: Array.isArray(parsed.hiddenGroupIds)
+        ? parsed.hiddenGroupIds.filter((id: string) => typeof id === 'string' && id.length > 0) : [],
+      hiddenSessions: Array.isArray(parsed.hiddenSessions) ? parsed.hiddenSessions.filter((record: V2HiddenSession) =>
+        record && typeof record.id === 'string' && typeof record.title === 'string') : [],
+      customGroups: Array.isArray(parsed.customGroups) ? parsed.customGroups : [],
+      sessionGroupOverrides: parsed.sessionGroupOverrides ?? {},
+      expandedGroupIds: Array.isArray(parsed.expandedGroupIds) ? parsed.expandedGroupIds : [],
+      recentExpanded: parsed.recentExpanded !== false,
+      groupsExpanded: parsed.groupsExpanded !== false
+    };
+    this.metaCache.set(hostId, hydrated);
+    return hydrated;
+  }
+
+  async loadHostMeta(hostId: string): Promise<V2HostDrawerMeta> {
+    await this.pendingMetaWrites.get(hostId)?.catch(() => {});
+    return this.readHostMeta(hostId);
+  }
+
+  private enqueueMetaWrite(hostId: string, write: () => Promise<void>): Promise<void> {
+    const previous = this.pendingMetaWrites.get(hostId) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(write);
+    this.pendingMetaWrites.set(hostId, next);
+    return next.finally(() => {
+      if (this.pendingMetaWrites.get(hostId) === next) {
+        this.pendingMetaWrites.delete(hostId);
       }
-    } catch {
-      // ignore invalid JSON
-    }
-    this.metaCache.set(hostId, fallback);
-    return fallback;
+    });
   }
 
   saveHostMeta(hostId: string, meta: V2HostDrawerMeta): void {
@@ -134,7 +162,12 @@ export class V2DrawerStore {
       return;
     }
     this.metaCache.set(hostId, meta);
-    HostStore.getInstance().setV2StateJson(`drawer_${hostId}`, JSON.stringify(meta)).catch(() => {});
+    this.enqueueMetaWrite(hostId, async () => {
+      const latest = this.metaCache.get(hostId);
+      if (latest) {
+        await HostStore.getInstance().setV2StateJson(`drawer_${hostId}`, JSON.stringify(latest));
+      }
+    }).catch(() => {});
   }
 
   clearHostMeta(hostId: string): void {
@@ -142,7 +175,7 @@ export class V2DrawerStore {
       return;
     }
     this.metaCache.delete(hostId);
-    HostStore.getInstance().setV2StateJson(`drawer_${hostId}`, '').catch(() => {});
+    this.enqueueMetaWrite(hostId, () => HostStore.getInstance().setV2StateJson(`drawer_${hostId}`, '')).catch(() => {});
     HostStore.getInstance().setV2StateJson(`last_session_${hostId}`, '').catch(() => {});
   }
 
@@ -206,12 +239,54 @@ export class V2DrawerStore {
     this.saveHostMeta(hostId, meta);
   }
 
-  hideGroup(hostId: string, groupId: string): void {
-    const meta = this.getHostMeta(hostId);
-    if (!meta.hiddenGroupIds.includes(groupId)) {
-      meta.hiddenGroupIds.push(groupId);
+  private saveVisibilityChange(hostId: string, update: (meta: V2HostDrawerMeta) => void): Promise<void> {
+    return this.enqueueMetaWrite(hostId, async () => {
+      const current = this.readHostMeta(hostId);
+      const next: V2HostDrawerMeta = {
+        pinnedSessionKeys: current.pinnedSessionKeys,
+        pinnedGroupIds: current.pinnedGroupIds,
+        renamedGroups: current.renamedGroups,
+        hiddenGroupIds: current.hiddenGroupIds,
+        hiddenSessions: current.hiddenSessions,
+        customGroups: current.customGroups,
+        sessionGroupOverrides: current.sessionGroupOverrides,
+        expandedGroupIds: current.expandedGroupIds,
+        recentExpanded: current.recentExpanded,
+        groupsExpanded: current.groupsExpanded
+      };
+      update(next);
+      await HostStore.getInstance().setV2StateJson(`drawer_${hostId}`, JSON.stringify(next));
+      if (this.metaCache.get(hostId) === current) {
+        // Preserve any other preference edits made while the write was in flight.
+        update(current);
+      }
+    });
+  }
+
+  setGroupHidden(hostId: string, groupId: string, hidden: boolean): Promise<void> {
+    if (groupId === V2_DEFAULT_GROUP_ID) {
+      return Promise.resolve();
     }
-    this.saveHostMeta(hostId, meta);
+    return this.saveVisibilityChange(hostId, (meta: V2HostDrawerMeta) => {
+      meta.hiddenGroupIds = meta.hiddenGroupIds.filter((id: string) => id !== groupId);
+      if (hidden) {
+        meta.hiddenGroupIds.push(groupId);
+      } else {
+        if (!meta.expandedGroupIds.includes(groupId)) {
+          meta.expandedGroupIds = meta.expandedGroupIds.concat([groupId]);
+        }
+        meta.groupsExpanded = true;
+      }
+    });
+  }
+
+  setSessionHidden(hostId: string, id: string, hiddenSession?: V2HiddenSession): Promise<void> {
+    return this.saveVisibilityChange(hostId, (meta: V2HostDrawerMeta) => {
+      meta.hiddenSessions = meta.hiddenSessions.filter((session: V2HiddenSession) => session.id !== id);
+      if (hiddenSession) {
+        meta.hiddenSessions.push(hiddenSession);
+      }
+    });
   }
 
   addCustomGroup(hostId: string, name: string): V2CustomGroup {

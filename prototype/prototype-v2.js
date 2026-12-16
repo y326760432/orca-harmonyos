@@ -27,6 +27,9 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   let requestedDrawerSide = 'left';
   let drawerClosing;
   const connectionReview = params.get('review') === 'connection';
+  const hiddenDemo = window.horca && params.get('hidden');
+  let hiddenView;
+  let simulateRestoreError = hiddenDemo === 'restore-error';
 
   const symbols = {
     menu: '<path d="M4 7h16M4 12h12M4 17h8"/>',
@@ -40,6 +43,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       <circle cx="12" cy="12" r="3"/>`,
     pin: '<path d="m10 4 10 10m-8-8-4 4-4 2 8 8 2-4 4-4m-8 4-6 6"/>',
     edit: '<path d="m5 17-.8 3.8L8 20 20 8l-3-3zM15 7l3 3"/>',
+    eyeOff: '<path d="M3 3l18 18M10.5 5.5A10.5 10.5 0 0 1 12 5.4c5.3 0 8.7 4.1 9.5 6.6a11 11 0 0 1-2.2 3.3M6.1 7.1A11 11 0 0 0 2.5 12c.8 2.5 4.2 6.6 9.5 6.6a10 10 0 0 0 4-.8M9.8 9.8a3.1 3.1 0 0 0 4.4 4.4"/>',
+    conversation: '<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-3A7.5 7.5 0 1 1 20 11.5Z"/>',
     trash: '<path d="M4 7h16m-13 0 1 13h8l1-13M9 7V4h6v3m-5 4v5m4-5v5"/>',
     check: '<path d="m7.5 12.5 3 3 6-6.5"/>',
     alert: '<path d="M12 7.5v5.5"/><circle cx="12" cy="16.5" r="0.9" fill="currentColor" stroke="none"/>'
@@ -91,6 +96,15 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
         workspace.groups.find(item => item.id === group).sessions.push(sessionId);
         getConversation({ hostId: id, sessionId }).messages.push({ type: 'assistant', text: preview, time: '16:02' });
       }
+      if (hiddenDemo && hiddenDemo !== 'empty') {
+        const project = workspace.groups.find(group => group.id === 'harmony');
+        project.drawerHidden = true;
+        project.sessions.push('chinese-greeting');
+        workspace.groups.push({ id: 'greeting-worktree', name: 'orca-harmonyos · Chat greeting', sessions: [], drawerHidden: true });
+        workspace.sessions['chinese-greeting'] = { title: 'Chinese Greeting', agent: 'Codex', kind: 'chat', status: 'idle', updated: '刚刚' };
+        getConversation({ hostId: id, sessionId: 'chinese-greeting' }).messages.push({ type: 'assistant', text: '你好！', time: '21:21' });
+        workspace.sessions['v2-build'].drawerHidden = true;
+      }
     }
     const order = id === 'windows' ? ['failed', 'review', 'codex', 'terminal', 'running', 'svg-demo']
       : ['terminal', 'failed', 'review', 'v2-build', 'running', 'codex', 'svg-demo'];
@@ -98,6 +112,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       const session = workspace.sessions[sessionId];
       if (session) session.activityAt = ++activity;
     }
+    if (workspace.sessions['chinese-greeting']) workspace.sessions['chinese-greeting'].activityAt = ++activity;
     return workspace;
   }
 
@@ -108,7 +123,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
 
   function recentEntries(workspace, prioritizePinned = true) {
     return Object.entries(workspace.sessions)
-      .filter(([, session]) => !session.draftGroupId)
+      .filter(([, session]) => !session.draftGroupId && !session.drawerHidden)
       .sort(([, a], [, b]) => (prioritizePinned ? (b.drawerPinned || 0) - (a.drawerPinned || 0) : 0) || (b.activityAt || 0) - (a.activityAt || 0));
   }
 
@@ -321,7 +336,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   }
 
   function groupRow(group, workspace) {
-    const ids = group.sessions.slice().sort((a, b) => (workspace.sessions[b]?.drawerPinned || 0) - (workspace.sessions[a]?.drawerPinned || 0) ||
+    const ids = group.sessions.filter(id => workspace.sessions[id] && !workspace.sessions[id].drawerHidden)
+      .sort((a, b) => (workspace.sessions[b]?.drawerPinned || 0) - (workspace.sessions[a]?.drawerPinned || 0) ||
       (workspace.sessions[b]?.activityAt || 0) - (workspace.sessions[a]?.activityAt || 0));
     return `<button class="v2-entry" type="button" data-action="v2-group-toggle" data-kind="group" ${valueAttribute(group.id)} aria-expanded="${Boolean(group.drawerExpanded)}" aria-keyshortcuts="Shift+F10">
       ${icon('folder')}<span class="grow ellipsis">${escapeHtml(group.drawerName || group.name)}</span>${group.drawerPinned ? `<span class="v2-pin" aria-label="已置顶">${icon('pin')}</span>` : ''}${icon('chevron')}</button>
@@ -330,6 +346,21 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
 
   function sectionToggle(key, title, expanded) {
     return `<button class="v2-section-toggle" type="button" data-action="v2-section-toggle" ${valueAttribute(key)} aria-expanded="${expanded}"><span>${title}</span>${icon('chevron')}</button>`;
+  }
+
+  function hiddenItems(workspace) {
+    return {
+      groups: workspace.groups.filter(group => group.drawerHidden),
+      sessions: Object.entries(workspace.sessions).filter(([, session]) => session.drawerHidden)
+    };
+  }
+
+  function hiddenDrawerButton(workspace) {
+    if (!window.horca) return '';
+    const { groups, sessions } = hiddenItems(workspace);
+    const total = groups.length + sessions.length;
+    return `<button type="button" class="v2-hidden-entry" data-action="v2-hidden" aria-haspopup="dialog">
+      ${icon('eyeOff')}<span>已隐藏</span>${total ? `<span class="v2-hidden-count">${total}</span>` : ''}</button>`;
   }
 
   function drawDrawer({ reset = false } = {}) {
@@ -360,9 +391,9 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       ${state.recent ? `${entries.slice(0, state.more ? entries.length : 5).map(([id, session]) => sessionRow(id, session)).join('') || '<p class="v2-empty-note">暂无会话</p>'}
       ${entries.length > 5 ? button(state.more ? '收起' : '查看更多', 'v2-more', 'v2-more') : ''}` : ''}</section>
       <section class="v2-drawer-section" aria-label="分组"><div class="v2-section-head">${sectionToggle('groups', '分组', state.groups)}
-        <button type="button" class="v2-mini" data-action="v2-add-group" aria-label="新增分组">${icon('plus')}</button></div>
+        <div class="v2-group-actions">${hiddenDrawerButton(workspace)}<button type="button" class="v2-mini" data-action="v2-add-group" aria-label="新增分组">${icon('plus')}</button></div></div>
       ${state.groups ? groups.map(group => groupRow(group, workspace)).join('') || '<p class="v2-empty-note">暂无分组</p>' : ''}</section>`
-      : `<p class="v2-empty-note">${workspace.phase === 'loading' ? '正在连接主机…' : '主机离线，暂时无法加载会话'}</p>`
+      : `<p class="v2-empty-note">${workspace.phase === 'loading' ? '正在连接主机…' : '主机离线，暂时无法加载会话'}</p>${hiddenDrawerButton(workspace)}`
       : '<p class="v2-empty-note">配对主机后，这里会显示会话和分组。</p>'}</div>`;
     drawer.querySelector('.v2-drawer-scroll').scrollTop = offset;
   }
@@ -506,7 +537,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     if (!hostId) return;
     const workspace = workspaceFor();
     if (workspace.phase !== 'ready') return;
-    const group = workspace.groups.find(item => item.id === groupId) || defaultGroup(workspace);
+    const group = workspace.groups.find(item => item.id === groupId && !item.drawerHidden) || defaultGroup(workspace);
     const sessionId = `session-${++sequence}`;
     workspace.sessions[sessionId] = {
       title: '新会话', kind: 'chat', agent: agents[setup?.agentId || 'antigravity'].title,
@@ -790,7 +821,10 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       ...(group ? [['新建会话', 'v2-new-session', 'plus', id]] : []),
       [item.drawerPinned ? '取消置顶' : '置顶', 'v2-pin', 'pin'],
       ...(group?.id === defaultGroupId ? [] : [['重命名', 'v2-rename', 'edit']]),
-      ...(group && group.id !== defaultGroupId
+      ...(window.horca && (session || group.id !== defaultGroupId)
+        ? [[group ? '隐藏分组' : '隐藏会话', 'v2-hide-item', 'eyeOff']]
+        : []),
+      ...(!window.horca && group && group.id !== defaultGroupId
         ? [['移除分组', 'v2-remove-group', 'trash']]
         : session
           ? [[session.kind === 'terminal' ? '关闭终端' : '删除会话', 'v2-delete-session', 'trash']]
@@ -849,6 +883,114 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     openSheet('v2-confirm', `<section class="session-modal"><h2 id="overlay-title">移除分组</h2>
       <p>从抽屉移除「${escapeHtml(group.drawerName || group.name)}」。该分组下的会话仍可在「最近」中打开。</p>
       <div class="choice-row">${button('取消', 'dismiss')}${button('移除分组', 'v2-confirm-remove-group', 'delete-confirm')}</div></section>`);
+  }
+
+  function hideContextItem(confirm = false) {
+    const item = contextItem();
+    const isGroup = menuTarget.group;
+    if (isGroup && !confirm) {
+      openSheet('v2-confirm', `<section class="session-modal"><h2 id="overlay-title">隐藏分组？</h2>
+        <p>「${escapeHtml(item.drawerName || item.name)}」将从抽屉的分组列表中隐藏。仍可从「最近」打开此分组的会话。</p>
+        <div class="choice-row">${button('取消', 'dismiss')}${button('隐藏分组', 'v2-confirm-hide-group', 'primary')}</div></section>`);
+      return;
+    }
+    item.drawerHidden = true;
+    closeSheet();
+    drawDrawer();
+    drawer.querySelector('[data-action="v2-hidden"]')?.focus({ preventScroll: true });
+    toast(isGroup ? '已隐藏分组，可在「已隐藏」中恢复' : '已隐藏会话，可在「已隐藏」中恢复');
+  }
+
+  function openHidden(kind = 'groups') {
+    if (!hosts.some(host => host.id === hostId)) return;
+    hiddenView = { hostId, kind, phase: 'ready', failedId: null, notice: '' };
+    if (hiddenDemo === 'loading' || hiddenDemo === 'read-error') {
+      loadHidden(hiddenDemo === 'read-error');
+    } else renderHidden();
+  }
+
+  function loadHidden(fail = false) {
+    const view = hiddenView;
+    view.phase = 'loading';
+    renderHidden();
+    setTimeout(() => {
+      if (hiddenView !== view || sheet !== 'v2-hidden') return;
+      view.phase = fail ? 'error' : 'ready';
+      renderHidden();
+    }, hiddenDemo === 'loading' ? 1800 : 550);
+  }
+
+  function renderHidden() {
+    const { kind, phase, failedId, notice } = hiddenView;
+    const host = hosts.find(item => item.id === hiddenView.hostId);
+    const workspace = workspaceFor(host.id);
+    const items = hiddenItems(workspace);
+    const groups = kind === 'groups';
+    const rows = groups ? items.groups.map(group => [group.id, group]) : items.sessions;
+    const tabs = [['groups', '分组'], ['sessions', '会话']].map(([key, label]) =>
+      `<button type="button" class="v2-hidden-tab" data-action="v2-hidden-kind" ${valueAttribute(key)} aria-pressed="${kind === key}">
+        ${label}${phase === 'ready' ? ` <span class="v2-hidden-count">${items[key].length}</span>` : ''}</button>`).join('');
+    const list = rows.map(([id, item]) => {
+      const group = groups ? item : sessionGroup(workspace, id);
+      const name = groups ? item.drawerName || item.name : item.title;
+      const location = groups ? (group.branch ? `工作树 ${group.branch}` : '')
+        : `${group?.drawerName || group?.name || defaultGroupName}${group?.drawerHidden ? '（已隐藏）' : ''}`;
+      const failed = id === failedId;
+      return `<li class="v2-hidden-row">
+        <span class="v2-hidden-mark">${icon(groups ? 'folder' : 'conversation')}</span>
+        <span class="v2-hidden-label"><strong title="${escapeHtml(name)}">${escapeHtml(name)}</strong>
+          ${location ? `<small>${escapeHtml(location)}</small>` : ''}
+          ${failed ? '<small class="error" role="alert">保存失败，请重试。</small>' : ''}</span>
+        ${button(failed ? '重试' : '取消隐藏', 'v2-unhide', 'v2-unhide', `${valueAttribute(id)} aria-label="${failed ? '重试取消隐藏' : '取消隐藏'} ${escapeHtml(name)}"`)}
+      </li>`;
+    }).join('');
+    let content = list ? `<ul class="v2-hidden-list">${list}</ul>` : `<div class="v2-hidden-state">${icon(groups ? 'folder' : 'conversation')}<p>没有隐藏的${groups ? '分组' : '会话'}</p></div>`;
+    if (phase === 'loading') content = `<div class="v2-hidden-state" role="status">${spinner(true)}<p>正在读取隐藏记录…</p></div>`;
+    if (phase === 'error') content = `<div class="v2-hidden-state"><p role="alert">无法读取本机隐藏记录</p>${button('重试', 'v2-hidden-retry', 'v2-unhide')}</div>`;
+    const scrollTop = overlay.querySelector('.v2-hidden-content')?.scrollTop ?? 0;
+    openSheet('v2-hidden', `<section class="sheet v2-hidden-sheet">
+      ${sheetHeader('已隐藏', host.name, '关闭')}
+      <div class="v2-hidden-tabs" role="group" aria-label="隐藏类型">${tabs}</div>
+      <div class="v2-hidden-content" aria-busy="${phase === 'loading'}">${content}</div>
+      ${notice ? `<p class="v2-hidden-notice" role="status">${icon('check')}${notice}</p>` : ''}
+    </section>`);
+    overlay.querySelector('.v2-hidden-content').scrollTop = scrollTop;
+  }
+
+  function setHiddenKind(kind) {
+    hiddenView.kind = kind;
+    hiddenView.failedId = null;
+    hiddenView.notice = '';
+    renderHidden();
+    overlay.querySelector('.v2-hidden-content').scrollTop = 0;
+    overlay.querySelector('.v2-hidden-tab[aria-pressed="true"]').focus({ preventScroll: true });
+  }
+
+  function unhideItem(id) {
+    const workspace = workspaceFor(hiddenView.hostId);
+    const isGroup = hiddenView.kind === 'groups';
+    const item = isGroup ? workspace.groups.find(group => group.id === id) : workspace.sessions[id];
+    if (!item?.drawerHidden || hiddenView.phase !== 'ready') return;
+    if (simulateRestoreError) {
+      simulateRestoreError = false;
+      hiddenView.failedId = id;
+      hiddenView.notice = '';
+      renderHidden();
+      overlay.querySelector(`.v2-unhide[data-value="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    item.drawerHidden = false;
+    if (isGroup) {
+      item.drawerExpanded = true;
+      drawerPreferences().groups = true;
+    }
+    hiddenView.failedId = null;
+    hiddenView.notice = isGroup ? '已取消隐藏分组'
+      : sessionGroup(workspace, id)?.drawerHidden ? '会话已回到「最近」，所属分组仍隐藏' : '已取消隐藏会话';
+    drawDrawer();
+    sheetTrigger = drawer.querySelector('[data-action="v2-hidden"]');
+    renderHidden();
+    (overlay.querySelector('.v2-unhide') || overlay.querySelector('.v2-hidden-tab[aria-pressed="true"]'))?.focus({ preventScroll: true });
   }
 
   function reconnect(fail = false) {
@@ -959,6 +1101,12 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     'v2-delete-session': () => { setSessionAction(); showSessionDelete(); },
     'v2-remove-group': () => removeGroup(),
     'v2-confirm-remove-group': () => removeGroup(true),
+    'v2-hide-item': () => hideContextItem(),
+    'v2-confirm-hide-group': () => hideContextItem(true),
+    'v2-hidden': openHidden,
+    'v2-hidden-kind': setHiddenKind,
+    'v2-hidden-retry': () => loadHidden(),
+    'v2-unhide': unhideItem,
     'v2-reconnect': () => reconnect(),
     'v2-demo-complete': () => {
       if (route.page !== 'chat') return;

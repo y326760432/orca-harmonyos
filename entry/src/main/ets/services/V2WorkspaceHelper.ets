@@ -7,6 +7,7 @@ import {
   V2_DEFAULT_GROUP_ID,
   V2_DEFAULT_GROUP_NAME,
   V2DrawerStore,
+  V2HiddenSession,
   V2HostDrawerMeta
 } from '../storage/V2DrawerStore';
 
@@ -33,11 +34,20 @@ export interface V2DrawerGroup {
   sessions: NativeSessionSummary[];
 }
 
+export interface V2HiddenDrawerItem {
+  id: string;
+  title: string;
+  detail: string;
+  groupHidden: boolean;
+}
+
 export interface V2ProjectionResult {
   recentSessions: NativeSessionSummary[];
   drawerGroups: V2DrawerGroup[];
   selectableGroups: V2DrawerGroup[];
   allSessions: NativeSessionSummary[];
+  hiddenGroups: V2HiddenDrawerItem[];
+  hiddenSessions: V2HiddenDrawerItem[];
   sessionGroupByKey: Map<string, V2DrawerGroup>;
   defaultWorktree: NativeWorktreeInfo | null;
 }
@@ -69,6 +79,15 @@ export class V2WorkspaceHelper {
       return g.worktreeSelector;
     }
     return `wt_${g.repoName}_${g.worktreeName}`;
+  }
+
+  static getHiddenSessionId(session: NativeSessionSummary): string {
+    const paneKey = session.paneKey || '';
+    if (session.kind === 'terminal' && paneKey.length > 0 && paneKey !== session.terminalHandle &&
+      paneKey !== session.tabId) {
+      return `terminal-pane:${session.worktreeId || session.worktreeSelector}:${paneKey}`;
+    }
+    return session.key;
   }
 
   static sessionAgentKey(agent: string): string {
@@ -350,35 +369,33 @@ export class V2WorkspaceHelper {
     };
     groupMap.set(V2_DEFAULT_GROUP_ID, defaultGroup);
 
-    // 2. Register worktree groups (unless hidden by user)
+    // Keep hidden groups available for labels and restoration.
     const allSessions: NativeSessionSummary[] = [];
     const seenSessionKeys: Set<string> = new Set();
 
     for (let i = 0; i < workspaceGroups.length; i++) {
       const wg = workspaceGroups[i];
       const gid = V2WorkspaceHelper.getWorktreeGroupId(wg);
-      if (!hiddenSet.has(gid)) {
+      if (!groupMap.has(gid)) {
         const baseName = V2WorkspaceHelper.formatWorktreeGroupBaseName(wg);
         const renamed = meta.renamedGroups[gid];
         const displayName = typeof renamed === 'string' && renamed.trim().length > 0 ? renamed.trim() : baseName;
-        if (!groupMap.has(gid)) {
-          groupMap.set(gid, {
-            id: gid,
-            name: displayName,
-            rawName: baseName,
-            repoName: wg.repoName,
-            worktreeName: wg.worktreeName,
-            branch: wg.branch,
-            worktreeId: wg.worktreeId,
-            worktreeSelector: wg.worktreeSelector,
-            worktreePath: wg.worktreePath,
-            isDefault: false,
-            isCustom: false,
-            pinnedOrder: store.getGroupPinOrder(meta, gid),
-            expanded: expandedSet.has(gid),
-            sessions: []
-          });
-        }
+        groupMap.set(gid, {
+          id: gid,
+          name: displayName,
+          rawName: baseName,
+          repoName: wg.repoName,
+          worktreeName: wg.worktreeName,
+          branch: wg.branch,
+          worktreeId: wg.worktreeId,
+          worktreeSelector: wg.worktreeSelector,
+          worktreePath: wg.worktreePath,
+          isDefault: false,
+          isCustom: false,
+          pinnedOrder: store.getGroupPinOrder(meta, gid),
+          expanded: expandedSet.has(gid),
+          sessions: []
+        });
       }
       for (let j = 0; j < wg.sessions.length; j++) {
         const s = wg.sessions[j];
@@ -389,10 +406,10 @@ export class V2WorkspaceHelper {
       }
     }
 
-    // 3. Register custom groups created from V2 UI (unless hidden)
+    // 3. Register custom groups created from V2 UI.
     for (let i = 0; i < meta.customGroups.length; i++) {
       const cg = meta.customGroups[i];
-      if (hiddenSet.has(cg.id) || groupMap.has(cg.id)) {
+      if (groupMap.has(cg.id)) {
         continue;
       }
       const renamed = meta.renamedGroups[cg.id];
@@ -415,33 +432,29 @@ export class V2WorkspaceHelper {
       });
     }
 
-    // 4. Assign each session to its effective group (override -> worktree group -> defaultGroup fallback only if overridden)
+    const hiddenSessionIds = new Set<string>(meta.hiddenSessions.map((record: V2HiddenSession) => record.id));
+    const hiddenSessionDetails = new Map<string, V2HiddenDrawerItem>();
+    const visibleSessions: NativeSessionSummary[] = [];
     const sessionGroupByKey: Map<string, V2DrawerGroup> = new Map();
     for (let i = 0; i < allSessions.length; i++) {
       const s = allSessions[i];
       const overrideId = store.getSessionGroupOverride(meta, s.key, s.sessionId);
-      let targetGroup: V2DrawerGroup | undefined = undefined;
-      if (overrideId.length > 0) {
-        targetGroup = groupMap.get(overrideId);
-      }
-      if (!targetGroup) {
-        const naturalId = s.worktreeId.length > 0 ? s.worktreeId : s.worktreeSelector;
-        if (naturalId.length > 0 && !hiddenSet.has(naturalId)) {
-          targetGroup = groupMap.get(naturalId);
-        }
-      }
-      if (targetGroup) {
-        targetGroup.sessions.push(s);
-        sessionGroupByKey.set(s.key, targetGroup);
-        if (s.sessionId.length > 0) {
-          sessionGroupByKey.set(s.sessionId, targetGroup);
-        }
+      const naturalId = s.worktreeId.length > 0 ? s.worktreeId : s.worktreeSelector;
+      const targetGroup = (hiddenSet.has(overrideId) ? undefined : groupMap.get(overrideId)) ??
+        (hiddenSet.has(naturalId) ? undefined : groupMap.get(naturalId));
+      const hiddenId = V2WorkspaceHelper.getHiddenSessionId(s);
+      if (hiddenSessionIds.has(hiddenId)) {
+        const group = targetGroup ?? groupMap.get(overrideId) ?? groupMap.get(naturalId) ?? defaultGroup;
+        hiddenSessionDetails.set(hiddenId, V2WorkspaceHelper.describeHiddenSession(hiddenId, s.title, group.name,
+          hiddenSet.has(group.id)));
       } else {
-        // Hidden worktree group: session still appears in Recent, and header falls back to defaultGroup
-        sessionGroupByKey.set(s.key, defaultGroup);
-        if (s.sessionId.length > 0) {
-          sessionGroupByKey.set(s.sessionId, defaultGroup);
-        }
+        visibleSessions.push(s);
+        targetGroup?.sessions.push(s);
+      }
+      const headerGroup = targetGroup ?? defaultGroup;
+      sessionGroupByKey.set(s.key, headerGroup);
+      if (s.sessionId.length > 0) {
+        sessionGroupByKey.set(s.sessionId, headerGroup);
       }
     }
 
@@ -459,8 +472,10 @@ export class V2WorkspaceHelper {
 
     const allGroupsList: V2DrawerGroup[] = [];
     groupMap.forEach((grp: V2DrawerGroup) => {
-      grp.sessions = sortSessions(grp.sessions);
-      allGroupsList.push(grp);
+      if (!hiddenSet.has(grp.id) || grp.isDefault) {
+        grp.sessions = sortSessions(grp.sessions);
+        allGroupsList.push(grp);
+      }
     });
 
     // 6. Sort groups for drawer display (pinned desc, then non-empty latest activity desc, then name)
@@ -501,16 +516,38 @@ export class V2WorkspaceHelper {
       selectableGroups.push(nonDefaultGroups[i]);
     }
 
-    const recentSessions = sortSessions(allSessions);
+    const hiddenGroups: V2HiddenDrawerItem[] = [];
+    hiddenSet.forEach((id: string) => {
+      if (id !== V2_DEFAULT_GROUP_ID) {
+        const group = groupMap.get(id);
+        const path = id.split('::')[1] ?? '';
+        const pathName = path.split('/').pop() || '';
+        const title = group?.name || meta.renamedGroups[id] || pathName || '已隐藏分组';
+        const detail = group ? (!group.isCustom && group.worktreeName.length > 0 ? `工作树 ${group.worktreeName}` : '')
+          : (path.length > 0 ? path : id);
+        hiddenGroups.push({ id, title, detail, groupHidden: false });
+      }
+    });
+    const hiddenSessions = meta.hiddenSessions.map((record: V2HiddenSession): V2HiddenDrawerItem => {
+      const group = groupMap.get(record.groupId);
+      return hiddenSessionDetails.get(record.id) ?? V2WorkspaceHelper.describeHiddenSession(record.id, record.title,
+        group?.name || record.groupName || V2_DEFAULT_GROUP_NAME, hiddenSet.has(record.groupId));
+    });
 
     return {
-      recentSessions,
+      recentSessions: sortSessions(visibleSessions),
       drawerGroups,
       selectableGroups,
       allSessions,
+      hiddenGroups,
+      hiddenSessions,
       sessionGroupByKey,
       defaultWorktree: defaultWt
     };
+  }
+
+  private static describeHiddenSession(id: string, title: string, groupName: string, groupHidden: boolean): V2HiddenDrawerItem {
+    return { id, title, detail: groupHidden ? `${groupName}（已隐藏）` : groupName, groupHidden };
   }
 
   static pickMostRecentSession(allSessions: NativeSessionSummary[]): NativeSessionSummary | null {

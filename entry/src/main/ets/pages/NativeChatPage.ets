@@ -3,7 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { HostStore, PairedHostRecord } from '../storage/HostStore';
-import { V2_DEFAULT_GROUP_ID, V2_DEFAULT_GROUP_NAME, V2DrawerStore } from '../storage/V2DrawerStore';
+import { V2_DEFAULT_GROUP_ID, V2_DEFAULT_GROUP_NAME, V2DrawerStore, V2HiddenSession } from '../storage/V2DrawerStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from '../transport/rpc/OrcaRpcClient';
 import {
@@ -31,7 +31,7 @@ import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
 import { FilePreviewService } from '../services/FilePreviewService';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import { AgentStatusUpdate, AgentTargetSelection, OrcaNativeService } from '../services/OrcaNativeService';
-import { V2DrawerGroup, V2WorkspaceHelper } from '../services/V2WorkspaceHelper';
+import { V2DrawerGroup, V2HiddenDrawerItem, V2WorkspaceHelper } from '../services/V2WorkspaceHelper';
 import { VoiceInputService } from '../services/VoiceInputService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
@@ -40,6 +40,7 @@ import { TerminalTextSegment, TerminalTranscriptParser } from '../services/Termi
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
+import { V2HiddenItemsSheet } from '../components/V2HiddenItemsSheet';
 import { HOrcaAction, HOrcaHero } from '../components/HOrcaControls';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
@@ -113,6 +114,8 @@ struct NativeChatPage {
   @State v2IsRefreshingHost: boolean = false;
   @State v2RecentSessions: NativeSessionSummary[] = [];
   @State v2DrawerGroups: V2DrawerGroup[] = [];
+  @State v2HiddenGroups: V2HiddenDrawerItem[] = [];
+  @State v2HiddenSessions: V2HiddenDrawerItem[] = [];
   @State v2SelectableGroups: V2DrawerGroup[] = [];
   @State v2RecentExpanded: boolean = true;
   @State v2GroupsExpanded: boolean = true;
@@ -160,18 +163,26 @@ struct NativeChatPage {
   @State hostManageMode: boolean = false;
   @State hostPendingDelete: PairedHostRecord | null = null;
   @State showAddProjectSheet: boolean = false;
+  @State showHiddenItemsSheet: boolean = false;
+  @State hiddenItemKind: 'group' | 'session' = 'group';
+  @State hiddenItemsPhase: 'loading' | 'ready' | 'error' = 'loading';
+  @State hiddenItemsNotice: string = '';
+  @State hiddenRestoreErrorId: string = '';
+  @State savingVisibility: boolean = false;
+  private hiddenItemsLoadVersion: number = 0;
 
   // V2 Long-press Context Menu & Mutations
   @State showContextMenu: boolean = false;
   @State contextMenuKind: 'session' | 'group' = 'session';
   @State contextSession: NativeSessionSummary | null = null;
   @State contextGroup: V2DrawerGroup | null = null;
+  private contextHostId: string = '';
   @State showRenameModal: boolean = false;
   @State renameTargetKind: 'session' | 'group' = 'session';
   @State renameInputText: string = '';
   @State renameError: string = '';
   @State showDeleteSessionModal: boolean = false;
-  @State showRemoveGroupModal: boolean = false;
+  @State showHideGroupModal: boolean = false;
   @State isMutatingDrawerItem: boolean = false;
 
   // Terminal console stream state (terminal sessions always open directly in terminal view)
@@ -552,8 +563,10 @@ struct NativeChatPage {
       }
       return true;
     }
-    if (this.showRemoveGroupModal) {
-      this.showRemoveGroupModal = false;
+    if (this.showHideGroupModal) {
+      if (!this.savingVisibility) {
+        this.showHideGroupModal = false;
+      }
       return true;
     }
     if (this.showRenameModal) {
@@ -573,6 +586,10 @@ struct NativeChatPage {
     }
     if (this.showAddProjectSheet) {
       this.showAddProjectSheet = false;
+      return true;
+    }
+    if (this.showHiddenItemsSheet) {
+      this.showHiddenItemsSheet = false;
       return true;
     }
     if (this.showTaskSettingsSheet) {
@@ -1169,6 +1186,8 @@ struct NativeChatPage {
     const proj = V2WorkspaceHelper.buildProjection(this.v2RawWorkspaceGroups, this.v2Worktrees, meta);
     this.v2RecentSessions = proj.recentSessions;
     this.v2DrawerGroups = proj.drawerGroups;
+    this.v2HiddenGroups = proj.hiddenGroups;
+    this.v2HiddenSessions = proj.hiddenSessions;
     this.v2SelectableGroups = proj.selectableGroups;
     this.v2SessionGroupByKey = proj.sessionGroupByKey;
     this.v2DefaultWorktree = proj.defaultWorktree;
@@ -1228,6 +1247,8 @@ struct NativeChatPage {
     const drawerStore = V2DrawerStore.getInstance();
     const remembered = preserveDraft || preferredTitleHint.length > 0 ? null : drawerStore.getLastOpenedSession(targetHostId);
     this.showNewSessionSheet = false;
+    this.showHiddenItemsSheet = false;
+    this.showHideGroupModal = false;
     this.modelOptionsRequest += 1;
     this.loadingModels = false;
     this.connectionState = 'connecting';
@@ -2238,6 +2259,7 @@ struct NativeChatPage {
   private openSessionContextMenu(session: NativeSessionSummary): void {
     this.v2SuppressRowClickUntil = Date.now() + 450;
     this.contextMenuKind = 'session';
+    this.contextHostId = this.hostId;
     this.contextSession = session;
     this.contextGroup = null;
     this.showContextMenu = true;
@@ -2246,6 +2268,7 @@ struct NativeChatPage {
   private openGroupContextMenu(group: V2DrawerGroup): void {
     this.v2SuppressRowClickUntil = Date.now() + 450;
     this.contextMenuKind = 'group';
+    this.contextHostId = this.hostId;
     this.contextGroup = group;
     this.contextSession = null;
     this.showContextMenu = true;
@@ -2544,21 +2567,134 @@ struct NativeChatPage {
     LocalNotificationService.getInstance().setActiveChatSession('');
   }
 
-  private handleConfirmRemoveGroup(): void {
-    if (!this.contextGroup || this.contextGroup.isDefault) {
-      this.showRemoveGroupModal = false;
+  private async handleContextHideGroup(): Promise<void> {
+    if (this.savingVisibility || !this.contextGroup || this.contextGroup.isDefault || this.contextHostId !== this.hostId) {
       return;
     }
+    const hostId = this.hostId;
     const gid = this.contextGroup.id;
-    V2DrawerStore.getInstance().hideGroup(this.hostId, gid);
-    if (this.isDraftSession && this.draftGroupId === gid) {
-      this.draftGroupId = V2_DEFAULT_GROUP_ID;
-      this.syncDraftWorktreeFields();
+    this.savingVisibility = true;
+    try {
+      await V2DrawerStore.getInstance().setGroupHidden(hostId, gid, true);
+      if (hostId !== this.hostId) {
+        return;
+      }
+      this.recomputeV2Projection();
+      if (this.isDraftSession && this.draftGroupId === gid) {
+        this.draftGroupId = V2_DEFAULT_GROUP_ID;
+        this.syncDraftWorktreeFields();
+      }
+      this.showHideGroupModal = false;
+      this.contextGroup = null;
+      this.showToast('已隐藏分组，可在「已隐藏」中恢复');
+    } catch {
+      if (hostId === this.hostId) {
+        this.showToast('隐藏分组失败，请重试');
+      }
+    } finally {
+      this.savingVisibility = false;
     }
-    this.recomputeV2Projection();
-    this.showRemoveGroupModal = false;
-    this.contextGroup = null;
-    this.showToast('已移除分组，会话仍保留在「最近」');
+  }
+
+  private async handleContextHideSession(): Promise<void> {
+    const session = this.contextSession;
+    const hostId = this.hostId;
+    if (this.savingVisibility || !session || this.contextHostId !== hostId) {
+      return;
+    }
+    this.showContextMenu = false;
+    this.savingVisibility = true;
+    try {
+      const store = V2DrawerStore.getInstance();
+      const meta = store.readHostMeta(hostId);
+      const overrideId = store.getSessionGroupOverride(meta, session.key, session.sessionId);
+      const group = this.v2SessionGroupByKey.get(session.key);
+      const groupId = group && (!group.isDefault || overrideId === V2_DEFAULT_GROUP_ID) ? group.id
+        : (overrideId || session.worktreeId || session.worktreeSelector);
+      const rawGroup = this.v2RawWorkspaceGroups.find((item: NativeWorkspaceGroup) =>
+        V2WorkspaceHelper.getWorktreeGroupId(item) === groupId);
+      const record: V2HiddenSession = {
+        id: V2WorkspaceHelper.getHiddenSessionId(session),
+        title: session.title,
+        groupId,
+        groupName: meta.renamedGroups[groupId] || (rawGroup ? V2WorkspaceHelper.formatWorktreeGroupBaseName(rawGroup)
+          : (group?.name || V2_DEFAULT_GROUP_NAME))
+      };
+      await store.setSessionHidden(hostId, record.id, record);
+      if (hostId === this.hostId) {
+        this.recomputeV2Projection();
+        this.showToast('已隐藏会话，可在「已隐藏」中恢复');
+      }
+    } catch {
+      if (hostId === this.hostId) {
+        this.showToast('隐藏会话失败，请重试');
+      }
+    } finally {
+      this.savingVisibility = false;
+    }
+  }
+
+  private openHiddenItemsSheet(): void {
+    this.hiddenItemKind = 'group';
+    this.hiddenItemsNotice = '';
+    this.hiddenRestoreErrorId = '';
+    this.showHiddenItemsSheet = true;
+    this.loadHiddenItems();
+  }
+
+  private async loadHiddenItems(): Promise<void> {
+    const hostId = this.hostId;
+    const request = ++this.hiddenItemsLoadVersion;
+    this.hiddenItemsPhase = 'loading';
+    try {
+      await V2DrawerStore.getInstance().loadHostMeta(hostId);
+      if (request === this.hiddenItemsLoadVersion && hostId === this.hostId) {
+        this.recomputeV2Projection();
+        this.hiddenItemsPhase = 'ready';
+      }
+    } catch {
+      if (request === this.hiddenItemsLoadVersion && hostId === this.hostId) {
+        this.hiddenItemsPhase = 'error';
+      }
+    }
+  }
+
+  private async restoreHiddenItem(id: string): Promise<void> {
+    const kind = this.hiddenItemKind;
+    const items = kind === 'group' ? this.v2HiddenGroups : this.v2HiddenSessions;
+    const item = items.find((entry: V2HiddenDrawerItem) => entry.id === id);
+    if (!item || this.savingVisibility || this.hiddenItemsPhase !== 'ready') {
+      return;
+    }
+    const hostId = this.hostId;
+    const store = V2DrawerStore.getInstance();
+    this.hiddenItemsNotice = '';
+    this.hiddenRestoreErrorId = '';
+    this.savingVisibility = true;
+    try {
+      if (kind === 'group') {
+        await store.setGroupHidden(hostId, id, false);
+      } else {
+        await store.setSessionHidden(hostId, id);
+      }
+      if (hostId !== this.hostId) {
+        return;
+      }
+      if (kind === 'group') {
+        this.v2GroupsExpanded = store.getHostMeta(hostId).groupsExpanded;
+      }
+      this.recomputeV2Projection();
+      if (this.hiddenItemKind === kind) {
+        this.hiddenItemsNotice = kind === 'group' ? '已取消隐藏分组'
+          : (item.groupHidden ? '会话已回到「最近」，所属分组仍隐藏' : '已取消隐藏会话');
+      }
+    } catch {
+      if (hostId === this.hostId && kind === this.hiddenItemKind) {
+        this.hiddenRestoreErrorId = id;
+      }
+    } finally {
+      this.savingVisibility = false;
+    }
   }
 
   private async handleConfirmRemoveHost(): Promise<void> {
@@ -2580,6 +2716,8 @@ struct NativeChatPage {
       this.v2HostName = '未配对主机';
       this.v2RecentSessions = [];
       this.v2DrawerGroups = [];
+      this.v2HiddenGroups = [];
+      this.v2HiddenSessions = [];
       this.v2SelectableGroups = [];
       this.v2HomeState = 'empty-hosts';
       return;
@@ -6722,6 +6860,31 @@ struct NativeChatPage {
   }
 
   @Builder
+  private buildHiddenDrawerButton() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        SymbolGlyph($r('sys.symbol.eye_slash'))
+          .fontSize(15)
+          .fontColor([this.theme().textSecondary])
+        Text('已隐藏')
+          .fontSize(13)
+          .fontColor(this.theme().textSecondary)
+        if (this.v2HiddenGroups.length + this.v2HiddenSessions.length > 0) {
+          Text((this.v2HiddenGroups.length + this.v2HiddenSessions.length).toString())
+            .fontSize(12)
+            .fontColor(this.theme().textMuted)
+        }
+      }
+    }
+    .height(44)
+    .padding({ left: 8, right: 8 })
+    .borderRadius(12)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(`已隐藏 ${this.v2HiddenGroups.length + this.v2HiddenSessions.length} 项`)
+    .onClick(() => this.openHiddenItemsSheet())
+  }
+
+  @Builder
   private buildV2DrawerOverlay() {
     Stack({ alignContent: this.drawerOnRight ? Alignment.TopEnd : Alignment.TopStart }) {
       // Move the scrim with the chat page so it only covers the area outside the drawer.
@@ -6861,6 +7024,10 @@ struct NativeChatPage {
                   })
 
                   Blank()
+
+                  if (this.hostId.length > 0) {
+                    this.buildHiddenDrawerButton()
+                  }
 
                   Button({ type: ButtonType.Circle }) {
                     SymbolGlyph($r('sys.symbol.plus'))
@@ -8065,6 +8232,34 @@ struct NativeChatPage {
             })
           }
 
+          if ((this.contextMenuKind === 'session' && this.contextSession) ||
+            (this.contextMenuKind === 'group' && this.contextGroup && !this.contextGroup.isDefault)) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.eye_slash'))
+                .fontSize(17)
+                .fontColor([this.theme().textSecondary])
+              Text(this.contextMenuKind === 'group' ? '隐藏分组' : '隐藏会话')
+                .fontSize(15)
+                .fontColor(this.theme().textPrimary)
+            }
+            .width('100%')
+            .height(46)
+            .padding({ left: 14, right: 14 })
+            .backgroundColor(this.theme().glassCardBg)
+            .borderRadius(12)
+            .border({ width: 1, color: this.theme().glassBorder })
+            .alignItems(VerticalAlign.Center)
+            .enabled(!this.savingVisibility)
+            .onClick(() => {
+              if (this.contextMenuKind === 'group') {
+                this.showContextMenu = false;
+                this.showHideGroupModal = true;
+              } else {
+                this.handleContextHideSession();
+              }
+            })
+          }
+
           if (this.contextMenuKind === 'session' && this.contextSession) {
             Row({ space: 10 }) {
               SymbolGlyph($r('sys.symbol.trash'))
@@ -8083,27 +8278,6 @@ struct NativeChatPage {
             .onClick(() => {
               this.showContextMenu = false;
               this.showDeleteSessionModal = true;
-            })
-          }
-
-          if (this.contextMenuKind === 'group' && this.contextGroup && !this.contextGroup.isDefault) {
-            Row({ space: 10 }) {
-              SymbolGlyph($r('sys.symbol.trash'))
-                .fontSize(17)
-                .fontColor([this.theme().dangerSoftText])
-              Text('移除分组')
-                .fontSize(15)
-                .fontColor(this.theme().dangerSoftText)
-            }
-            .width('100%')
-            .height(46)
-            .padding({ left: 14, right: 14 })
-            .backgroundColor(this.theme().dangerSoftBg)
-            .borderRadius(12)
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              this.showContextMenu = false;
-              this.showRemoveGroupModal = true;
             })
           }
         }
@@ -8593,23 +8767,25 @@ struct NativeChatPage {
       .height('100%')
     }
 
-    // 4. Remove Group Confirmation Modal
-    if (this.showRemoveGroupModal && this.contextGroup) {
+    // 4. Hide Group Confirmation Modal
+    if (this.showHideGroupModal && this.contextGroup) {
       Stack({ alignContent: Alignment.Center }) {
         Column()
           .width('100%')
           .height('100%')
           .backgroundColor(this.theme().scrimBg)
           .onClick(() => {
-            this.showRemoveGroupModal = false;
+            if (!this.savingVisibility) {
+              this.showHideGroupModal = false;
+            }
           })
 
         Column({ space: 14 }) {
-          Text('移除分组？')
+          Text('隐藏分组？')
             .fontSize(16)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.theme().textPrimary)
-          Text(`移除「${this.contextGroup.name}」后，分组中的会话仍会保留在「最近」列表。`)
+          Text(`「${this.contextGroup.name}」将从抽屉的分组列表中隐藏。仍可从「最近」打开此分组的会话。`)
             .fontSize(13)
             .lineHeight(20)
             .fontColor(this.theme().textSecondary)
@@ -8622,20 +8798,22 @@ struct NativeChatPage {
               .fontColor(this.theme().textSecondary)
               .backgroundColor(this.theme().buttonSecondaryBg)
               .borderRadius(12)
+              .enabled(!this.savingVisibility)
               .onClick(() => {
-                this.showRemoveGroupModal = false;
+                this.showHideGroupModal = false;
               })
 
-            Button('移除')
+            Button(this.savingVisibility ? '正在隐藏…' : '隐藏分组')
               .layoutWeight(1)
               .height(40)
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .backgroundColor('#DA3633')
+              .fontColor(this.theme().buttonPrimaryText)
+              .backgroundColor(this.theme().buttonPrimaryBg)
               .borderRadius(12)
+              .enabled(!this.savingVisibility)
               .onClick(() => {
-                this.handleConfirmRemoveGroup();
+                this.handleContextHideGroup();
               })
           }
           .width('100%')
@@ -8730,6 +8908,30 @@ struct NativeChatPage {
       .width('100%')
       .height('100%')
     }
+  }
+
+  @Builder
+  private buildHiddenItemsSheet() {
+    V2HiddenItemsSheet({
+      colorScheme: this.colorScheme,
+      navBarHeightVp: this.navBarHeightVp,
+      hostName: this.v2HostName,
+      groups: this.v2HiddenGroups,
+      sessions: this.v2HiddenSessions,
+      kind: this.hiddenItemKind,
+      phase: this.hiddenItemsPhase,
+      notice: this.hiddenItemsNotice,
+      failedId: this.hiddenRestoreErrorId,
+      saving: this.savingVisibility,
+      onSelect: (kind: 'group' | 'session') => {
+        this.hiddenItemKind = kind;
+        this.hiddenItemsNotice = '';
+        this.hiddenRestoreErrorId = '';
+      },
+      onRestore: (id: string) => this.restoreHiddenItem(id),
+      onRetry: () => this.loadHiddenItems(),
+      onClose: () => { this.showHiddenItemsSheet = false; }
+    })
   }
 
   @Builder
@@ -9475,6 +9677,17 @@ struct NativeChatPage {
         .bindSheet($$this.showAttachMenu, this.buildAttachSheetContent(), {
           height: SheetSize.FIT_CONTENT,
           dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showHiddenItemsSheet, this.buildHiddenItemsSheet(), {
+          height: 382,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)

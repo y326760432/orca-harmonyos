@@ -187,11 +187,12 @@ function init() {
     };
     prepareRoute({ page:'chat', hostId:host.id, sessionId:'welcome' });
   }
-  if (['drawer','hosts','create'].includes(start)) {
+  if (['drawer','hosts','create','hidden'].includes(start)) {
     queueMicrotask(() => {
       actions['v2-open-drawer']();
       if (start === 'hosts') actions['v2-host-picker']();
       if (start === 'create') actions['v2-drawer-new-session']();
+      if (start === 'hidden') actions['v2-hidden'](params.get('tab') === 'sessions' ? 'sessions' : 'groups');
     });
   }
 }

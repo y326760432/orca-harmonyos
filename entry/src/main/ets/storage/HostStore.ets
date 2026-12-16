@@ -229,8 +229,11 @@ export class HostStore {
     await this.deviceStorePrefs.flush();
   }
 
-  getV2StateJson(key: string): string | null {
+  getV2StateJson(key: string, requireStore: boolean = false): string | null {
     if (!this.deviceStorePrefs || key.length === 0) {
+      if (requireStore) {
+        throw new Error('本机存储尚未就绪');
+      }
       return null;
     }
     const storageKey = `v2_state:${key}`;
@@ -241,12 +244,27 @@ export class HostStore {
   }
 
   async setV2StateJson(key: string, json: string): Promise<void> {
-    if (!this.deviceStorePrefs || key.length === 0) {
-      return;
+    const prefs = this.deviceStorePrefs;
+    if (!prefs || key.length === 0) {
+      throw new Error('本机存储尚未就绪');
     }
     const storageKey = `v2_state:${key}`;
-    this.deviceStorePrefs.putSync(storageKey, json);
-    await this.deviceStorePrefs.flush();
+    const previous = prefs.hasSync(storageKey) ? prefs.getSync(storageKey, '') as string : null;
+    prefs.putSync(storageKey, json);
+    try {
+      await prefs.flush();
+    } catch (err) {
+      // A failed flush leaves putSync's value in the in-memory preference store.
+      if (prefs.getSync(storageKey, '') === json) {
+        if (previous === null) {
+          prefs.deleteSync(storageKey);
+        } else {
+          prefs.putSync(storageKey, previous);
+        }
+        await prefs.flush().catch(() => {});
+      }
+      throw err as Error;
+    }
   }
 
   // Web Shell KV storage (used by bridge init + native.storage.read + notify storage)
