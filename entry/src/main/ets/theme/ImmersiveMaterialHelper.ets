@@ -99,10 +99,10 @@ export class ImmersiveMaterialHelper {
    */
   static drawerGlassEffect(isDark: boolean): BackgroundEffectOptions {
     return {
-      radius: 48,
+      radius: 30,
       saturation: 1.85,
       brightness: isDark ? 1.12 : 1.06,
-      color: isDark ? '#A6111824' : '#9EF4F8FF'
+      color: isDark ? '#EB122038' : '#D9F1F6FF'
     };
   }
 
@@ -111,10 +111,10 @@ export class ImmersiveMaterialHelper {
    */
   static composerGlassEffect(isDark: boolean): BackgroundEffectOptions {
     return {
-      radius: 42,
-      saturation: 1.75,
+      radius: 22,
+      saturation: 1.45,
       brightness: isDark ? 1.14 : 1.06,
-      color: isDark ? '#AB141D2B' : '#ADFFFFFF'
+      color: isDark ? '#B3182944' : '#A0FFFFFF'
     };
   }
 
@@ -146,7 +146,7 @@ export class ImmersiveMaterialHelper {
    * Luminous specular glass rim border color.
    */
   static specularBorderColor(isDark: boolean): string {
-    return isDark ? '#3CD4E4FF' : '#EBFFFFFF';
+    return isDark ? '#32CEE8FF' : '#EBFFFFFF';
   }
 
   /**

@@ -121,7 +121,7 @@ struct Index {
       // Header
       Row() {
         Column() {
-          Text('Orca')
+          Text('HOrca')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.theme().textPrimary)

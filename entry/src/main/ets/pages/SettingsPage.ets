@@ -20,7 +20,9 @@ struct SettingsPage {
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
   @StorageProp('smartGripUnavailable') smartGripUnavailable: boolean =
     !canIUse('SystemCapability.MultimodalAwareness.Motion');
-  @State cacheStatus: string = '';
+  @State showCache: boolean = false;
+  @State showAbout: boolean = false;
+  @State securityExpanded: boolean = false;
   @State notificationsEnabled: boolean = true;
   @State bgKeepAliveEnabled: boolean = true;
   @State smartGripEnabled: boolean = true;
@@ -67,7 +69,7 @@ struct SettingsPage {
       const granted = await LocalNotificationService.getInstance().requestNotificationPermission(true);
       this.systemNotifyGranted = granted;
       if (!granted) {
-        this.notifyStatusHint = '系统通知权限未开启，请在手机「设置 → 通知 → Orca」中允许横幅与提醒';
+        this.notifyStatusHint = '系统通知权限未开启，请在手机「设置 → 通知 → HOrca」中允许横幅与提醒';
       } else {
         this.notifyStatusHint = '已开启任务完成与确认提醒';
       }
@@ -99,7 +101,7 @@ struct SettingsPage {
       this.notifyStatusHint = '系统通知权限已开启';
       this.showToast('通知权限已授权');
     } else {
-      this.notifyStatusHint = '请前往手机「设置 → 通知 → Orca」手动开启允许通知与横幅';
+      this.notifyStatusHint = '请前往手机「设置 → 通知 → HOrca」手动开启允许通知与横幅';
       this.showToast('未获得系统通知权限');
     }
   }
@@ -111,7 +113,7 @@ struct SettingsPage {
       this.notifyStatusHint = '测试通知已发送，请查看顶部横幅或通知栏';
       this.showToast('测试通知已发送');
     } else {
-      this.notifyStatusHint = '发送失败：请先在系统设置中允许 Orca 发送通知';
+      this.notifyStatusHint = '发送失败：请先在系统设置中允许 HOrca 发送通知';
       this.showToast('通知权限未开启');
     }
   }
@@ -130,9 +132,9 @@ struct SettingsPage {
       if (fs.accessSync(stagingDir)) {
         fs.rmdirSync(stagingDir);
       }
-      this.cacheStatus = '已清除本地图片与临时文件缓存';
+      this.showToast('已清除本地缓存');
     } catch (e) {
-      this.cacheStatus = `清除缓存失败：${(e as Error).message}`;
+      this.showToast('清除缓存失败，请重试');
     }
   }
 
@@ -151,283 +153,234 @@ struct SettingsPage {
     SettingsTitleBar({ title: '设置' })
   }
 
+  @Styles
+  groupedSurface() {
+    .width('100%')
+    .padding({ left: 15, right: 15 })
+    .backgroundColor(this.theme().glassCardBg)
+    .borderRadius(24)
+    .border({ width: 1, color: this.theme().glassBorder })
+    .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+  }
+
+  @Builder
+  private sectionLabel(title: string) {
+    Text(title)
+      .fontSize(14).fontColor(this.theme().textMuted)
+      .margin({ left: 12, bottom: 8 })
+  }
+
+  @Builder
+  private swatch(scheme: 'light' | 'dark') {
+    Column({ space: 8 }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Image($r('app.media.horca_tide'))
+          .width('100%').height('100%').objectFit(ImageFit.Fill)
+          .opacity(scheme === 'light' ? 1 : 0.55)
+        Image(scheme === 'light' ? $r('app.media.horca_light') : $r('app.media.horca_dark'))
+          .colorFilter(Color.White).width(19).height(19).margin(10)
+      }
+      .width('100%')
+      .height(68)
+      .linearGradient({
+        angle: 140,
+        colors: scheme === 'light'
+          ? [['#85C5FF', 0], ['#EBEAFF', 0.62], ['#96A4FA', 1]]
+          : [['#1E4179', 0], ['#0B1535', 0.7]]
+      })
+      .borderRadius(15)
+      .border({ width: 2, color: this.colorScheme === scheme ? this.theme().accent : Color.Transparent })
+      .clip(true)
+      Row() {
+        Text(scheme === 'light' ? '浅色' : '深色')
+          .fontSize(14).fontColor(this.theme().textPrimary).layoutWeight(1)
+        Stack() {
+          if (this.colorScheme === scheme) {
+            Image($r('app.media.horca_check')).width(14).height(14).colorFilter(this.theme().buttonPrimaryText)
+          }
+        }
+        .width(17).height(17).borderRadius(9)
+        .backgroundColor(this.colorScheme === scheme ? this.theme().accent : Color.Transparent)
+        .border({ width: 1, color: this.colorScheme === scheme ? this.theme().accent : this.theme().textMuted })
+      }.width('100%')
+    }
+    .layoutWeight(1)
+    .accessibilityGroup(true)
+    .accessibilityText((scheme === 'light' ? '浅色' : '深色') + (this.colorScheme === scheme ? '，已选中' : ''))
+    .onClick(() => { this.toggleScheme(scheme); })
+  }
+
+  @Builder
+  private rowLabel(icon: Resource, title: string) {
+    Image(icon)
+      .colorFilter(this.theme().accent)
+      .width(30).height(30).padding(5.5)
+      .borderRadius(10).backgroundColor(this.theme().accentSoftBg)
+      .accessibilityLevel('no')
+    Text(title).fontSize(15).fontColor(this.theme().textPrimary).layoutWeight(1)
+  }
+
+  @Builder
+  private rule() {
+    Divider().strokeWidth(1).color(this.theme().divider).margin({ left: 42 })
+  }
+
+  @Builder
+  private switchRow(icon: Resource, title: string, value: boolean, enabled: boolean,
+    update: (next: boolean) => void) {
+    Row({ space: 12 }) {
+      this.rowLabel(icon, title)
+      Toggle({ type: ToggleType.Switch, isOn: value })
+        .selectedColor(this.theme().accent)
+        .switchPointColor(value ? this.theme().buttonPrimaryText : Color.White)
+        .enabled(enabled)
+        .accessibilityText(title)
+        .onChange(update)
+    }
+    .width('100%').constraintSize({ minHeight: 52 })
+  }
+
+  @Builder
+  private linkRow(icon: Resource, title: string, action: () => void, hint: string = '') {
+    Row({ space: 12 }) {
+      this.rowLabel(icon, title)
+      if (hint.length > 0) {
+        Text(hint).fontSize(13).fontColor(this.theme().accent)
+      }
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.theme().textMuted])
+    }
+    .width('100%').constraintSize({ minHeight: 52 })
+    .accessibilityGroup(true)
+    .onClick(action)
+  }
+
+  @Builder
+  private sheetHeader(label: string, close: () => void) {
+    Row() {
+      Text(label).fontSize(20).fontColor(this.theme().textPrimary).fontWeight(FontWeight.Bold)
+      Blank()
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([this.theme().textPrimary])
+      }
+      .width(38).height(38).backgroundColor(this.theme().glassIconBg)
+      .accessibilityText('关闭').onClick(close)
+    }.width('100%')
+  }
+
+  @Builder
+  private cacheSheet() {
+    Column({ space: 18 }) {
+      this.sheetHeader('清除本地缓存？', () => { this.showCache = false; })
+      Text('将移除本机缓存的图片和临时文件，主机上的文件不受影响。')
+        .fontSize(15).lineHeight(24).fontColor(this.theme().textSecondary)
+      Row({ space: 12 }) {
+        Button('取消').height(44).layoutWeight(1)
+          .backgroundColor(this.theme().buttonSecondaryBg).fontColor(this.theme().textPrimary)
+          .onClick(() => { this.showCache = false; })
+        Button('清除').height(44).layoutWeight(1)
+          .backgroundColor(this.theme().dangerSoftBg).fontColor(this.theme().dangerSoftText)
+          .onClick(() => {
+            this.showCache = false;
+            this.clearLocalCache();
+          })
+      }.width('100%')
+    }
+    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+  }
+
+  @Builder
+  private aboutSheet() {
+    Column({ space: 18 }) {
+      this.sheetHeader('关于 HOrca', () => { this.showAbout = false; })
+      Image($r('app.media.horca_orca')).width(112).height(75).objectFit(ImageFit.Contain).accessibilityLevel('no')
+      Text('HOrca 是 Orca 的鸿蒙客户端。H 代表 HarmonyOS。')
+        .fontSize(15).lineHeight(24).fontColor(this.theme().textSecondary)
+      Row() {
+        Text('连接与安全').fontSize(15).layoutWeight(1).fontColor(this.theme().textPrimary)
+        SymbolGlyph(this.securityExpanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
+          .fontSize(14).fontColor([this.theme().textMuted])
+      }
+      .width('100%').height(44)
+      .onClick(() => { this.securityExpanded = !this.securityExpanded; })
+      if (this.securityExpanded) {
+        Text('Orca E2EE v2 · X25519 + HKDF-SHA256 + XSalsa20-Poly1305\n设备认证使用 Ed25519 和 Pairing Ticket。')
+          .fontSize(14).lineHeight(23).fontColor(this.theme().textSecondary)
+      }
+    }
+    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+  }
+
   build() {
     Stack() {
-      // Unified HarmonyOS Immersive Light seamless atmospheric backdrop
-      CalmLightBackdrop({ colorScheme: this.colorScheme })
-
+      CalmLightBackdrop({ colorScheme: this.colorScheme, waveStrength: 0.5 })
       Navigation(this.navStack) {
         Scroll() {
-          Column({ space: 14 }) {
-            // Appearance
-            Column({ space: 10 }) {
-              Text('外观主题')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.theme().textPrimary)
+          Column() {
+            this.sectionLabel('外观与交互')
+            Column() {
+              Row({ space: 14 }) {
+                this.swatch('light')
+                this.swatch('dark')
+              }.width('100%').padding({ top: 15, bottom: 11 })
+              Divider().strokeWidth(1).color(this.theme().divider)
+              this.switchRow($r('app.media.horca_phone'), '智感握姿',
+                !this.smartGripUnavailable && this.smartGripEnabled, !this.smartGripUnavailable,
+                (next: boolean) => { this.handleToggleSmartGrip(next); })
+            }.groupedSurface().margin({ bottom: 16 })
 
-              Row({ space: 10 }) {
-                Button('深色模式')
-                  .layoutWeight(1)
-                  .height(40)
-                  .fontSize(14)
-                  .fontColor(this.colorScheme === 'dark' ? this.theme().buttonPrimaryText : this.theme().textSecondary)
-                  .backgroundColor(this.colorScheme === 'dark' ? this.theme().buttonPrimaryBg : this.theme().subCardBg)
-                  .border({ width: 1, color: this.colorScheme === 'dark' ? '#4DFFFFFF' : this.theme().border })
-                  .borderRadius(12)
-                  .onClick(() => {
-                    this.toggleScheme('dark');
-                  })
-
-                Button('浅色模式')
-                  .layoutWeight(1)
-                  .height(40)
-                  .fontSize(14)
-                  .fontColor(this.colorScheme === 'light' ? this.theme().buttonPrimaryText : this.theme().textSecondary)
-                  .backgroundColor(this.colorScheme === 'light' ? this.theme().buttonPrimaryBg : this.theme().subCardBg)
-                  .border({ width: 1, color: this.colorScheme === 'light' ? '#4DFFFFFF' : this.theme().border })
-                  .borderRadius(12)
-                  .onClick(() => {
-                    this.toggleScheme('light');
-                  })
+            this.sectionLabel('通知')
+            Column() {
+              if (!this.systemNotifyGranted) {
+                this.linkRow($r('app.media.horca_secure'), '系统通知权限',
+                  () => { this.handleRequestPermission(); }, '未授权')
+                this.rule()
               }
-              .width('100%')
+              this.switchRow($r('app.media.horca_bell'), '任务提醒', this.notificationsEnabled, true,
+                (next: boolean) => { this.handleToggleNotifications(next); })
+              this.rule()
+              this.switchRow($r('app.media.horca_background'), '后台监听', this.bgKeepAliveEnabled,
+                this.notificationsEnabled, (next: boolean) => { this.handleToggleBgKeepAlive(next); })
+              this.rule()
+              this.linkRow($r('app.media.horca_send'), '发送测试通知', () => { this.handleSendTestNotification(); })
+            }.groupedSurface()
+            if (this.notifyStatusHint.length > 0) {
+              Text(this.notifyStatusHint).fontSize(13).fontColor(this.theme().textSecondary)
+                .padding({ left: 10, right: 10, top: 6 })
             }
-            .width('100%')
-            .padding(16)
-            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-            .borderRadius(18)
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            .alignItems(HorizontalAlign.Start)
-
-            // One-handed use
-            Row({ space: 10 }) {
-              Text('智感握姿')
-                .fontSize(14)
-                .fontColor(this.theme().textPrimary)
-                .layoutWeight(1)
-
-              Toggle({ type: ToggleType.Switch, isOn: !this.smartGripUnavailable && this.smartGripEnabled })
-                .selectedColor(this.theme().accent)
-                .enabled(!this.smartGripUnavailable)
-                .accessibilityText('智感握姿')
-                .onChange((isOn: boolean) => {
-                  this.handleToggleSmartGrip(isOn);
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .padding(16)
-            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-            .borderRadius(18)
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-
-            Row({ space: 12 }) {
-              Column({ space: 3 }) {
-                Text('用量统计')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-                Text('Agent 账号额度与余额')
-                  .fontSize(12)
-                  .fontColor(this.theme().textMuted)
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(16)
-                .fontColor([this.theme().textMuted])
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-            .borderRadius(18)
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            .accessibilityText('用量统计，Agent 账号额度与余额')
-            .onClick(() => this.openAgentUsage())
-
-            // Local Notifications & Background Keep-Alive
-            Column({ space: 12 }) {
-              Row() {
-                Text('任务通知与后台提醒')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textPrimary)
-                  .layoutWeight(1)
-
-                Text(this.systemNotifyGranted ? '系统通知已开启' : '未授权')
-                  .fontSize(11)
-                  .fontColor(this.systemNotifyGranted ? this.theme().greenSoftText : this.theme().dangerSoftText)
-                  .backgroundColor(this.systemNotifyGranted ? this.theme().greenSoftBg : this.theme().dangerSoftBg)
-                  .borderRadius(8)
-                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .onClick(() => {
-                    if (!this.systemNotifyGranted) {
-                      this.handleRequestPermission();
-                    }
-                  })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              Row({ space: 10 }) {
-                Text('任务完成 / 需确认本地推送')
-                  .fontSize(14)
-                  .fontColor(this.theme().textPrimary)
-                  .layoutWeight(1)
-
-                Toggle({ type: ToggleType.Switch, isOn: this.notificationsEnabled })
-                  .selectedColor(this.theme().accent)
-                  .onChange((isOn: boolean) => {
-                    this.handleToggleNotifications(isOn);
-                  })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              Divider()
-                .color(this.theme().divider)
-                .strokeWidth(1)
-
-              Row({ space: 10 }) {
-                Text('按需后台保活监听')
-                  .fontSize(14)
-                  .fontColor(this.theme().textPrimary)
-                  .layoutWeight(1)
-
-                Toggle({ type: ToggleType.Switch, isOn: this.bgKeepAliveEnabled })
-                  .selectedColor(this.theme().accent)
-                  .enabled(this.notificationsEnabled)
-                  .onChange((isOn: boolean) => {
-                    this.handleToggleBgKeepAlive(isOn);
-                  })
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-
-              Row({ space: 10 }) {
-                if (!this.systemNotifyGranted) {
-                  Button('授权通知权限')
-                    .layoutWeight(1)
-                    .height(38)
-                    .fontSize(13)
-                    .fontColor('#FFFFFF')
-                    .backgroundColor(this.theme().accent)
-                    .borderRadius(12)
-                    .onClick(() => {
-                      this.handleRequestPermission();
-                    })
-                }
-
-                Button('发送测试通知')
-                  .layoutWeight(1)
-                  .height(38)
-                  .fontSize(13)
-                  .fontColor(this.theme().accentSoftText)
-                  .backgroundColor(this.theme().accentSoftBg)
-                  .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-                  .borderRadius(12)
-                  .onClick(() => {
-                    this.handleSendTestNotification();
-                  })
-              }
-              .width('100%')
-
-              if (this.notifyStatusHint.length > 0) {
-                Text(this.notifyStatusHint)
-                  .fontSize(12)
-                  .fontColor(this.theme().accentSoftText)
-              }
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-            .borderRadius(18)
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            .alignItems(HorizontalAlign.Start)
-
-            // Cache management
-            Column({ space: 10 }) {
-              Text('本地缓存管理')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.theme().textPrimary)
-
-              Button('清除本地缓存')
-                .width('100%')
-                .height(40)
-                .fontSize(14)
-                .fontColor(this.theme().dangerSoftText)
-                .backgroundColor(this.theme().dangerSoftBg)
-                .border({ width: 1, color: this.theme().isDark ? '#3DF85149' : '#33CF222E' })
-                .borderRadius(12)
-                .onClick(() => {
-                  this.clearLocalCache();
-                })
-
-              if (this.cacheStatus.length > 0) {
-                Text(this.cacheStatus)
-                  .fontSize(12)
-                  .fontColor(this.theme().accentSoftText)
-              }
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-            .borderRadius(18)
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            .alignItems(HorizontalAlign.Start)
-
-            // Protocol info
-            Column({ space: 6 }) {
-              Text('协议与版本')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.theme().textPrimary)
-              Text('加密协议：Orca E2EE v2 (X25519 + HKDF-SHA256 + XSalsa20-Poly1305)')
-                .fontSize(12)
-                .fontColor(this.theme().textMuted)
-              Text('设备认证：Ed25519 Device Key / Pairing Ticket')
-                .fontSize(12)
-                .fontColor(this.theme().textMuted)
-              Text('界面引擎：HarmonyOS NEXT 原生 ArkUI 沉静光感界面')
-                .fontSize(12)
-                .fontColor(this.theme().textMuted)
-            }
-            .width('100%')
-            .padding(16)
-            .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-            .borderRadius(18)
-            .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            .alignItems(HorizontalAlign.Start)
+            Row().height(16)
+            this.sectionLabel('通用')
+            Column() {
+              this.linkRow($r('app.media.horca_usage'), '用量统计', () => { this.openAgentUsage(); })
+              this.rule()
+              this.linkRow($r('app.media.horca_clean'), '清除本地缓存', () => { this.showCache = true; })
+              this.rule()
+              this.linkRow($r('app.media.horca_about'), '关于 HOrca', () => {
+                this.securityExpanded = false;
+                this.showAbout = true;
+              })
+            }.groupedSurface()
           }
+          .alignItems(HorizontalAlign.Start)
           .width('100%')
-          .padding({ left: 16, right: 16, top: 8, bottom: this.navBarHeightVp + 24 })
+          .padding({ left: 18, right: 18, top: 6, bottom: this.navBarHeightVp + 16 })
         }
-        .width('100%')
-        .height('100%')
-        .align(Alignment.Top)
+        .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
       }
       .mode(NavigationMode.Stack)
       .titleMode(NavigationTitleMode.Mini)
       .hideBackButton(true)
-      .title(
-        { builder: this.buildTopBar(), height: this.statusBarHeightVp + 66 },
-        settingsTitleOptions(this.theme().isDark)
-      )
-      .width('100%')
-      .height('100%')
-      .backgroundColor(Color.Transparent)
+      .title({ builder: this.buildTopBar(), height: this.statusBarHeightVp + 66 }, settingsTitleOptions(this.theme().isDark))
+      .width('100%').height('100%').backgroundColor(Color.Transparent)
+
+      Row().width(0).height(0).bindSheet($$this.showCache, this.cacheSheet(), {
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+      })
+      Row().width(0).height(0).bindSheet($$this.showAbout, this.aboutSheet(), {
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+      })
     }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.theme().pageBg)
+    .width('100%').height('100%').backgroundColor(this.theme().pageBg)
   }
 }

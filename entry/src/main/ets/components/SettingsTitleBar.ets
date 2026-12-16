@@ -25,8 +25,8 @@ export struct SettingsTitleBar {
           .fontSize(18)
           .fontColor([getTheme(this.colorScheme).textPrimary])
       }
-      .width(40)
-      .height(40)
+      .width(44)
+      .height(44)
       .backgroundColor(Color.Transparent)
       .systemMaterial(ImmersiveMaterialHelper.floatingButton(getTheme(this.colorScheme).isDark))
       .accessibilityText('返回')
@@ -34,14 +34,16 @@ export struct SettingsTitleBar {
 
       Text(this.title)
         .fontSize(18)
-        .fontWeight(FontWeight.Bold)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Center)
+        .fontWeight(FontWeight.Medium)
         .fontColor(getTheme(this.colorScheme).textPrimary)
 
-      Blank()
+      Blank().width(44)
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .padding({ left: 16, right: 16, top: this.statusBarHeightVp + 6, bottom: 6 })
     .alignItems(VerticalAlign.Center)
   }
 }

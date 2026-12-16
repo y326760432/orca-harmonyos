@@ -634,7 +634,7 @@ struct FilePreviewPage {
   build() {
     Stack() {
       // Unified HarmonyOS Immersive Light seamless atmospheric backdrop
-      CalmLightBackdrop({ colorScheme: this.colorScheme })
+      CalmLightBackdrop({ colorScheme: this.colorScheme, quiet: true })
 
       Navigation(this.navStack) {
         Column() {
@@ -808,7 +808,7 @@ struct FilePreviewPage {
           .width('100%')
           .padding(16)
           .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-          .borderRadius(18)
+          .borderRadius(24)
           .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
           .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
           .alignItems(HorizontalAlign.Start)

@@ -4,7 +4,7 @@
 
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
-配对、通知、账号和会话使用示例数据。手动配对请使用 `ORCA-DEMO`。本轮仅修改 HTML 原型，尚未进行 ArkTS 实现与真机对照。
+原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
 
 ## 历史原型
 

@@ -40,6 +40,7 @@ import { TerminalTextSegment, TerminalTranscriptParser } from '../services/Termi
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
+import { HOrcaAction, HOrcaHero } from '../components/HOrcaControls';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
@@ -612,7 +613,7 @@ struct NativeChatPage {
     const now = Date.now();
     if (now - this.lastBackPressAt > 2000) {
       this.lastBackPressAt = now;
-      this.showToast('再滑动一次退出 Orca');
+      this.showToast('再滑动一次退出 HOrca');
       return true;
     }
     this.lastBackPressAt = 0;
@@ -943,7 +944,7 @@ struct NativeChatPage {
 
     this.hostId = params.hostId;
     const hostRec = HostStore.getInstance().getHostById(params.hostId);
-    this.v2HostName = hostRec ? hostRec.name : 'Orca';
+    this.v2HostName = hostRec ? hostRec.name : 'HOrca';
     if (hostRec && hostRec.deviceId) {
       this.deviceClientId = hostRec.deviceId;
     }
@@ -5513,7 +5514,7 @@ struct NativeChatPage {
                   if (this.isSingleTapQuestionCard(q)) {
                     Button(this.respondingItemId === q.itemId ? '...' : '发送')
                       .fontSize(12)
-                      .fontColor('#FFFFFF')
+                      .fontColor(this.theme().buttonPrimaryText)
                       .backgroundColor(
                         this.canSubmitQuestionDraft(q) && this.respondingItemId.length === 0
                           ? this.theme().accent
@@ -5549,7 +5550,7 @@ struct NativeChatPage {
             .height(38)
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.theme().buttonPrimaryText)
             .backgroundColor(
               this.canSubmitQuestionDraft(q) && this.respondingItemId.length === 0
                 ? this.theme().accent
@@ -5634,20 +5635,8 @@ struct NativeChatPage {
             }
             .constraintSize({ maxWidth: '84%' })
             .padding({ left: 14, right: 14, top: 10, bottom: 8 })
-            .linearGradient({
-              angle: 135,
-              colors: this.theme().isDark
-                ? [['#2D7EF7', 0.0], ['#1A5ED8', 1.0]]
-                : [['#3388FF', 0.0], ['#1B66E8', 1.0]]
-            })
-            .borderRadius({ topLeft: 18, topRight: 5, bottomLeft: 18, bottomRight: 18 })
-            .border({ width: 1, color: '#4DFFFFFF' })
-            .shadow({
-              radius: 16,
-              color: this.theme().isDark ? '#451D6CF2' : '#2E1D6CF2',
-              offsetX: 0,
-              offsetY: 5
-            })
+            .backgroundColor(this.theme().userBubbleBg)
+            .borderRadius({ topLeft: 16, topRight: 4, bottomLeft: 16, bottomRight: 16 })
             .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
@@ -5726,7 +5715,7 @@ struct NativeChatPage {
         }
         .width('94%')
         .padding({ left: 14, right: 14, top: 12, bottom: 10 })
-        .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+        .backgroundColor(this.theme().assistantBubbleBg)
         .borderRadius({ topLeft: 5, topRight: 18, bottomLeft: 18, bottomRight: 18 })
         .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
         .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
@@ -6360,8 +6349,8 @@ struct NativeChatPage {
           .fontSize(18)
           .fontColor([this.theme().textPrimary])
       }
-      .width(40)
-      .height(40)
+      .width(44)
+      .height(44)
       .backgroundColor(Color.Transparent)
       .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
       .scale({ x: this.headerSwapDip ? 0.82 : 1, y: this.headerSwapDip ? 0.82 : 1 })
@@ -6371,23 +6360,28 @@ struct NativeChatPage {
         this.openDrawerAnimated();
       })
 
-      // In-scope Navigation Title Bar floating glass capsule (Real HarmonyOS 7.0 ImmersiveMaterial!)
-      Row({ space: 8 }) {
-        Column({ space: 1.5 }) {
-          Text(
-            this.v2HomeState === 'chat'
-              ? this.title
-              : (this.v2HomeState === 'empty-hosts' ? 'Orca' : this.v2HostName)
-          )
-            .fontSize(15.5)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.theme().textPrimary)
-            .lineHeight(19)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+      if (this.v2HomeState !== 'chat') {
+        Text(this.v2HomeState === 'empty-hosts' ? 'HOrca' : this.v2HostName)
+          .layoutWeight(1)
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .fontColor(this.theme().textPrimary)
+        Blank().width(44)
+      } else {
+        Row({ space: 8 }) {
+          Column({ space: 1.5 }) {
+            Text(this.title)
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.theme().textPrimary)
+              .lineHeight(19)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
 
-          if (this.v2HomeState === 'chat') {
             Row({ space: 7 }) {
               Row({ space: 4 }) {
                 this.buildHostStatusIcon(true, 15)
@@ -6419,12 +6413,10 @@ struct NativeChatPage {
             .width('100%')
             .alignItems(VerticalAlign.Center)
           }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .justifyContent(FlexAlign.Center)
-        .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          .justifyContent(FlexAlign.Center)
+          .layoutWeight(1)
 
-        if (this.v2HomeState === 'chat') {
           Row({ space: 6 }) {
             if (this.canSwitchSessionAgent() && this.agentName.trim().length > 0) {
               this.buildActiveAgentBrandIcon(19)
@@ -6435,27 +6427,23 @@ struct NativeChatPage {
           }
           .alignItems(VerticalAlign.Center)
         }
-      }
-      .alignItems(VerticalAlign.Center)
-      .layoutWeight(1)
-      .padding({ left: 14, right: 12, top: 5, bottom: 5 })
-      .borderRadius(22)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
-      .onClick(() => {
-        if (this.v2HomeState === 'chat') {
+        .alignItems(VerticalAlign.Center)
+        .layoutWeight(1)
+        .padding({ left: 14, right: 12, top: 5, bottom: 5 })
+        .borderRadius(28)
+        .backgroundColor(Color.Transparent)
+        .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+        .onClick(() => {
           this.openTaskSettingsSheet();
-        }
-      })
+        })
 
-      if (this.v2Hosts.length > 0 && this.v2HomeState !== 'empty-hosts') {
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.message_badge_plus'))
             .fontSize(18)
             .fontColor([this.theme().textPrimary])
         }
-        .width(40)
-        .height(40)
+        .width(44)
+        .height(44)
         .backgroundColor(Color.Transparent)
         .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
         .scale({ x: this.headerSwapDip ? 0.82 : 1, y: this.headerSwapDip ? 0.82 : 1 })
@@ -6468,177 +6456,51 @@ struct NativeChatPage {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 12, right: 12, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .padding({ left: 16, right: 16, top: this.statusBarHeightVp + 6, bottom: 6 })
     .reverse(this.headerOnRight)
     .alignItems(VerticalAlign.Center)
   }
 
   @Builder
   private buildV2HomeStateBody() {
-    if (this.v2HomeState === 'empty-hosts') {
-      Column({ space: 16 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.pc'))
-            .fontSize(30)
-            .fontColor([this.theme().accentSoftText])
-        }
-        .width(64)
-        .height(64)
-        .borderRadius(32)
-        .backgroundColor(this.theme().accentSoftBg)
-        .border({ width: 1, color: this.theme().glassBorder })
-
-        Column({ space: 6 }) {
-          Text('还没有配对桌面主机')
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.theme().textPrimary)
-          Text('扫码或粘贴桌面端 Orca 配对码，即可通过端到端加密通道管理会话与工作区。')
-            .fontSize(13)
-            .lineHeight(20)
-            .fontColor(this.theme().textMuted)
-            .textAlign(TextAlign.Center)
-            .padding({ left: 28, right: 28 })
-        }
-        .alignItems(HorizontalAlign.Center)
-
-        Button('配对桌面主机')
-          .height(44)
-          .fontSize(15)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.theme().buttonPrimaryText)
-          .backgroundColor(this.theme().buttonPrimaryBg)
-          .borderRadius(14)
-          .padding({ left: 28, right: 28 })
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-          .onClick(() => {
-            router.pushUrl({ url: 'pages/PairPage' }).catch(() => {});
-          })
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-    } else if (this.v2HomeState === 'host-loading') {
+    Scroll() {
       Column({ space: 14 }) {
-        LoadingProgress()
-          .width(34)
-          .height(34)
-          .color(this.theme().accent)
-        Text(this.v2HostStageText)
-          .fontSize(14)
-          .fontColor(this.theme().textMuted)
-          .textAlign(TextAlign.Center)
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-    } else if (this.v2HomeState === 'host-offline') {
-      Column({ space: 14 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.pc'))
-            .fontSize(28)
-            .fontColor([this.theme().dangerSoftText])
-        }
-        .width(60)
-        .height(60)
-        .borderRadius(30)
-        .backgroundColor(this.theme().dangerSoftBg)
-
-        Text(`主机「${this.v2HostName}」当前离线`)
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.theme().textPrimary)
-
-        if (this.v2HostErrorMessage.length > 0) {
-          Text(this.v2HostErrorMessage)
-            .fontSize(13)
-            .fontColor(this.theme().dangerSoftText)
-            .textAlign(TextAlign.Center)
-            .padding(14)
-            .backgroundColor(this.theme().dangerSoftBg)
-            .borderRadius(12)
-            .width('86%')
-        }
-
-        Row({ space: 10 }) {
-          Button('重新连接')
-            .height(42)
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.theme().buttonPrimaryText)
-            .backgroundColor(this.theme().buttonPrimaryBg)
-            .borderRadius(12)
-            .padding({ left: 22, right: 22 })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-            .onClick(() => {
-              this.selectAndConnectHost(this.hostId, false);
-            })
-
-          Button('选择其他主机')
-            .height(42)
-            .fontSize(14)
-            .fontColor(this.theme().textPrimary)
-            .backgroundColor(this.theme().glassIconBg)
-            .border({ width: 1, color: this.theme().glassIconBorder })
-            .borderRadius(12)
-            .padding({ left: 18, right: 18 })
-            .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-            .onClick(() => {
+        if (this.v2HomeState === 'host-loading') {
+          LoadingProgress().width(34).height(34).color(this.theme().accent)
+          Text(this.v2HostStageText).fontSize(14).fontColor(this.theme().textMuted)
+        } else if (this.v2HomeState === 'empty-hosts') {
+          HOrcaHero({ title: '欢迎使用 HOrca', subtitle: '连接电脑，随时继续你的会话。' })
+          HOrcaAction({
+            label: '配对主机',
+            action: () => { router.pushUrl({ url: 'pages/PairPage' }).catch(() => {}); }
+          }).margin({ top: 34 })
+        } else if (this.v2HomeState === 'host-offline') {
+          HOrcaHero({ title: '主机已离线', subtitle: '请检查电脑上的 Orca 是否正在运行。', pairing: true })
+          HOrcaAction({
+            label: '重新连接',
+            action: () => { this.selectAndConnectHost(this.hostId, false); }
+          }).margin({ top: 34 })
+          HOrcaAction({
+            label: '选择其他主机', primary: false,
+            action: () => {
               this.hostManageMode = false;
               this.showHostPickerSheet = true;
-            })
-        }
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
-    } else {
-      // no-sessions
-      Column({ space: 14 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.message_badge_plus'))
-            .fontSize(28)
-            .fontColor([this.theme().accentSoftText])
-        }
-        .width(60)
-        .height(60)
-        .borderRadius(30)
-        .backgroundColor(this.theme().accentSoftBg)
-        .border({ width: 1, color: this.theme().glassBorder })
-
-        Text('当前主机还没有会话')
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.theme().textPrimary)
-
-        Text('点击下方按钮直接发起新对话，发送前可在标题栏切换主机与分组。')
-          .fontSize(13)
-          .lineHeight(20)
-          .fontColor(this.theme().textMuted)
-          .textAlign(TextAlign.Center)
-          .padding({ left: 32, right: 32 })
-
-        Button('新建会话')
-          .height(42)
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.theme().buttonPrimaryText)
-          .backgroundColor(this.theme().buttonPrimaryBg)
-          .borderRadius(12)
-          .padding({ left: 26, right: 26 })
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
-          .onClick(() => {
-            this.startDraftSession(V2_DEFAULT_GROUP_ID);
+            }
           })
+        } else {
+          HOrcaHero()
+          HOrcaAction({
+            label: '新建会话',
+            action: () => { this.startDraftSession(V2_DEFAULT_GROUP_ID); }
+          }).margin({ top: 34 })
+        }
       }
       .width('100%')
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
+      .padding({ left: 30, right: 30, top: 20, bottom: this.navBarHeightVp + 48 })
     }
+    .align(Alignment.Center)
+    .width('100%')
+    .layoutWeight(1)
   }
 
   private isDrawerSessionDoneUnread(sess: NativeSessionSummary): boolean {
@@ -6706,7 +6568,7 @@ struct NativeChatPage {
     Row({ space: 10 }) {
       // Left: session title (left-aligned, WorkBuddy / Celia readable 16fp scale)
       Text(sess.title)
-        .fontSize(16)
+        .fontSize(15)
         .fontWeight(
           (!this.isDraftSession && this.activeSessionKey === sess.key) || this.isDrawerSessionDoneUnread(sess)
             ? FontWeight.Medium
@@ -6742,14 +6604,14 @@ struct NativeChatPage {
       }
     }
     .width('100%')
-    .constraintSize({ minHeight: 46 })
+    .constraintSize({ minHeight: 48 })
     .padding({ left: 10, right: 10, top: 9, bottom: 9 })
     .backgroundColor(
       !this.isDraftSession && this.activeSessionKey === sess.key
         ? this.theme().accentSoftBg
         : Color.Transparent
     )
-    .borderRadius(10)
+    .borderRadius(15)
     .alignItems(VerticalAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.98 })
     .onClick(() => {
@@ -6823,24 +6685,23 @@ struct NativeChatPage {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      // Full-width New Session button inside Navigation Title Bar (Real HarmonyOS 7.0 ImmersiveMaterial!)
       if (this.v2Hosts.length > 0) {
         Row({ space: 7 }) {
           SymbolGlyph($r('sys.symbol.plus'))
             .fontSize(18)
-            .fontColor([this.theme().accentSoftText])
+            .fontColor([this.theme().buttonPrimaryText])
           Text('新建会话')
             .fontSize(15.5)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.theme().accentSoftText)
+            .fontColor(this.theme().buttonPrimaryText)
         }
         .width('100%')
-        .height(44)
+        .height(46)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .borderRadius(22)
-        .backgroundColor(Color.Transparent)
-        .systemMaterial(ImmersiveMaterialHelper.floatingCapsule(this.theme().isDark))
+        .borderRadius(23)
+        .backgroundColor(this.theme().buttonPrimaryBg)
+        .opacity(this.connectionState === 'connected' ? 1 : 0.5)
         .enabled(this.connectionState === 'connected')
         .onClick(() => {
           this.openNewSessionSheet();
@@ -7948,7 +7809,7 @@ struct NativeChatPage {
     Column({ space: 14 }) {
         Row({ space: 10 }) {
           Text(this.hostManageMode ? '管理已配对主机' : '选择主机')
-            .fontSize(17)
+            .fontSize(20)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.theme().textPrimary)
             .layoutWeight(1)
@@ -7968,7 +7829,7 @@ struct NativeChatPage {
             .padding({ top: 16, bottom: 16 })
         } else {
           Scroll() {
-            Column({ space: 8 }) {
+            Column() {
               ForEach(this.v2Hosts, (h: PairedHostRecord) => {
                 Row({ space: 10 }) {
                   Stack({ alignContent: Alignment.BottomEnd }) {
@@ -8023,12 +7884,8 @@ struct NativeChatPage {
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                .backgroundColor(h.id === this.hostId ? this.theme().accentSoftBg : this.theme().glassCardBg)
-                .borderRadius(14)
-                .border({
-                  width: 1,
-                  color: h.id === this.hostId ? this.theme().accent : this.theme().glassBorder
-                })
+                .backgroundColor(h.id === this.hostId ? this.theme().accentSoftBg : Color.Transparent)
+                .border({ width: { bottom: 0.5 }, color: this.theme().divider })
                 .onClick(() => {
                   if (this.hostManageMode) {
                     return;
@@ -8043,6 +7900,10 @@ struct NativeChatPage {
               }, (h: PairedHostRecord) => `hp_${h.id}_${h.id === this.hostId ? '1' : '0'}_${this.hostManageMode ? 'm' : 'n'}_${this.connectionState}_${this.colorScheme}`)
             }
             .width('100%')
+            .backgroundColor(this.theme().glassCardBg)
+            .borderRadius(20)
+            .border({ width: 1, color: this.theme().glassBorder })
+            .clip(true)
           }
           .constraintSize({ maxHeight: 300 })
           .scrollBar(BarState.Off)
@@ -8052,12 +7913,12 @@ struct NativeChatPage {
         Row({ space: 10 }) {
           Button('配对主机')
             .layoutWeight(1)
-            .height(42)
+            .height(44)
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.theme().buttonPrimaryText)
             .backgroundColor(this.theme().buttonPrimaryBg)
-            .borderRadius(12)
+            .borderRadius(22)
             .onClick(() => {
               this.showHostPickerSheet = false;
               this.hostManageMode = false;
@@ -8066,14 +7927,14 @@ struct NativeChatPage {
             })
 
           if (this.v2Hosts.length > 0) {
-            Button(this.hostManageMode ? '完成' : '管理主机')
+            Button(this.hostManageMode ? '返回选择' : '管理主机')
               .layoutWeight(1)
-              .height(42)
+              .height(44)
               .fontSize(14)
               .fontColor(this.theme().textPrimary)
               .backgroundColor(this.theme().glassIconBg)
               .border({ width: 1, color: this.theme().glassIconBorder })
-              .borderRadius(12)
+              .borderRadius(22)
               .onClick(() => {
                 this.hostManageMode = !this.hostManageMode;
               })
@@ -8892,7 +8753,10 @@ struct NativeChatPage {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       // Serene HarmonyOS Immersive Light seamless atmospheric backdrop
-      CalmLightBackdrop({ colorScheme: this.colorScheme })
+      CalmLightBackdrop({
+        colorScheme: this.colorScheme,
+        quiet: this.v2HomeState === 'chat' && (this.messages.length > 0 || this.sessionKind === 'terminal')
+      })
 
       // Official HarmonyOS 7.0 Navigation with BarStyle.STANDARD + ImmersiveMaterial title bar
       // Keeps real native uiMaterial.ImmersiveMaterial on header controls while ensuring
@@ -8997,6 +8861,15 @@ struct NativeChatPage {
             this.showAttachMenu = false;
           }
         })
+      } else if (this.messages.length === 0 && !this.isWorking && !this.hasOlder) {
+        Scroll() {
+          HOrcaHero({ compact: this.keyboardVisible })
+            .padding({ left: 12, right: 12, bottom: this.keyboardVisible ? 0 : 32 })
+        }
+        .align(Alignment.Center)
+        .layoutWeight(1)
+        .width('100%')
+        .onClick(() => { this.showAttachMenu = false; })
       } else {
         // Native Conversational Message Stream (cleanly bounded between title bar & bottom composer)
         List({ space: 12, scroller: this.listScroller }) {
@@ -9017,36 +8890,6 @@ struct NativeChatPage {
               }
               .width('100%')
               .justifyContent(FlexAlign.Center)
-            }
-          }
-
-          if (this.messages.length === 0) {
-            ListItem() {
-              Column({ space: 8 }) {
-                Text(
-                  this.isDraftSession
-                    ? '新建空白会话'
-                    : (this.sessionKind === 'agent-chat' ? '开始一段新对话' : '终端已就绪')
-                )
-                  .fontSize(16)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.theme().textSecondary)
-                Text(
-                  this.isDraftSession
-                    ? `发送首条消息前，可在顶部切换主机、分组或 Agent（当前：${this.v2HostName} · ${this.resolveCurrentHeaderGroupName()}）。`
-                    : (this.sessionKind === 'terminal'
-                      ? '在下方输入终端命令发送，或点击右上角「终端」查看原始等宽屏幕。'
-                      : '在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。')
-                )
-                  .fontSize(13)
-                  .fontColor(this.theme().textMuted)
-                  .textAlign(TextAlign.Center)
-                  .lineHeight(20)
-                  .padding({ left: 28, right: 28 })
-              }
-              .width('100%')
-              .padding({ top: 80, bottom: 40 })
-              .alignItems(HorizontalAlign.Center)
             }
           }
 
@@ -9459,8 +9302,8 @@ struct NativeChatPage {
                     .borderRadius(2.5)
                     .backgroundColor('#FFFFFF')
                 }
-                .width(36)
-                .height(36)
+                .width(40)
+                .height(40)
                 .backgroundColor('#DA3633')
                 .onClick(() => {
                   this.handleCancelTurn();
@@ -9475,12 +9318,12 @@ struct NativeChatPage {
                         : '#FFFFFF'
                     ])
                 }
-                .width(36)
-                .height(36)
+                .width(40)
+                .height(40)
                 .backgroundColor(
                   (this.inputText.trim().length > 0 || this.pendingAttachments.length > 0)
                     ? this.theme().buttonPrimaryBg
-                    : (this.theme().isDark ? '#253041' : '#C9D1D9')
+                    : (this.theme().isDark ? '#525967' : '#A6AAB2')
                 )
                 .enabled(
                   this.phase === 'ready' &&
@@ -9495,8 +9338,8 @@ struct NativeChatPage {
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-          .borderRadius(24)
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .borderRadius(28)
           .backgroundEffect(ImmersiveMaterialHelper.composerGlassEffect(this.theme().isDark))
           .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
           .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
@@ -9505,10 +9348,10 @@ struct NativeChatPage {
       }
       .width('100%')
       .padding({
-        left: 12,
-        right: 12,
-        top: 6,
-        bottom: this.keyboardVisible ? 8 : Math.max(12, this.navBarHeightVp + 4)
+        left: 15,
+        right: 15,
+        top: 8,
+        bottom: this.keyboardVisible ? 8 : Math.max(16, this.navBarHeightVp + 11)
       })
       }
       }
@@ -9691,8 +9534,8 @@ struct NativeChatPage {
                 Button('重试')
                   .height(38)
                   .fontSize(13.5)
-                  .fontColor('#FFFFFF')
-                  .backgroundColor(this.theme().accent)
+                  .fontColor(this.theme().buttonPrimaryText)
+                  .backgroundColor(this.theme().buttonPrimaryBg)
                   .borderRadius(19)
                   .padding({ left: 22, right: 22 })
                   .onClick(() => {
@@ -9893,12 +9736,12 @@ struct NativeChatPage {
                   Stack({ alignContent: Alignment.Center }) {
                     SymbolGlyph($r('sys.symbol.picture'))
                       .fontSize(21)
-                      .fontColor(['#FFFFFFFF'])
+                      .fontColor([this.theme().buttonPrimaryText])
                   }
                   .width(40)
                   .height(40)
                   .borderRadius(10)
-                  .backgroundColor('#FF2B8CFF')
+                  .backgroundColor(this.theme().buttonPrimaryBg)
 
                   Column({ space: 3 }) {
                     Text(this.fullScreenImageTitle.length > 0 ? this.fullScreenImageTitle : '图片')

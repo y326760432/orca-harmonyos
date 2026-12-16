@@ -212,7 +212,7 @@ struct AgentUsagePage {
       .width('100%')
       Progress({ value: Math.min(window.usedPercent, 100), total: 100, type: ProgressType.Linear })
         .width('100%')
-        .style({ strokeWidth: 5 })
+        .style({ strokeWidth: 6 })
         .color(window.usedPercent >= 80 ? this.theme().dangerSoftText : this.theme().accent)
         .backgroundColor(this.theme().buttonSecondaryBg)
         .accessibilityText(`${window.label}已用 ${window.usedPercent}%`)
@@ -311,17 +311,19 @@ struct AgentUsagePage {
         (account: AgentUsageAccount) => `${this.accountKey(provider, account)}:${account.current}:${account.message}`)
     }
     .width('100%')
-    .backgroundColor(this.theme().cardBg)
-    .border({ width: 1, color: this.theme().border })
-    .borderRadius(14)
+    .backgroundColor(this.theme().glassCardBg)
+    .border({ width: 1, color: this.theme().glassBorder })
+    .borderRadius(24)
     .clip(true)
   }
 
   @Builder
   private buildEmptyState(title: string, detail: string, retry: boolean = false) {
     Column({ space: 8 }) {
-      Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme().textPrimary)
-      Text(detail).fontSize(13).textAlign(TextAlign.Center).fontColor(this.theme().textMuted)
+      Image(retry ? $r('app.media.horca_pair') : $r('app.media.horca_orca'))
+        .width(108).height(72).objectFit(ImageFit.Contain).margin({ bottom: 12 }).accessibilityLevel('no')
+      Text(title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.theme().textPrimary)
+      Text(detail).fontSize(14).textAlign(TextAlign.Center).fontColor(this.theme().textMuted)
       if (retry) {
         Button('重试')
           .fontSize(13)
@@ -331,10 +333,10 @@ struct AgentUsagePage {
       }
     }
     .width('100%')
-    .padding(18)
-    .backgroundColor(this.theme().cardBg)
-    .border({ width: 1, color: this.theme().border })
-    .borderRadius(14)
+    .padding({ top: 44, bottom: 44, left: 18, right: 18 })
+    .backgroundColor(this.theme().glassCardBg)
+    .border({ width: 1, color: this.theme().glassBorder })
+    .borderRadius(24)
   }
 
   @Builder
@@ -389,7 +391,7 @@ struct AgentUsagePage {
 
   build() {
     Stack() {
-      CalmLightBackdrop({ colorScheme: this.colorScheme })
+      CalmLightBackdrop({ colorScheme: this.colorScheme, waveStrength: 0.5 })
       Navigation(this.navStack) {
         Refresh({ refreshing: $$this.refreshing }) {
           Scroll() {
