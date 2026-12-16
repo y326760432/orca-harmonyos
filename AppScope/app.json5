@@ -1,7 +1,7 @@
 {
   "app": {
-    "bundleName": "com.stablyai.orca.harmony",
-    "vendor": "stablyai",
+    "bundleName": "com.yegeng.horca",
+    "vendor": "yegeng",
     "versionCode": 1000000,
     "versionName": "1.0.0",
     "icon": "$media:layered_image",

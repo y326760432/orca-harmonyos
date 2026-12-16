@@ -1,6 +1,8 @@
-# Orca HarmonyOS Client
+# HOrca
 
-1:1 HarmonyOS NEXT (Stage 模型 / ArkTS) 复刻版 Orca 手机客户端，采用 **ArkTS 原生壳 + ArkWeb 承载官方 Mobile Web Shell** 架构，完整对齐 `stablyai/orca` 协议。
+HOrca 是为 HarmonyOS 独立开发的第三方 Orca 客户端，未获 Orca 官方授权。使用 ArkTS 原生页面和 ArkWeb 工作区，与用户配对的电脑通信。
+
+[应用市场准备清单](appgallery/README.md) · [商店素材预览](appgallery/preview.html) · [隐私与协议审核原型](prototype/index.html?view=privacy)
 
 ## UI 原型与审核
 

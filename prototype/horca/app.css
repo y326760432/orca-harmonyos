@@ -121,6 +121,11 @@ button:active:not(:disabled) { transform:scale(.98) }
 .advanced pre { white-space:pre-wrap; font-size:12px }
 #pair-submit { margin-top:16px }
 .info-sheet { font-size:15px; line-height:1.65 }
+.legal-list { padding:0 16px; border-radius:22px }
+.legal-list .pref { width:100%; min-height:54px }
+.legal-copy { line-height:1.75; color:var(--text-secondary) }
+.legal-copy h3 { color:var(--text); font-size:16px; margin:18px 0 6px }
+.legal-copy .draft { font-size:13px; color:var(--muted) }
 .info-sheet ol { padding-left:24px }
 .info-sheet li+li { margin-top:14px }
 .scanner { border-radius:20px; background:#14233d; text-align:center; color:white; padding:22px }

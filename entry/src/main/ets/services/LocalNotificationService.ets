@@ -27,8 +27,6 @@ export interface LocalAgentNotificationPayload {
   repoName: string;
 }
 
-const BUNDLE_NAME = 'com.stablyai.orca.harmony';
-const ABILITY_NAME = 'EntryAbility';
 const DEDUPE_WINDOW_MS = 12000;
 
 export class LocalNotificationService {
@@ -133,8 +131,8 @@ export class LocalNotificationService {
       const wantAgentInfo: wantAgent.WantAgentInfo = {
         wants: [
           {
-            bundleName: BUNDLE_NAME,
-            abilityName: ABILITY_NAME
+            bundleName: this.abilityContext.abilityInfo.bundleName,
+            abilityName: this.abilityContext.abilityInfo.name
           }
         ],
         actionType: wantAgent.OperationType.START_ABILITY,
@@ -219,6 +217,9 @@ export class LocalNotificationService {
   }
 
   private async buildChatWantAgent(payload: LocalAgentNotificationPayload, reqCode: number): Promise<WantAgent | undefined> {
+    if (!this.abilityContext) {
+      return undefined;
+    }
     try {
       const termHandle = payload.terminalHandle ?? '';
       const hasExplicitSession = payload.sessionId.length > 0 || termHandle.length > 0;
@@ -240,8 +241,8 @@ export class LocalNotificationService {
       const wantAgentInfo: wantAgent.WantAgentInfo = {
         wants: [
           {
-            bundleName: BUNDLE_NAME,
-            abilityName: ABILITY_NAME,
+            bundleName: this.abilityContext.abilityInfo.bundleName,
+            abilityName: this.abilityContext.abilityInfo.name,
             parameters: params
           }
         ],

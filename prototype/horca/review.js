@@ -1,5 +1,6 @@
 'use strict';
 const groups = {
+  privacy: ['隐私与协议', ['隐私政策', 'start=privacy&doc=policy'], ['用户协议', 'start=privacy&doc=terms'], ['设置与撤回', '#settings']],
   brand: ['品牌与启动', ['应用图标', 'start=icon'], ['启动页', 'start=launch'], ['首次隐私授权', 'start=privacy']],
   main: ['核心页面', ['空会话', 'start=welcome'], ['配对主机', '#pair'], ['设置', '#settings']],
   manage: ['会话管理', ['会话抽屉', 'start=drawer#chat/mac/codex'], ['选择主机', 'start=hosts#chat/mac/codex'], ['新建会话', 'start=create#chat/mac/codex']],
@@ -47,7 +48,7 @@ function setMode(value) {
 }
 
 function target(page) {
-  const file = group === 'brand' ? 'first-run' : 'horca';
+  const file = group === 'brand' || page.startsWith('start=privacy') ? 'first-run' : 'horca';
   return `${file}.html?theme=${mode}${page.startsWith('#') ? '' : '&'}${page}`;
 }
 

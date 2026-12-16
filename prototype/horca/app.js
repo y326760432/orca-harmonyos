@@ -103,6 +103,7 @@ function preferencesView() {
     <section><h2>通用</h2><div class="glass">
       ${item('usage','用量统计','open-usage')}
       ${item('clean','清除本地缓存','clear-cache')}
+      ${item('secure','隐私与协议','privacy-hub')}
       ${item('about','关于 HOrca','about')}
     </div></section>
   </div>`;
@@ -148,9 +149,20 @@ function init() {
       render();
     },
     about: () => infoSheet('about','关于 HOrca',`<div class="about-art">${art('orca')}</div>
-      <p>HOrca 是 Orca 的鸿蒙客户端。H 代表 HarmonyOS。</p>
+      <p>HOrca 是独立开发的第三方客户端，未获 Orca 官方授权。使用前需要在电脑上安装 Orca。</p>
       <details class="advanced"><summary>连接与安全${symbol('right')}</summary>
       <p>Orca E2EE v2 · X25519 + HKDF-SHA256 + XSalsa20-Poly1305</p><p>设备认证使用 Ed25519 和 Pairing Ticket。</p></details>`),
+    'privacy-hub': () => infoSheet('privacy-hub','隐私与协议',`<div class="glass legal-list">
+      ${item('secure','隐私政策','read-policy')}
+      ${item('about','用户协议','read-terms')}
+      ${item('clean','撤回同意','withdraw')}</div>`),
+    'read-policy': () => infoSheet('policy','隐私政策',`<article class="legal-copy">${window.horcaAgreements('policy')}</article>`),
+    'read-terms': () => infoSheet('terms','用户协议',`<article class="legal-copy">${window.horcaAgreements('terms')}</article>`),
+    withdraw: () => infoSheet('withdraw','撤回同意？',`<p>将断开主机连接并停止后台监听。配对记录和偏好仍保留在本机。电脑上已开始的任务可能继续运行。</p>
+      <div class="choice-row">${button('取消','privacy-hub','lg')}${button('撤回同意','confirm-withdraw','danger lg')}</div>`),
+    'confirm-withdraw'() {
+      location.replace('first-run.html?start=withdrawn&theme=' + document.documentElement.dataset.theme);
+    },
     'clear-cache': () => infoSheet('cache','清除本地缓存？',`<p>将移除本机缓存的图片和临时文件，主机上的文件不受影响。</p>
       <div class="choice-row">${button('取消','dismiss','lg')}${button('清除','confirm-cache','danger lg')}</div>`),
     'confirm-cache'() { closeSheet(); toast('已清除本地缓存'); }
