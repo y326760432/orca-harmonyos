@@ -176,7 +176,7 @@ button:active:not(:disabled) { transform:scale(.98) }
 .device-v2.drawer-open :is(.app,.v2-scrim) { border-radius:var(--drawer-corners) }
 .device-v2 .v2-scrim {
   background:var(--drawer-veil);
-  backdrop-filter:blur(2px) saturate(.75);
+  backdrop-filter:blur(1px) saturate(.75);
   box-shadow:0 0 18px #0c1c341f;
   transition:opacity .23s ease, visibility .23s ease, inset .23s ease, border-radius .23s ease;
   visibility:hidden;

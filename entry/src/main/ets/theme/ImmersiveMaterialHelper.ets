@@ -108,7 +108,7 @@ export class ImmersiveMaterialHelper {
 
   static drawerVeilEffect(isDark: boolean): BackgroundEffectOptions {
     return {
-      radius: 2,
+      radius: 1,
       saturation: 0.75,
       brightness: 1,
       color: isDark ? '#9E101723' : '#A8FAFBFE'

@@ -4,11 +4,11 @@
 
 HOrca 是鸿蒙客户端，H 代表 HarmonyOS。电脑端仍叫 Orca，配对指引沿用桌面菜单的英文名称。预览顶部的鲸尾图标、页面分组和主题切换仅供审稿。应用包名、启动图标和商店资料未改动。
 
-## 抽屉遮罩与会话页圆角（已审核通过）
+## 抽屉遮罩与会话页圆角（1px 轻雾版已审核通过）
 
 [浅深对照图](drawer-preview.png) · [浅色](../horca.html?theme=light&start=drawer#chat/mac/codex) · [深色](../horca.html?theme=dark&start=drawer#chat/mac/codex) · [反向抽屉](../horca.html?theme=dark&grip=right&start=drawer#chat/mac/codex)
 
-1. 打开抽屉，会话页靠近抽屉的上下两角随滑动过渡到 48px，阴影沿弧线延伸，反向打开时左右镜像。浅色参考 WorkBuddy 的白雾，深色使用蓝黑色半透明遮罩。两种主题都加 2px 背景模糊，按钮轮廓仍可辨认。点遮罩收起，确认会话恢复清晰和直角。
+1. 打开抽屉，比较菜单图标、文字和输入栏的清晰度。浅深两种主题的背景模糊从 2px 降至 1px，保留遮罩颜色、透明度和阴影。靠近抽屉的上下两角随滑动过渡到 48px，反向打开时左右镜像。点遮罩收起，确认会话恢复清晰和直角。
 2. 切换到[空会话](../horca.html?start=drawer#chat/mac/welcome)、[无历史会话](../horca.html?scenario=no-sessions&start=drawer)和[主机离线](../horca.html?scenario=offline&start=drawer)，检查遮罩范围和抽屉文字清晰度。
 3. 从[会话加载失败](../horca.html?start=drawer#chat/mac/failed)收起抽屉，点重试后立即重新打开，观察加载到恢复期间遮罩是否连续。
 
@@ -69,6 +69,10 @@ HOrca 是鸿蒙客户端，H 代表 HarmonyOS。电脑端仍叫 Orca，配对指
 **本轮复核**　浅色和深色下分别检查扫码按钮、开关、输入前后的发送按钮、发送后的气泡和主机选中标记。两张审核图均已更新。
 
 ## 真机对照记录
+
+### 减弱抽屉遮罩模糊
+
+需求方已确认 [1px 轻雾原型](../horca.html?theme=light&start=drawer#chat/mac/codex)。ArkUI 仅将抽屉遮罩的模糊半径从 2 调至 1。签名构建成功，覆盖安装到 VOL-AL00 后，从浅色空会话展开抽屉，对比前后截图，菜单与语音图标线条更清晰，上下圆角保留。点遮罩收起后可重新展开。本次深色效果仅在原型中核对。
 
 ### 抽屉毛玻璃与圆角
 
