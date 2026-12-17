@@ -19,6 +19,10 @@ const viewPositions = new Map();
 const attachmentsById = new Map();
 const openDetails = new Set();
 const terminalScroll = new Map();
+const chatHistoryObserver = new ResizeObserver(entries => {
+  const stream = entries[0]?.target.closest('.stream');
+  if (stream) updateChatBottomButton(stream);
+});
 const statuses = { working: '进行中', attention: '待确认', idle: '空闲', sleeping: '休眠', error: '异常' };
 const filters = { all: '全部', chat: '对话', terminal: '终端', active: '进行中' };
 const sessionOperationLabels = {
@@ -244,8 +248,10 @@ function getConversation(target = route) {
 function render({ restore = false, bottom = false, keep = false } = {}) {
   const previous = app.querySelector('[data-scroll]');
   const previousTop = previous?.scrollTop ?? 0;
+  chatHistoryObserver.disconnect();
   app.innerHTML = views[route.page]();
   app.dataset.page = route.page;
+  if (route.page === 'chat') updateComposer();
   const current = app.querySelector('[data-scroll]');
   const position = restore ? viewPositions.get(routePath()) : undefined;
   if (current) {
@@ -255,8 +261,12 @@ function render({ restore = false, bottom = false, keep = false } = {}) {
     else if (route.page === 'chat') current.scrollTop = current.scrollHeight;
     else if (route.page === 'preview') scrollToLine();
     if (route.page === 'usage') current.classList.toggle('is-at-top', current.scrollTop <= 0);
+    if (current.parentElement.matches('.chat-history')) {
+      updateChatBottomButton(current);
+      chatHistoryObserver.observe(current);
+      chatHistoryObserver.observe(current.querySelector('.messages'));
+    }
   }
-  if (route.page === 'chat') updateComposer();
 }
 
 function renderHosts() {
@@ -496,6 +506,7 @@ app.addEventListener('scroll', event => {
   if (event.target.matches('.usage-content')) {
     event.target.classList.toggle('is-at-top', event.target.scrollTop <= 0);
   }
+  if (event.target.matches('.chat-history > .stream')) updateChatBottomButton(event.target);
 }, true);
 document.addEventListener('pointermove', event => {
   if (event.pointerType === 'mouse') moveUsagePull('mouse', event.pointerId, event.clientX, event.clientY, event);
@@ -801,6 +812,22 @@ function refreshWorkspace() {
   }, 750);
 }
 
+function updateChatBottomButton(stream) {
+  const button = stream.parentElement.querySelector('.chat-jump-bottom');
+  const atBottom = stream.scrollHeight - stream.clientHeight - stream.scrollTop <= 2;
+  if (atBottom && document.activeElement === button) stream.focus({ preventScroll: true });
+  button.hidden = atBottom;
+}
+
+function jumpToChatBottom() {
+  const stream = app.querySelector('.chat-history > .stream');
+  if (!stream) return;
+  stream.scrollTo({
+    top: stream.scrollHeight,
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+  });
+}
+
 function renderChat(renderHeader) {
   const workspace = getWorkspace();
   const session = workspace.sessions[route.sessionId];
@@ -816,7 +843,16 @@ function renderChat(renderHeader) {
   if (chat.phase === 'loading') body = loading('正在同步会话内容...');
   else if (chat.phase === 'error') body = `<div class="center-state"><h2>无法加载会话</h2><p class="error">连接已断开，无法同步会话内容</p>${button('重试', 'retry-chat', 'primary md')}</div>`;
   else if (terminal && chat.raw) body = `<pre class="scroll terminal-raw" data-scroll>${escapeHtml(['Orca terminal · workspace', '$ build', 'BUILD SUCCESSFUL', ...chat.terminal, '$'].join('\n'))}</pre>`;
-  else body = `<section class="scroll stream" data-scroll aria-label="消息记录"><div class="messages">${renderConversation(chat, terminal)}</div></section>`;
+  else {
+    const showJumpControl = window.horca && !terminal;
+    body = `<section class="scroll stream" data-scroll aria-label="消息记录"${showJumpControl ? ' id="chat-history-stream" tabindex="-1"' : ''}>
+      <div class="messages">${renderConversation(chat, terminal)}</div></section>`;
+    if (showJumpControl) {
+      body = `<div class="chat-history">${body}
+        <button type="button" class="chat-jump-bottom" data-action="jump-chat-bottom" aria-label="滑到最底部"
+          aria-controls="chat-history-stream" hidden><span>${glyph('arrow-down')}</span></button></div>`;
+    }
+  }
   const quick = terminal && chat.phase === 'ready' ? `<div class="quick-actions" aria-label="终端快捷键">${Object.entries(terminalActions).map(([key, [label]]) =>
     button(label, 'terminal-key', `sm${key === 'interrupt' ? ' danger' : ''}`, valueAttribute(key))).join('')}</div>` : '';
   return `${header}${body}${quick}${renderComposer(chat, terminal)}`;
@@ -1775,6 +1811,7 @@ const icons = {
   keyboard: '<circle cx="6" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="10" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="14" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="18" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="6" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="10" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="14" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.15" fill="currentColor" stroke="none"/><path d="M6 16.5h12" stroke-width="2.1"/>',
   bolt: '<path d="M13 2.8L5.8 13h5.4L10.3 21.2 18.2 11h-5.4L13 2.8z"/>',
   chevron: '<path d="M6.5 9.5L12 15l5.5-5.5"/>',
+  'arrow-down': '<path d="M12 5v14m-5-5 5 5 5-5"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
   send: '<path d="M12 4.5l6.8 14.5-6.8-3.4L5.2 19 12 4.5z" fill="currentColor" stroke="none"/>',
@@ -2162,6 +2199,7 @@ const actions = {
   'agent-choice': agent => { createSession.agent = agent; showAgentSheet(); },
   'create-session': addSession,
   'retry-chat': retryChat,
+  'jump-chat-bottom': jumpToChatBottom,
   older: loadOlder,
   'terminal-mode': () => {
     const chat = getConversation();

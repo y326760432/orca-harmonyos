@@ -96,6 +96,7 @@ struct NativeChatPage {
   @State activeSessionKey: string = '';
 
   @State phase: 'loading' | 'ready' | 'error' = 'loading';
+  @State chatListAtEnd: boolean = true;
   @State errorMessage: string = '';
   @State connectionState: string = 'connected';
   @State isWorking: boolean = false;
@@ -248,6 +249,7 @@ struct NativeChatPage {
   private voiceTouchStartY: number = 0;
 
   private listScroller: Scroller = new Scroller();
+  private pendingChatBottomScrolls: number = 0;
   private rawScroller: Scroller = new Scroller();
   private v2NavStack: NavPathStack = new NavPathStack();
   private drawerNavStack: NavPathStack = new NavPathStack();
@@ -3734,6 +3736,10 @@ struct NativeChatPage {
   }
 
   private scrollToBottom(): void {
+    const isChat = this.sessionKind === 'agent-chat';
+    if (isChat) {
+      this.pendingChatBottomScrolls += 1;
+    }
     setTimeout(() => {
       try {
         if (this.sessionKind === 'terminal' && !this.isDraftSession) {
@@ -3743,8 +3749,23 @@ struct NativeChatPage {
         }
       } catch {
         // ignore
+      } finally {
+        if (isChat) {
+          this.pendingChatBottomScrolls -= 1;
+        }
       }
     }, 60);
+  }
+
+  private updateChatListEnd(): void {
+    const atEnd = this.listScroller.isAtEnd();
+    // The list can lay out above the latest message before an automatic scroll runs.
+    if (!atEnd && this.pendingChatBottomScrolls > 0) {
+      return;
+    }
+    if (this.chatListAtEnd !== atEnd) {
+      this.chatListAtEnd = atEnd;
+    }
   }
 
   private showToast(message: string): void {
@@ -5524,7 +5545,7 @@ struct NativeChatPage {
           .alignItems(HorizontalAlign.Start)
         }
       }
-      .width('94%')
+      .width('100%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
       .borderRadius(14)
@@ -5723,7 +5744,7 @@ struct NativeChatPage {
         .alignItems(HorizontalAlign.Start)
       }
     }
-    .width('94%')
+    .width('100%')
     .padding(14)
     .backgroundEffect({
       radius: 28,
@@ -5809,7 +5830,7 @@ struct NativeChatPage {
       .width('100%')
       .alignItems(HorizontalAlign.End)
     } else if (item.kind === 'assistant') {
-      // Left-aligned assistant bubble with explicit width('94%') and native Markdown rendering
+      // Let the list's symmetric insets define the assistant card width.
       Row() {
         Column({ space: 8 }) {
           if (item.text.length > 0) {
@@ -5858,7 +5879,7 @@ struct NativeChatPage {
           .width('100%')
           .margin({ top: 2 })
         }
-        .width('94%')
+        .width('100%')
         .padding({ left: 14, right: 14, top: 12, bottom: 10 })
         .backgroundColor(this.theme().assistantBubbleBg)
         .borderRadius({ topLeft: 5, topRight: 18, bottomLeft: 18, bottomRight: 18 })
@@ -5892,7 +5913,7 @@ struct NativeChatPage {
             .copyOption(CopyOptions.LocalDevice)
         }
       }
-      .width('94%')
+      .width('100%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
       .borderRadius(14)
@@ -5971,7 +5992,7 @@ struct NativeChatPage {
           }
         }
       }
-      .width('94%')
+      .width('100%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
       .borderRadius(14)
@@ -6011,7 +6032,7 @@ struct NativeChatPage {
             .wordBreak(WordBreak.BREAK_WORD)
         }
       }
-      .width('94%')
+      .width('100%')
       .padding({ left: 12, right: 12, top: 9, bottom: 9 })
       .backgroundEffect({
         radius: 26,
@@ -6075,7 +6096,7 @@ struct NativeChatPage {
             .fontColor(this.theme().greenSoftText)
         }
       }
-      .width('94%')
+      .width('100%')
       .padding(14)
       .backgroundEffect({
         radius: 28,
@@ -6123,7 +6144,7 @@ struct NativeChatPage {
             .copyOption(CopyOptions.LocalDevice)
         }
       }
-      .width('94%')
+      .width('100%')
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
       .borderRadius(14)
@@ -8950,6 +8971,34 @@ struct NativeChatPage {
     })
   }
 
+  @Builder
+  private buildChatJumpToBottom() {
+    Button({ type: ButtonType.Circle }) {
+      Row() {
+        SymbolGlyph($r('sys.symbol.arrow_down'))
+          .fontSize(18)
+          .fontColor([this.theme().textPrimary])
+      }
+      .width(34)
+      .height(34)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(17)
+      .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+      .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+      .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+    }
+    .width(44)
+    .height(44)
+    .margin({ bottom: 18 })
+    .padding(0)
+    .backgroundColor(Color.Transparent)
+    .id('chat-jump-to-bottom')
+    .accessibilityText('滑到最底部')
+    .onClick(() => {
+      this.listScroller.scrollEdge(Edge.Bottom, { velocity: 4500 });
+    })
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       // Serene HarmonyOS Immersive Light seamless atmospheric backdrop
@@ -9082,60 +9131,73 @@ struct NativeChatPage {
         .onClick(() => { this.showAttachMenu = false; })
       } else {
         // Native Conversational Message Stream (cleanly bounded between title bar & bottom composer)
-        List({ space: 12, scroller: this.listScroller }) {
-          if (this.sessionKind === 'agent-chat' && this.hasOlder) {
-            ListItem() {
-              Row() {
-                Button(this.loadingOlder ? '正在加载...' : '加载更早消息')
-                  .fontSize(12)
-                  .fontColor(this.theme().accentSoftText)
-                  .backgroundColor(this.theme().accentSoftBg)
-                  .borderRadius(14)
-                  .height(30)
-                  .padding({ left: 14, right: 14 })
-                  .enabled(!this.loadingOlder)
-                  .onClick(() => {
-                    this.loadOlderMessages();
-                  })
+        Stack({ alignContent: Alignment.Bottom }) {
+          List({ space: 12, scroller: this.listScroller }) {
+            if (this.sessionKind === 'agent-chat' && this.hasOlder) {
+              ListItem() {
+                Row() {
+                  Button(this.loadingOlder ? '正在加载...' : '加载更早消息')
+                    .fontSize(12)
+                    .fontColor(this.theme().accentSoftText)
+                    .backgroundColor(this.theme().accentSoftBg)
+                    .borderRadius(14)
+                    .height(30)
+                    .padding({ left: 14, right: 14 })
+                    .enabled(!this.loadingOlder)
+                    .onClick(() => {
+                      this.loadOlderMessages();
+                    })
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
               }
-              .width('100%')
-              .justifyContent(FlexAlign.Center)
+            }
+
+            ForEach(this.messages, (item: NativeChatItem) => {
+              ListItem() {
+                this.buildChatItemRow(item)
+              }
+              .onSizeChange(() => this.updateChatListEnd())
+            }, (item: NativeChatItem) => this.chatItemRenderKey(item))
+
+            if (this.isWorking && !this.isLastItemActiveActivityGroup()) {
+              ListItem() {
+                Row({ space: 8 }) {
+                  LoadingProgress()
+                    .width(16)
+                    .height(16)
+                    .color(this.theme().accent)
+                  Text('Agent 正在生成回复...')
+                    .fontSize(12)
+                    .fontColor(this.theme().textMuted)
+                }
+                .padding({ left: 12, right: 14, top: 8, bottom: 8 })
+                .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+                .borderRadius(16)
+                .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+                .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+              }
             }
           }
-
-          ForEach(this.messages, (item: NativeChatItem) => {
-            ListItem() {
-              this.buildChatItemRow(item)
+          .width('100%')
+          .height('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .onDidScroll(() => this.updateChatListEnd())
+          .onScrollIndex(() => this.updateChatListEnd())
+          .onSizeChange(() => this.updateChatListEnd())
+          .onDisAppear(() => { this.chatListAtEnd = true; })
+          .onClick(() => {
+            if (this.showAttachMenu) {
+              this.showAttachMenu = false;
             }
-          }, (item: NativeChatItem) => this.chatItemRenderKey(item))
+          })
 
-          if (this.isWorking && !this.isLastItemActiveActivityGroup()) {
-            ListItem() {
-              Row({ space: 8 }) {
-                LoadingProgress()
-                  .width(16)
-                  .height(16)
-                  .color(this.theme().accent)
-                Text('Agent 正在生成回复...')
-                  .fontSize(12)
-                  .fontColor(this.theme().textMuted)
-              }
-              .padding({ left: 12, right: 14, top: 8, bottom: 8 })
-              .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-              .borderRadius(16)
-              .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
-              .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
-            }
+          if (!this.chatListAtEnd) {
+            this.buildChatJumpToBottom()
           }
         }
         .width('100%')
         .layoutWeight(1)
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .onClick(() => {
-          if (this.showAttachMenu) {
-            this.showAttachMenu = false;
-          }
-        })
       }
 
       // Bottom Dock (cleanly anchored below message stream inside Column)
@@ -9548,7 +9610,7 @@ struct NativeChatPage {
             .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .padding({ left: 14, right: 14, top: 10, bottom: 12 })
           .borderRadius(28)
           .backgroundEffect(ImmersiveMaterialHelper.composerGlassEffect(this.theme().isDark))
           .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
@@ -9560,7 +9622,7 @@ struct NativeChatPage {
       .padding({
         left: 15,
         right: 15,
-        top: 8,
+        top: 4,
         bottom: this.keyboardVisible ? 8 : Math.max(16, this.navBarHeightVp + 11)
       })
       }

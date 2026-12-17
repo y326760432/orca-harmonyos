@@ -14,6 +14,14 @@
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
 
+## 滑到会话底部
+
+打开[浅色长会话](horca.html?theme=light&start=chat-history#chat/mac/codex)或[深色长会话](horca.html?theme=dark&start=chat-history#chat/mac/codex)。检查输入栏上方居中的向下箭头，点按后应平滑滑到最后一条消息并隐藏。往上翻看历史消息时，箭头再次出现。也可手动滑到底部，核对同样的隐藏效果。
+
+在[空白新会话](horca.html?theme=light#chat/mac/welcome)、[短会话](horca.html?theme=light#chat/mac/running)和[加载失败](horca.html?theme=light#chat/mac/failed)检查箭头隐藏。失败页点「重试」可查看原有加载态和短回复。
+
+在[长表格会话](horca.html?theme=light&start=chat-history#chat/mac/markdown-table)复核间距调整。核对 Agent 卡片左右两侧留白一致，宽表格仍可横向滚动。输入卡片顶部压紧后，悬浮箭头与卡片之间留有独立间距。
+
 ## 通知跳转
 
 点模拟通知「orca-harmonyos - Codex 已完成」。以通知附带的会话标识定位 `Chinese Greeting`，PC 工作区名和最近打开的会话只用于展示。验证时让「鹈鹕蹬车海边动画」作为最近会话，复现触发错误跳转的条件。

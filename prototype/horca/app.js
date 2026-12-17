@@ -218,6 +218,7 @@ function init() {
     };
     prepareRoute({ page:'chat', hostId:host.id, sessionId:'welcome' });
   }
+  if (start === 'chat-history' && route.page === 'chat') viewPositions.set(routePath(), 0);
   if (['drawer','hosts','create','hidden'].includes(start)) {
     queueMicrotask(() => {
       actions['v2-open-drawer']();

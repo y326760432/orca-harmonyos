@@ -92,6 +92,18 @@ HOrca 是独立开发的第三方客户端，H 代表 HarmonyOS。电脑端仍�
 
 ## 真机对照记录
 
+### 会话悬浮箭头
+
+需求方已确认悬浮箭头的显示与滚动交互，见[长会话原型](../horca.html?theme=light&start=chat-history#chat/mac/codex)。原生对话在消息列表下沿居中显示圆形向下箭头，44vp 点击区随列表和输入栏之间的分界定位。列表离开末尾时显示，点击以原生滚动动画返回末尾，手动滑到底部也会收起。滚动行为使用 [ArkUI Scroller](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-container-scroll/)。
+
+签名构建通过并覆盖安装到 VOL-AL00。在 Mac-Studio 的长会话中上翻历史，核对箭头在输入栏上方，点击后回到原来的末条消息位置。再次上翻后手动滑到底部，确认箭头收起。打开空白新会话，确认隐藏。
+
+### 会话与输入栏间距
+
+需求方已确认[长表格间距原型](../horca.html?theme=light&start=chat-history#chat/mac/markdown-table)。原生 Agent 正文与展开卡片占满消息区的可用宽度，两侧各留 12vp。箭头点击区距列表下沿 18vp，输入卡片内外的顶部留白分别为 10vp 和 4vp。
+
+签名构建通过并覆盖安装到 VOL-AL00。在 Mac-Studio 的长会话中实测正文两侧各留 12vp，箭头点击区距列表下沿 18vp，消息区下沿到输入文字区域顶部为 15vp。点击箭头后回到末尾并自动收起。
+
 ### 品牌与首次授权
 
 [品牌与启动原型](../index.html?view=brand)（`d43016a`）的视觉与交互已通过审核。保留现有包名和设备数据。将虎鲸和冰色背景分别导出为桌面图标前景、背景，启动阶段显示独立虎鲸和水波。初始化完成后自动切换。
