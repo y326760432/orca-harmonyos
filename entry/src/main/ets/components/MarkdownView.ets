@@ -17,7 +17,9 @@ export struct MarkdownView {
   @Prop sessionId: string = '';
   @Prop imageCacheRevision: number = 0;
   @Prop visualCacheRevision: number = 0;
+  @Prop fullScreenTable: boolean = false;
   onLinkClick: (url: string, label: string) => void = () => {};
+  onTablePreview?: (markdown: string) => void;
   onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => void = () => {};
   onImageRetry: (rawUrl: string) => void = () => {};
   onSvgRetry: (rawUrl: string) => void = () => {};
@@ -142,7 +144,8 @@ export struct MarkdownView {
   private tableWidth(columnCount: number): number {
     // The scroll container reserves a 1 vp border on either side.
     const viewportWidth = Math.max(0, this.contentWidth - 2);
-    return columnCount <= 2 ? viewportWidth : Math.max(viewportWidth, columnCount * 112);
+    const fittedColumns = this.fullScreenTable ? 3 : 2;
+    return columnCount <= fittedColumns ? viewportWidth : Math.max(viewportWidth, columnCount * 112);
   }
 
   @Builder
@@ -150,39 +153,71 @@ export struct MarkdownView {
     Flex({ alignItems: ItemAlign.Stretch }) {
       ForEach(cells, (cell: string, index: number) => {
         Column() {
-          this.buildRichSpans(MarkdownParser.parseInline(cell, true), Math.max(12, this.baseFontSize - 2),
+          this.buildRichSpans(MarkdownParser.parseInline(cell, true),
+            this.fullScreenTable ? this.baseFontSize : Math.max(12, this.baseFontSize - 2),
             header ? this.theme().textPrimary : this.theme().textSecondary, header)
         }
         .layoutWeight(cells.length === 2 ? (index === 0 ? 2 : 3) : 1)
         .alignItems(HorizontalAlign.Start)
-        .padding({ left: 9, right: 9, top: 7, bottom: 7 })
+        .padding(this.fullScreenTable ? { left: 12, right: 12, top: 10, bottom: 10 } :
+          { left: 9, right: 9, top: 7, bottom: 7 })
         .border({ width: { left: index === 0 ? 0 : 1 }, color: this.theme().border })
         .clip(true)
       }, (_cell: string, index: number) => `${index}`)
     }
     .width('100%')
-    .backgroundColor(header ? this.theme().tableHeaderBg : this.theme().codeBlockBg)
+    .backgroundColor(header ? this.theme().tableHeaderBg :
+      (this.fullScreenTable ? this.theme().assistantBubbleBg : this.theme().codeBlockBg))
     .border({ width: { top: header ? 0 : 1 }, color: this.theme().border })
   }
 
   @Builder
   private buildTable(block: MarkdownBlock) {
     if (this.contentWidth > 2) {
-      Scroll() {
-        Column() {
-          this.buildTableRow(block.tableHeaders, true)
-          ForEach(block.tableRows, (row: string[]) => {
-            this.buildTableRow(row, false)
-          }, (_row: string[], index: number) => `${index}`)
+      Column() {
+        if (this.onTablePreview && !this.fullScreenTable) {
+          Row() {
+            Text('表格')
+              .fontSize(13)
+              .fontColor(this.theme().textSecondary)
+            Blank()
+            Button({ type: ButtonType.Normal }) {
+              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+                .fontSize(18)
+                .rotate({ angle: 90 })
+                .fontColor([this.theme().textPrimary])
+            }
+            .width(44)
+            .height(44)
+            .padding(0)
+            .borderRadius(10)
+            .backgroundColor(Color.Transparent)
+            .accessibilityText('全屏查看表格')
+            .onClick(() => this.onTablePreview?.(block.rawText))
+          }
+          .width('100%')
+          .padding({ left: 12, right: 4 })
+          .backgroundColor(this.theme().tableHeaderBg)
+          .border({ width: { bottom: 1 }, color: this.theme().border })
         }
-        .width(this.tableWidth(block.tableHeaders.length))
+
+        Scroll() {
+          Column() {
+            this.buildTableRow(block.tableHeaders, true)
+            ForEach(block.tableRows, (row: string[]) => {
+              this.buildTableRow(row, false)
+            }, (_row: string[], index: number) => `${index}`)
+          }
+          .width(this.tableWidth(block.tableHeaders.length))
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(this.tableWidth(block.tableHeaders.length) > this.contentWidth - 2 ? BarState.Auto : BarState.Off)
+        .align(Alignment.TopStart)
+        .width('100%')
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(block.tableHeaders.length > 2 ? BarState.Auto : BarState.Off)
-      .align(Alignment.TopStart)
       .width('100%')
-      .backgroundColor(this.theme().codeBlockBg)
-      .borderRadius(8)
+      .backgroundColor(this.fullScreenTable ? this.theme().assistantBubbleBg : this.theme().codeBlockBg)
+      .borderRadius(this.fullScreenTable ? 14 : (this.onTablePreview ? 12 : 8))
       .border({ width: 1, color: this.theme().border })
       .clip(true)
     }

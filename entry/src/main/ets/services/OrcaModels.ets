@@ -211,6 +211,7 @@ export interface FilePreviewRouteParams {
   sessionId: string;
   url: string;
   label: string;
+  tableMarkdown?: string;
 }
 
 export interface AgentSessionCursor {

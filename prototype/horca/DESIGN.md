@@ -92,6 +92,12 @@ HOrca 是独立开发的第三方客户端，H 代表 HarmonyOS。电脑端仍�
 
 ## 真机对照记录
 
+### Markdown 表格全屏预览
+
+需求方已确认[表格全屏原型](../horca.html?theme=light&start=chat-history#chat/mac/markdown-table)。会话表格右上角的展开按钮进入现有预览页，使用所选表格的 Markdown 原文绘制单表。全屏页沿用 HOrca 的沉浸式返回按钮，长表可纵向滚动，超宽表可横向滚动。
+
+签名构建通过并覆盖安装到 VOL-AL00。在 Mac-Studio 的长会话中打开一张三列表格，对照会话和预览页的表头，确认预览页只有所选表格。点页面返回按钮回到原表格位置。再次打开并下滑查看后续行，使用系统返回后也回到原位。超宽表横滑、深色和表内文件链接已在原型中核对。
+
 ### 会话悬浮箭头
 
 需求方已确认悬浮箭头的显示与滚动交互，见[长会话原型](../horca.html?theme=light&start=chat-history#chat/mac/codex)。原生对话在消息列表下沿居中显示圆形向下箭头，44vp 点击区随列表和输入栏之间的分界定位。列表离开末尾时显示，点击以原生滚动动画返回末尾，手动滑到底部也会收起。滚动行为使用 [ArkUI Scroller](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/ts-container-scroll/)。

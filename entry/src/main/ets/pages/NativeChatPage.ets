@@ -5104,13 +5104,18 @@ struct NativeChatPage {
       this.showToast('暂不支持预览该类型链接');
       return;
     }
+    this.openPreviewPage(url, label);
+  }
+
+  private openPreviewPage(url: string, label: string, tableMarkdown?: string): void {
     const routeParams: FilePreviewRouteParams = {
       hostId: this.hostId,
       worktreeSelector: this.worktreeSelector,
       worktreePath: this.worktreePath,
       sessionId: this.sessionId,
       url,
-      label
+      label,
+      tableMarkdown
     };
     router.pushUrl({
       url: 'pages/FilePreviewPage',
@@ -5843,6 +5848,9 @@ struct NativeChatPage {
               visualCacheRevision: this.visualCacheRevision,
               onLinkClick: (url: string, label: string) => {
                 this.openFilePreview(url, label);
+              },
+              onTablePreview: (markdown: string) => {
+                this.openPreviewPage('', '表格', markdown);
               },
               onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => {
                 this.openImageViewer(rawUrl, resolvedUri, alt);

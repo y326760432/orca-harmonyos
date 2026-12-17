@@ -38,8 +38,8 @@ body { font-family: 'HarmonyOS Sans SC','Microsoft YaHei UI','PingFang SC',syste
 .device::before { background:var(--aura); opacity:.66 }
 .device::after { background:url(tide.svg) center bottom/100% 55% no-repeat; opacity:var(--surf) }
 .device:has(.preferences,.usage-content)::after { opacity:calc(var(--surf) * .5) }
-.device:has(.messages,.preview-bar,.terminal-raw):not(:has(.welcome))::before { opacity:.32 }
-.device:has(.messages,.preview-bar,.terminal-raw):not(:has(.welcome))::after { opacity:.09 }
+.device:has(.messages,[data-page=preview],.terminal-raw):not(:has(.welcome))::before { opacity:.32 }
+.device:has(.messages,[data-page=preview],.terminal-raw):not(:has(.welcome))::after { opacity:.09 }
 .scroll,.sheet { scrollbar-width:none }
 .status-bar { font: 600 14px Arial; padding-inline: 27px }
 .status-icons { gap:7px }

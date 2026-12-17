@@ -16,6 +16,7 @@ const hosts = params.get('scenario') === 'empty' ? [] : demoHosts.slice();
 const workspaceStates = new Map();
 const conversations = new Map();
 const viewPositions = new Map();
+const chatTablePositions = new Map();
 const attachmentsById = new Map();
 const openDetails = new Set();
 const terminalScroll = new Map();
@@ -150,6 +151,10 @@ function setTheme(theme) {
   try { localStorage.setItem('orca-ui-theme', theme); } catch { /* Keep the theme in this tab. */ }
 }
 
+function isMarkdownTablePreview(sessionId, fileId) {
+  return sessionId === 'markdown-table' && fileId?.startsWith('table-');
+}
+
 function routeFromLocation() {
   const [page, hostId, sessionId, fileId] = location.hash.slice(1).split('/');
   if (page === 'settings' || page === 'pair' || page === 'usage') return { page };
@@ -157,7 +162,9 @@ function routeFromLocation() {
     if (page === 'workspace') return { page, hostId };
     const workspace = getWorkspace(hostId);
     if (!Object.hasOwn(workspace.sessions, sessionId)) return { page: 'workspace', hostId };
-    if (page === 'preview' && Object.hasOwn(demoFiles, fileId)) return { page, hostId, sessionId, fileId };
+    if (page === 'preview' && (Object.hasOwn(demoFiles, fileId) || isMarkdownTablePreview(sessionId, fileId))) {
+      return { page, hostId, sessionId, fileId };
+    }
     return { page: 'chat', hostId, sessionId };
   }
   return { page: 'hosts' };
@@ -170,6 +177,9 @@ function routePath(target = route) {
 function rememberView() {
   const scroll = app.querySelector('[data-scroll]');
   if (scroll) viewPositions.set(routePath(), scroll.scrollTop);
+  app.querySelectorAll('[data-chat-table]').forEach(table => {
+    chatTablePositions.set(`${routePath()}/${table.dataset.chatTable}`, table.scrollLeft);
+  });
 }
 
 function prepareRoute(next) {
@@ -266,6 +276,11 @@ function render({ restore = false, bottom = false, keep = false } = {}) {
       chatHistoryObserver.observe(current);
       chatHistoryObserver.observe(current.querySelector('.messages'));
     }
+  }
+  if (restore) {
+    app.querySelectorAll('[data-chat-table]').forEach(table => {
+      table.scrollLeft = chatTablePositions.get(`${routePath()}/${table.dataset.chatTable}`) ?? 0;
+    });
   }
 }
 
@@ -870,7 +885,7 @@ function renderConversation(chat, terminal) {
       ${svgProcessCard()}
       ${assistant(svgDemoMessage(), '21:52')}`;
   } else if (route.sessionId === 'markdown-table') {
-    initial = assistant(markdownTableReview(linkToFile('readme', '示例资料与核对说明')), '08:15');
+    initial = assistant(markdownTableReview(), '08:15');
   } else if (route.sessionId === 'codex') {
     initial = `${chat.older ? button(chat.older === 'loading' ? '正在加载...' : '加载更早消息', 'older', 'sm blue-soft history', chat.older === 'loading' ? 'disabled' : '') : ''}
       ${chat.olderLoaded ? assistant('<p>我会先检查项目中的文档和源文件。</p>', '09:36') : ''}
@@ -932,34 +947,51 @@ function assistant(content, time) {
     <footer class="row spread msg-meta"><time>${time}</time><button class="text-btn" type="button" data-action="copy-message">复制</button></footer></article>`;
 }
 
-function markdownTableReview(sourceLink) {
+const markdownTableNames = { 'table-holdings': '持仓分析', 'table-records': '核对记录' };
+
+function markdownTableContent(id) {
   const renderCell = text => escapeHtml(text)
     .replace(/&lt;br[ \t]*\/?&gt;/gi, '<br>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
 
-  return `<p>以下是早报分析的示例数据。</p>
-    <div class="markdown-table-scroll">
-      <table>
+  if (id === 'table-holdings') {
+    return `<table>
         <colgroup><col class="markdown-table-label"><col></colgroup>
         <thead><tr><th scope="col">持仓</th><th scope="col">相关信息和我的判断</th></tr></thead>
         <tbody>
           <tr><td>${renderCell('**示例光电 600001**<br >40.38 元，**−1.39%**')}</td>
-            <td>${renderCell('**先核对公告日期。** 对照公司公告和前一次更新，确认两次披露指向的是同一个项目，再记录实际进展。<br />')}${sourceLink}</td></tr>
+            <td>${renderCell('**先核对公告日期。** 对照公司公告和前一次更新，确认两次披露指向的是同一个项目，再记录实际进展。<br />')}${linkToFile('readme', '示例资料与核对说明')}</td></tr>
           <tr><td>${renderCell('**示例通信 600002**<br/>38.70 元，**+0.55%**')}</td>
             <td><strong>跟进披露。</strong> 后续补充项目投入、交付节奏和客户进展。</td></tr>
         </tbody>
-      </table>
-    </div>
-    <h3>核对记录</h3>
-    <div class="markdown-table-scroll" role="region" aria-label="核对记录，可横向滚动" tabindex="0">
-      <table class="markdown-table-wide" style="--markdown-table-columns: 4">
+      </table>`;
+  }
+  return `<table class="markdown-table-wide" style="--markdown-table-columns: 4">
         <thead><tr><th scope="col">日期</th><th scope="col">记录编号</th><th scope="col">状态</th><th scope="col">备注</th></tr></thead>
         <tbody>
           <tr><td>12 月 16 日</td><td>MorningReportDocument202612160001</td><td>已核对</td><td>${renderCell('公告日期已核对<br>项目资料待补充')}</td></tr>
           <tr><td>12 月 17 日</td><td>MorningReportDocument202612170002</td><td>待补充</td><td></td></tr>
         </tbody>
-      </table>
-    </div>`;
+      </table>`;
+}
+
+function markdownTable(id, preview = false) {
+  const name = markdownTableNames[id];
+  const content = `<div class="markdown-table-scroll" role="region" aria-label="${name}" tabindex="0"${preview ? '' : ` data-chat-table="${id}"`}>
+    ${markdownTableContent(id)}</div>`;
+  if (preview || !window.horca) return content;
+  return `<div class="markdown-table-card">
+    <div class="markdown-table-toolbar"><span>表格</span>
+      <button type="button" class="btn icon markdown-table-expand" data-action="open-file" ${valueAttribute(id)}
+        aria-label="全屏查看表格：${name}" title="全屏查看表格">${glyph('expand')}</button>
+    </div>${content}</div>`;
+}
+
+function markdownTableReview() {
+  return `<p>以下是早报分析的示例数据。</p>
+    ${markdownTable('table-holdings')}
+    <h3>核对记录</h3>
+    ${markdownTable('table-records')}`;
 }
 
 function svgProcessCard() {
@@ -1440,6 +1472,14 @@ function highlightCodeBlock(source, ext) {
 }
 
 function renderFilePreview() {
+  if (isMarkdownTablePreview(route.sessionId, route.fileId)) {
+    const header = settingsHeader('表格');
+    if (!Object.hasOwn(markdownTableNames, route.fileId)) {
+      return `${header}<div class="center-state"><h2>表格已不可用</h2></div>`;
+    }
+    return `${header}<section class="scroll table-preview-content markdown" data-scroll aria-label="表格预览">
+      ${markdownTable(route.fileId, true)}</section>`;
+  }
   const file = demoFiles[route.fileId];
   const failed = file.kind === 'error';
   const ready = !failed && !previewState.loading;
@@ -1812,6 +1852,7 @@ const icons = {
   bolt: '<path d="M13 2.8L5.8 13h5.4L10.3 21.2 18.2 11h-5.4L13 2.8z"/>',
   chevron: '<path d="M6.5 9.5L12 15l5.5-5.5"/>',
   'arrow-down': '<path d="M12 5v14m-5-5 5 5 5-5"/>',
+  expand: '<path d="M14 5h5v5m0-5-5 5M10 19H5v-5m0 5 5-5"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
   send: '<path d="M12 4.5l6.8 14.5-6.8-3.4L5.2 19 12 4.5z" fill="currentColor" stroke="none"/>',

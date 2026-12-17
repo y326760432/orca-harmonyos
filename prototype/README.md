@@ -22,6 +22,12 @@
 
 在[长表格会话](horca.html?theme=light&start=chat-history#chat/mac/markdown-table)复核间距调整。核对 Agent 卡片左右两侧留白一致，宽表格仍可横向滚动。输入卡片顶部压紧后，悬浮箭头与卡片之间留有独立间距。
 
+## Markdown 表格全屏预览
+
+打开[浅色会话](horca.html?theme=light&start=chat-history#chat/mac/markdown-table)或[深色会话](horca.html?theme=dark&start=chat-history#chat/mac/markdown-table)，分别点两张表格右上角的展开图标。预览页标题为「表格」，正文显示所选的一张表。核对单元格换行、加粗和链接，并横滑四列表格查看备注。返回后核对会话的纵向位置和宽表格的横向位置。
+
+表格内容来自当前消息，打开时直接展示。[表格已不可用](horca.html?theme=light#preview/mac/markdown-table/table-missing)可从预览页返回原会话。
+
 ## 通知跳转
 
 点模拟通知「orca-harmonyos - Codex 已完成」。以通知附带的会话标识定位 `Chinese Greeting`，PC 工作区名和最近打开的会话只用于展示。验证时让「鹈鹕蹬车海边动画」作为最近会话，复现触发错误跳转的条件。

@@ -15,6 +15,7 @@ import { formatFileSize } from '../services/FileTransferService';
 import { CodeSyntaxHighlighter, SyntaxToken } from '../components/CodeSyntaxHighlighter';
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
+import { SettingsTitleBar } from '../components/SettingsTitleBar';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
@@ -43,6 +44,7 @@ struct FilePreviewPage {
   @State title: string = '文件预览';
   @State subtitle: string = '';
   @State previewKind: FilePreviewKind = 'code';
+  @State isTablePreview: boolean = false;
   @State extension: string = '';
   @State startLine: number = 0;
   @State endLine: number = 0;
@@ -74,7 +76,7 @@ struct FilePreviewPage {
 
   aboutToAppear(): void {
     const params = router.getParams() as FilePreviewRouteParams | undefined;
-    if (!params || !params.url) {
+    if (!params || (!params.url && typeof params.tableMarkdown !== 'string')) {
       this.phase = 'error';
       this.errorMessage = '缺少文件链接参数';
       return;
@@ -84,6 +86,21 @@ struct FilePreviewPage {
     this.worktreeSelector = params.worktreeSelector || '';
     this.worktreePath = params.worktreePath || '';
     this.sessionId = params.sessionId || '';
+
+    if (typeof params.tableMarkdown === 'string') {
+      this.isTablePreview = true;
+      this.title = '表格';
+      this.previewKind = 'markdown';
+      const blocks = MarkdownParser.parseBlocks(params.tableMarkdown);
+      if (blocks.length === 1 && blocks[0].kind === 'table') {
+        this.fileContent = blocks[0].rawText;
+        this.phase = 'ready';
+      } else {
+        this.phase = 'error';
+      }
+      return;
+    }
+
     this.rawUrl = params.url;
 
     const parsed = FilePreviewService.parseLink(params.url, params.label || '', this.worktreePath);
@@ -544,6 +561,15 @@ struct FilePreviewPage {
 
   @Builder
   private buildTopBar() {
+    if (this.isTablePreview) {
+      SettingsTitleBar({ title: this.title })
+    } else {
+      this.buildFileTopBar()
+    }
+  }
+
+  @Builder
+  private buildFileTopBar() {
     Row({ space: 8 }) {
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.chevron_left'))
@@ -696,6 +722,17 @@ struct FilePreviewPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
+      } else if (this.isTablePreview && this.phase === 'error') {
+        Column() {
+          Text('表格已不可用')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
       } else if (this.phase === 'error') {
         Column({ space: 12 }) {
           Text('无法打开文件预览')
@@ -737,6 +774,23 @@ struct FilePreviewPage {
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
+      } else if (this.isTablePreview) {
+        Scroll() {
+          MarkdownView({
+            content: this.fileContent,
+            worktreePath: this.worktreePath,
+            sessionId: this.sessionId,
+            fullScreenTable: true,
+            onLinkClick: (url: string, label: string) => {
+              this.openNestedLink(url, label);
+            }
+          })
+        }
+        .id('table-preview-body')
+        .width('100%')
+        .layoutWeight(1)
+        .padding({ left: 16, right: 16, top: 8, bottom: this.navBarHeightVp + 16 })
+        .align(Alignment.TopStart)
       } else if (this.isShowingWebView()) {
         // HTML local content preview or Web URL preview via ArkWeb
         Column() {

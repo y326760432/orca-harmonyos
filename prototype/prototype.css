@@ -331,6 +331,23 @@ textarea.input { resize: none; padding-block: 10px; }
 .markdown-table-scroll td { color: var(--text-secondary); border-top: 1px solid var(--border); }
 .markdown-table-scroll td strong { color: var(--text); }
 .markdown-table-scroll :is(th, td) + :is(th, td) { border-left: 1px solid var(--border); }
+.markdown-table-card { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.markdown-table-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 0 4px 0 12px; background: var(--table-header); color: var(--text-secondary);
+  border-bottom: 1px solid var(--border); font-size: 13px;
+}
+.markdown-table-toolbar .markdown-table-expand {
+  display: grid; place-items: center; width: 44px; height: 44px;
+  padding: 0; border: 0; border-radius: 10px; background: transparent;
+}
+.markdown-table-expand:focus-visible { outline-offset: -3px; }
+.markdown-table-expand svg { width: 20px; height: 20px; }
+.markdown-table-card .markdown-table-scroll { border: 0; border-radius: 0; }
+.table-preview-content { padding: 8px 16px calc(var(--nav-height) + 16px); }
+.table-preview-content .markdown-table-scroll { border-radius: 14px; background: var(--card); }
+.table-preview-content .markdown-table-scroll table { font-size: 15px; line-height: 1.55; }
+.table-preview-content .markdown-table-scroll :is(th, td) { padding: 10px 12px; }
 .reasoning, .output { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 0 11px; color: var(--muted); font-size: 12px; }
 .process { width: 94%; border-radius: 12px; color: var(--muted); font-size: 12.5px; }
 .process[open] { background: var(--card); border: 1px solid var(--border); padding: 0 11px 4px; }
