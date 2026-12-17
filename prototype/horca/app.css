@@ -100,6 +100,24 @@ button:active:not(:disabled) { transform:scale(.98) }
   backdrop-filter:blur(14px);
 }
 .chat-jump-bottom svg { width:18px; height:18px }
+.async-question-dock {
+  flex:none; display:flex; flex-direction:column; gap:10px; margin:0 15px 5px; padding:14px;
+  max-height:56%; background:var(--thick);
+}
+.async-question-dock h2 { font-size:13px; font-weight:600; color:var(--muted) }
+.async-question-fields { min-height:0; overflow:auto; display:grid; gap:14px; overscroll-behavior:contain }
+.async-question-fields .question-field { align-content:start }
+.async-question-fields legend { color:var(--text); font-weight:600; line-height:1.45; overflow-wrap:anywhere }
+.async-question-option {
+  display:flex; align-items:center; gap:9px; font-size:14px; cursor:pointer;
+  border-color:var(--divider); background:var(--input);
+}
+.async-question-option:has(input:checked) { border-color:var(--primary); background:var(--selection) }
+.async-question-option input { margin:0; flex:none; accent-color:var(--primary) }
+.async-question-fields input:focus-visible { outline:2px solid var(--primary); outline-offset:-2px }
+.async-question-dock .btn { flex:none }
+.async-question-status { font-size:13px; color:var(--muted) }
+.async-question-status.is-error { color:var(--danger-ink) }
 .stream:has(.welcome) { display:grid; padding:0 }
 .stream:has(.welcome) .messages { justify-content:center; padding-bottom:4vh }
 .welcome,.home-state,.pair-intro { text-align:center }

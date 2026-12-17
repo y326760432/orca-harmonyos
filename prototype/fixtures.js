@@ -118,6 +118,7 @@ const demoUsageSnapshot = {
 };
 
 const demoSessions = {
+  'async-question': { title: 'Chinese Greeting', agent: 'Codex', status: 'working', updated: '22:24', preview: '待确认通知跳转的处理方式。' },
   'markdown-table': { title: '早报分析', agent: 'Codex', status: 'idle', updated: '08:15', preview: '已整理示例标的与核对记录。' },
   'svg-demo': { title: '鹈鹕骑车SVG动画设计', agent: 'Antigravity', status: 'idle', unread: true, updated: '刚刚', preview: '已生成海滨鹈鹕骑车交互画布与独立 SVG 动画文件。' },
   codex: { title: '核对文件预览交互', agent: 'Codex', status: 'idle', updated: '刚刚', preview: '已检查 Markdown、HTML 预览和带行号的代码链接。' },
@@ -126,6 +127,14 @@ const demoSessions = {
   running: { title: '整理会话交互状态', agent: 'Antigravity', status: 'working', unread: true, updated: '刚刚', preview: '正在阅读会话列表和工作区交互。' },
   failed: { title: '同步工作区会话', agent: 'Codex', status: 'error', updated: '25 分钟前', preview: '连接中断，点击进入后重试。' }
 };
+
+const demoAsyncQuestions = [
+  {
+    title: '找不到通知对应的会话时，保留当前页面并提示「找不到通知对应的会话」。可以按这个方案继续吗？',
+    options: ['通过，按原型实现', '先调整交互']
+  },
+  { title: '还有哪些场景需要一起核对？', options: [] }
+];
 
 const demoGroups = [
   { id: 'harmony', name: 'orca-harmonyos', branch: 'master', sessions: ['svg-demo', 'codex', 'review', 'terminal'] },

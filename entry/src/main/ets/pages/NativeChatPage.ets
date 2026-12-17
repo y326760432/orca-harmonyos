@@ -11,6 +11,8 @@ import {
   AgentSessionCursor,
   AgentSessionOptionsSnapshot,
   AgentSessionSnapshotResult,
+  AsyncAgentQuestion,
+  AsyncAgentQuestionCall,
   ChatActivityGroupPayload,
   ChatActivityStep,
   ChatAttachmentChip,
@@ -30,7 +32,9 @@ import {
 import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
 import { FilePreviewService } from '../services/FilePreviewService';
 import { LocalNotificationService } from '../services/LocalNotificationService';
-import { AgentStatusUpdate, AgentTargetSelection, OrcaNativeService } from '../services/OrcaNativeService';
+import {
+  AgentSendReceipt, AgentStatusUpdate, AgentTargetSelection, createClientOperationId, OrcaNativeService, SendAgentResult
+} from '../services/OrcaNativeService';
 import { V2DrawerGroup, V2HiddenDrawerItem, V2WorkspaceHelper } from '../services/V2WorkspaceHelper';
 import { VoiceInputService } from '../services/VoiceInputService';
 import { FileTransferService, UploadedFileResult, formatFileSize } from '../services/FileTransferService';
@@ -65,6 +69,12 @@ interface DraftSessionPreset {
   agentId: string;
   options: AgentSessionOptionsSnapshot;
   modelExplicitlySelected: boolean;
+}
+
+interface AsyncQuestionDraft {
+  id: string;
+  choice: string;
+  text: string;
 }
 
 @Entry
@@ -260,6 +270,14 @@ struct NativeChatPage {
   private oldestCursor: AgentSessionCursor | null = null;
   private deviceClientId: string = 'harmonyos-native';
   private rawAgentItems: Map<string, NativeChatItem> = new Map();
+  @State private asyncQuestions: AsyncAgentQuestion[] = [];
+  @State private asyncAnswerDrafts: AsyncQuestionDraft[] = [];
+  @State private queuedAsyncAnswers: string[] = [];
+  @State private asyncAnswerPhase: 'ready' | 'sending' | 'waiting' | 'error' | 'unconfirmed' = 'ready';
+  private asyncAnswerOperationId: string = '';
+  private asyncAnswerText: string = '';
+  private asyncAnswerEpoch: string = '';
+  private asyncAnswerTimer: number = -1;
   private questionSelectedOptions: Map<string, string[]> = new Map();
   private questionOtherText: Map<string, string> = new Map();
   private outboundSendQueue: OutboundSendJob[] = [];
@@ -1015,6 +1033,7 @@ struct NativeChatPage {
       : params;
 
     this.chatSendGeneration += 1;
+    this.resetAsyncQuestions();
     this.outboundSendQueue = [];
     this.inFlightOptimisticIds.clear();
     this.sendStatusHint = '';
@@ -1709,6 +1728,7 @@ struct NativeChatPage {
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
     this.chatSendGeneration += 1;
+    this.resetAsyncQuestions();
     this.outboundSendQueue = [];
     this.inFlightOptimisticIds.clear();
     this.sendStatusHint = '';
@@ -1779,6 +1799,7 @@ struct NativeChatPage {
     this.teardownSubscriptions();
     this.clearTerminalFlushTimer();
     this.chatSendGeneration += 1;
+    this.resetAsyncQuestions();
     this.outboundSendQueue = [];
     this.inFlightOptimisticIds.clear();
     this.sendStatusHint = '';
@@ -2849,6 +2870,10 @@ struct NativeChatPage {
   private startAgentChatStream(rpc: OrcaRpcClient, preserveScroll: boolean = false): void {
     this.activeSubId = OrcaNativeService.subscribeAgentSession(rpc, this.sessionId, {
       onSnapshot: (snap: AgentSessionSnapshotResult) => {
+        if (this.asyncAnswerEpoch.length > 0 && this.asyncAnswerEpoch !== snap.epoch) {
+          this.resetAsyncQuestions();
+        }
+        this.asyncAnswerEpoch = snap.epoch;
         this.currentFence = snap.fence;
         this.oldestCursor = snap.oldestCursor;
         this.hasOlder = snap.hasOlder;
@@ -2885,6 +2910,18 @@ struct NativeChatPage {
         if (name.length > 0) {
           this.title = name;
         }
+      },
+      onSendReceipts: (receipts: AgentSendReceipt[]) => {
+        if (this.asyncAnswerOperationId.length === 0) {
+          return;
+        }
+        const receipt = receipts.find((item: AgentSendReceipt) => item.operationId === this.asyncAnswerOperationId);
+        if (receipt !== undefined) {
+          this.applyAsyncAnswerReceipt(receipt);
+        }
+      },
+      onQueuedAnswers: (texts: string[]) => {
+        this.queuedAsyncAnswers = texts;
       },
       onEnd: (_reason: string) => {
         this.setSessionWorking(false, false, true);
@@ -3242,11 +3279,236 @@ struct NativeChatPage {
     this.rawAgentItems.forEach((item: NativeChatItem) => {
       list.push(item);
     });
-    const folded = this.foldToolResultItems(this.sortChatItems(list));
+    const sorted = this.sortChatItems(list);
+    this.syncAsyncQuestions(sorted);
+    const asyncCallIds = new Set<string>();
+    sorted.forEach((item: NativeChatItem) => {
+      item.asyncQuestionCalls?.forEach((call: AsyncAgentQuestionCall) => {
+        if (call.callId.length > 0) {
+          asyncCallIds.add(call.callId);
+        }
+      });
+    });
+    const visible = sorted.filter((item: NativeChatItem) =>
+      !item.hideFromTranscript &&
+      !(item.toolCall?.isResultOnly === true && item.toolCall.state !== 'failed' &&
+        asyncCallIds.has(item.toolCall.callId ?? ''))
+    );
+    const folded = this.foldToolResultItems(visible);
     const hydrated = this.hydrateCachedImageUris(folded);
     const grouped = ChatActivityGrouper.groupActivityItems(hydrated);
     this.messages = grouped;
     this.prefetchRemoteImages(grouped);
+  }
+
+  private resetAsyncQuestions(): void {
+    this.clearAsyncAnswerTimer();
+    this.asyncQuestions = [];
+    this.asyncAnswerDrafts = [];
+    this.queuedAsyncAnswers = [];
+    this.asyncAnswerPhase = 'ready';
+    this.asyncAnswerOperationId = '';
+    this.asyncAnswerText = '';
+    this.asyncAnswerEpoch = '';
+  }
+
+  private syncAsyncQuestions(sorted: NativeChatItem[]): void {
+    let interruptedAt = 0;
+    sorted.forEach((item: NativeChatItem) => {
+      interruptedAt = Math.max(interruptedAt, item.asyncQuestionInterruptedAt ?? 0);
+    });
+    let questions: AsyncAgentQuestion[] = [];
+    const seen = new Set<string>();
+    sorted.forEach((item: NativeChatItem) => {
+      if (item.closesAsyncQuestions) {
+        questions = [];
+        seen.clear();
+      }
+      if (item.timestamp < interruptedAt) {
+        return;
+      }
+      item.asyncQuestionCalls?.forEach((call: AsyncAgentQuestionCall) => {
+        if (call.callId.length > 0) {
+          if (seen.has(call.callId)) {
+            return;
+          }
+          seen.add(call.callId);
+        }
+        questions.push(...call.questions);
+      });
+    });
+    if (questions.length === 0 && this.asyncQuestions.length === 0) {
+      return;
+    }
+    if (JSON.stringify(questions) === JSON.stringify(this.asyncQuestions)) {
+      return;
+    }
+    if (questions.length === 0 || !this.asyncQuestions.some((previous: AsyncAgentQuestion) =>
+      questions.some((next: AsyncAgentQuestion) => previous.id === next.id))) {
+      this.clearAsyncAnswerTimer();
+      this.asyncAnswerPhase = 'ready';
+      this.asyncAnswerOperationId = '';
+      this.asyncAnswerText = '';
+    }
+    this.asyncAnswerDrafts = questions.map((question: AsyncAgentQuestion): AsyncQuestionDraft => {
+      const draft = this.asyncAnswerDrafts.find((item: AsyncQuestionDraft) => item.id === question.id);
+      return {
+        id: question.id,
+        choice: draft && question.options.includes(draft.choice) ? draft.choice : '',
+        text: draft?.text ?? ''
+      };
+    });
+    this.asyncQuestions = questions;
+  }
+
+  private clearAsyncAnswerTimer(): void {
+    if (this.asyncAnswerTimer >= 0) {
+      clearTimeout(this.asyncAnswerTimer);
+      this.asyncAnswerTimer = -1;
+    }
+  }
+
+  private applyAsyncAnswerReceipt(receipt: AgentSendReceipt): void {
+    if (receipt.operationId !== this.asyncAnswerOperationId) {
+      return;
+    }
+    if (receipt.state === 'rejected') {
+      this.clearAsyncAnswerTimer();
+      this.asyncAnswerOperationId = '';
+      this.asyncAnswerPhase = 'error';
+    } else if (receipt.state === 'unknown') {
+      this.clearAsyncAnswerTimer();
+      this.asyncAnswerPhase = 'unconfirmed';
+    } else if (receipt.state === 'accepted' || receipt.state === 'pending') {
+      this.asyncAnswerPhase = 'waiting';
+      if (receipt.state === 'accepted') {
+        this.clearAsyncAnswerTimer();
+      }
+    }
+  }
+
+  private changeAsyncAnswer(id: string, choice: string | undefined, text: string | undefined): void {
+    this.asyncAnswerDrafts = this.asyncAnswerDrafts.map((draft: AsyncQuestionDraft): AsyncQuestionDraft =>
+      draft.id === id ? { id, choice: choice ?? draft.choice, text: text ?? draft.text } : draft
+    );
+  }
+
+  private asyncAnswerChoice(id: string): string {
+    return this.asyncAnswerDrafts.find((draft: AsyncQuestionDraft) => draft.id === id)?.choice ?? '';
+  }
+
+  private asyncAnswerValue(id: string): string {
+    return this.asyncAnswerDrafts.find((draft: AsyncQuestionDraft) => draft.id === id)?.text ?? '';
+  }
+
+  private unansweredAsyncQuestions(): number {
+    return this.asyncAnswerDrafts.filter((draft: AsyncQuestionDraft) =>
+      draft.choice.length === 0 && draft.text.trim().length === 0).length;
+  }
+
+  private quoteAsyncQuestion(title: string): string {
+    return `> ${title.replace(/[\r\n]+/g, ' ')}\n\n`;
+  }
+
+  private hasQueuedAsyncAnswer(): boolean {
+    return this.asyncQuestions.some((question: AsyncAgentQuestion) => {
+      const quote = this.quoteAsyncQuestion(question.title);
+      return this.queuedAsyncAnswers.some((text: string) => text.startsWith(quote) || text.includes(`\n\n${quote}`));
+    });
+  }
+
+  private canSubmitAsyncAnswer(): boolean {
+    return !this.hasQueuedAsyncAnswer() && this.asyncAnswerPhase !== 'sending' && this.asyncAnswerPhase !== 'waiting' &&
+      (this.asyncAnswerPhase === 'unconfirmed' || this.unansweredAsyncQuestions() < this.asyncQuestions.length);
+  }
+
+  private async asyncSubmitAnswer(): Promise<void> {
+    if (!this.canSubmitAsyncAnswer() || this.sessionId.length === 0) {
+      return;
+    }
+    const retryUnconfirmed = this.asyncAnswerPhase === 'unconfirmed';
+    const unanswered = this.asyncAnswerDrafts.find((draft: AsyncQuestionDraft) =>
+      draft.choice.length === 0 && draft.text.trim().length === 0);
+    if (!retryUnconfirmed && unanswered !== undefined) {
+      this.getUIContext().getFocusController().requestFocus(`async-answer:${unanswered.id}`);
+      return;
+    }
+    const rpc = this.rpcClient;
+    if (rpc === null || this.connectionState !== 'connected') {
+      if (!retryUnconfirmed) {
+        this.asyncAnswerPhase = 'error';
+      }
+      return;
+    }
+    const sessionId = this.sessionId;
+    const generation = this.chatSendGeneration;
+    if (!retryUnconfirmed) {
+      this.asyncAnswerText = this.asyncQuestions.map((question: AsyncAgentQuestion, index: number) => {
+        const draft = this.asyncAnswerDrafts[index];
+        const answer = [draft.choice, draft.text.trim()].filter((part: string) => part.length > 0).join(', ');
+        return `${this.quoteAsyncQuestion(question.title)}${answer}`;
+      }).join('\n\n');
+      this.asyncAnswerOperationId = createClientOperationId();
+    }
+    const operationId = this.asyncAnswerOperationId;
+    const reply = this.asyncAnswerText;
+    let fence = this.currentFence;
+    this.asyncAnswerPhase = 'sending';
+    this.clearAsyncAnswerTimer();
+    try {
+      let result: SendAgentResult =
+        await OrcaNativeService.sendAgentMessage(rpc, sessionId, fence, reply, [], undefined, operationId);
+      if (this.chatSendGeneration !== generation || this.asyncAnswerOperationId !== operationId) {
+        return;
+      }
+      if (!result.ok && result.fence !== null && result.fence !== fence) {
+        fence = result.fence;
+        this.currentFence = fence;
+        result = await OrcaNativeService.sendAgentMessage(rpc, sessionId, fence, reply, [], undefined, operationId);
+        if (this.chatSendGeneration !== generation || this.asyncAnswerOperationId !== operationId) {
+          return;
+        }
+      }
+      if (!result.ok) {
+        this.applyAsyncAnswerReceipt({ operationId, state: 'rejected' });
+        return;
+      }
+      if (result.fence !== null) {
+        this.currentFence = result.fence;
+      }
+      this.asyncAnswerPhase = 'waiting';
+      if (result.receipt && result.receipt.state.length > 0) {
+        this.applyAsyncAnswerReceipt(result.receipt);
+      }
+      if (this.asyncAnswerPhase === 'waiting' && result.receipt?.state !== 'accepted') {
+        this.asyncAnswerTimer = setTimeout(() => {
+          if (this.asyncAnswerOperationId === operationId) {
+            this.applyAsyncAnswerReceipt({ operationId, state: 'unknown' });
+          }
+        }, result.queued ? 120000 : 30000);
+      }
+    } catch {
+      if (this.chatSendGeneration === generation && this.asyncAnswerOperationId === operationId) {
+        this.applyAsyncAnswerReceipt({ operationId, state: 'unknown' });
+      }
+    }
+  }
+
+  private asyncAnswerStatusText(): string {
+    if (this.asyncAnswerPhase === 'sending') {
+      return '正在发送回答…';
+    }
+    if (this.asyncAnswerPhase === 'waiting' || this.hasQueuedAsyncAnswer()) {
+      return '等待回答送达…';
+    }
+    if (this.asyncAnswerPhase === 'unconfirmed') {
+      return '暂未确认送达，可以重试。';
+    }
+    if (this.asyncAnswerPhase === 'error') {
+      return '回答发送失败，请重试。';
+    }
+    const remaining = this.unansweredAsyncQuestions();
+    return this.asyncQuestions.length > 1 && remaining > 0 ? `还有 ${remaining} 题待回答` : '';
   }
 
   private mergeAgentBatch(incoming: NativeChatItem[], removedIds: string[]): void {
@@ -5558,6 +5820,103 @@ struct NativeChatPage {
       .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
       .alignItems(HorizontalAlign.Start)
     }
+  }
+
+  @Builder
+  private buildAsyncQuestionDock() {
+    Column({ space: 10 }) {
+      Text('Agent 提问')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.theme().textMuted)
+      Scroll() {
+        Column({ space: 14 }) {
+          ForEach(this.asyncQuestions, (question: AsyncAgentQuestion) => {
+            Column({ space: 7 }) {
+              Text(question.title)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textPrimary)
+                .lineHeight(20)
+                .width('100%')
+              ForEach(question.options, (option: string) => {
+                Row({ space: 9 }) {
+                  Circle()
+                    .width(14)
+                    .height(14)
+                    .fill(this.asyncAnswerChoice(question.id) === option
+                      ? this.theme().buttonPrimaryBg : Color.Transparent)
+                    .stroke(this.asyncAnswerChoice(question.id) === option
+                      ? this.theme().buttonPrimaryBg : this.theme().textMuted)
+                    .strokeWidth(1)
+                  Text(option)
+                    .fontSize(14)
+                    .fontColor(this.theme().textPrimary)
+                    .layoutWeight(1)
+                }
+                .padding({ top: 8, bottom: 8, left: 10, right: 10 })
+                .constraintSize({ minHeight: 36 })
+                .width('100%')
+                .backgroundColor(this.asyncAnswerChoice(question.id) === option
+                  ? this.theme().accentSoftBg : this.theme().questionOptionBg)
+                .borderRadius(10)
+                .border({ width: 1, color: this.asyncAnswerChoice(question.id) === option
+                  ? this.theme().buttonPrimaryBg : this.theme().divider })
+                .accessibilityText(option)
+                .accessibilitySelected(this.asyncAnswerChoice(question.id) === option)
+                .onClick(() => this.changeAsyncAnswer(question.id, option, undefined))
+              }, (option: string) => option)
+              TextInput({
+                text: this.asyncAnswerValue(question.id),
+                placeholder: question.options.length > 0 ? '补充说明或自填答案' : '输入回答'
+              })
+                .id(`async-answer:${question.id}`)
+                .height(40)
+                .width('100%')
+                .fontSize(13)
+                .fontColor(this.theme().textPrimary)
+                .placeholderColor(this.theme().textMuted)
+                .backgroundColor(this.theme().questionOptionBg)
+                .border({ width: 1, color: this.theme().divider })
+                .borderRadius(10)
+                .onChange((text: string) => this.changeAsyncAnswer(question.id, undefined, text))
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }, (question: AsyncAgentQuestion) => question.id)
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .constraintSize({ maxHeight: 244 })
+      .scrollBar(BarState.Auto)
+      .nestedScroll({ scrollForward: NestedScrollMode.SELF_ONLY, scrollBackward: NestedScrollMode.SELF_ONLY })
+      .enabled(!this.hasQueuedAsyncAnswer() && (this.asyncAnswerPhase === 'ready' || this.asyncAnswerPhase === 'error'))
+
+      if (this.asyncAnswerStatusText().length > 0) {
+        Text(this.asyncAnswerStatusText())
+          .fontSize(13)
+          .fontColor(this.asyncAnswerPhase === 'error' ? this.theme().dangerSoftText : this.theme().textMuted)
+      }
+      Button(this.asyncAnswerPhase === 'error' || this.asyncAnswerPhase === 'unconfirmed' ? '重试' : '提交')
+        .width('100%')
+        .height(40)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .backgroundColor(this.theme().buttonPrimaryBg)
+        .fontColor(this.theme().buttonPrimaryText)
+        .opacity(this.canSubmitAsyncAnswer() ? 1 : 0.54)
+        .enabled(this.canSubmitAsyncAnswer())
+        .onClick(() => { this.asyncSubmitAnswer(); })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('calc(100% - 30vp)')
+    .padding(14)
+    .margin({ bottom: 5 })
+    .borderRadius(24)
+    .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
+    .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+    .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
   }
 
   @Builder
@@ -9296,6 +9655,12 @@ struct NativeChatPage {
           offsetX: 0,
           offsetY: 6
         })
+      }
+
+      if (this.v2HomeState === 'chat' && this.phase === 'ready' && this.sessionKind === 'agent-chat' &&
+        this.asyncQuestions.length > 0 && !this.messages.some((item: NativeChatItem) =>
+          item.question?.resolutionState === 'pending' || item.approval?.resolutionState === 'pending')) {
+        this.buildAsyncQuestionDock()
       }
 
       // WorkBuddy-style Floating Bottom Composer (Text Card / Voice Hold Pill)

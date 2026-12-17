@@ -116,6 +116,17 @@ export interface ChatQuestionPayload {
   allowFreeText: boolean;
 }
 
+export interface AsyncAgentQuestion {
+  id: string;
+  title: string;
+  options: string[];
+}
+
+export interface AsyncAgentQuestionCall {
+  callId: string;
+  questions: AsyncAgentQuestion[];
+}
+
 export interface ChatDiffPayload {
   path: string;
   patchHead: string;
@@ -175,6 +186,10 @@ export interface NativeChatItem {
   question?: ChatQuestionPayload;
   activityGroup?: ChatActivityGroupPayload;
   rawText?: string;
+  asyncQuestionCalls?: AsyncAgentQuestionCall[];
+  closesAsyncQuestions?: boolean;
+  asyncQuestionInterruptedAt?: number;
+  hideFromTranscript?: boolean;
 }
 
 export interface PendingLocalAttachment {

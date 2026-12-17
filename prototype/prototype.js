@@ -244,11 +244,18 @@ function getConversation(target = route) {
     const session = getWorkspace(target.hostId).sessions[target.sessionId];
     const agentKey = sessionAgentKey(session.agent);
     const defaultModel = (demoModelsByAgent[agentKey] || demoModelsByAgent.antigravity)[0];
+    const askDemo = params.get('asyncAsk');
+    const asyncAsk = target.sessionId === 'async-question' && askDemo !== 'empty'
+      ? {
+        questions: askDemo === 'multiple' ? demoAsyncQuestions : demoAsyncQuestions.slice(0, 1),
+        phase: 'ready',
+        failNext: params.get('asyncDelivery') === 'error'
+      } : undefined;
     conversations.set(key, {
       phase: session.status === 'error' ? 'error' : 'ready', working: session.status === 'working',
       older: target.sessionId === 'codex', olderLoaded: false, raw: false, draft: '', pending: [], messages: [],
       terminal: [], approval: '', answers: { pages: [], pace: '', other: '' }, questionDone: false,
-      singleAnswer: '', statusHint: '', sending: false, turn: 0,
+      singleAnswer: '', statusHint: '', sending: false, turn: 0, asyncAsk,
       modelId: defaultModel.id, modelLabel: defaultModel.label, modelLoading: false
     });
   }
@@ -261,7 +268,11 @@ function render({ restore = false, bottom = false, keep = false } = {}) {
   chatHistoryObserver.disconnect();
   app.innerHTML = views[route.page]();
   app.dataset.page = route.page;
-  if (route.page === 'chat') updateComposer();
+  if (route.page === 'chat') {
+    updateComposer();
+    const askForm = app.querySelector('#async-question-form');
+    if (askForm) updateAsyncQuestionForm(askForm, getConversation().asyncAsk);
+  }
   const current = app.querySelector('[data-scroll]');
   const position = restore ? viewPositions.get(routePath()) : undefined;
   if (current) {
@@ -870,7 +881,8 @@ function renderChat(renderHeader) {
   }
   const quick = terminal && chat.phase === 'ready' ? `<div class="quick-actions" aria-label="终端快捷键">${Object.entries(terminalActions).map(([key, [label]]) =>
     button(label, 'terminal-key', `sm${key === 'interrupt' ? ' danger' : ''}`, valueAttribute(key))).join('')}</div>` : '';
-  return `${header}${body}${quick}${renderComposer(chat, terminal)}`;
+  const ask = window.horca && chat.phase === 'ready' && chat.asyncAsk ? renderAsyncQuestion(chat.asyncAsk) : '';
+  return `${header}${body}${quick}${ask}${renderComposer(chat, terminal)}`;
 }
 
 function details(key) {
@@ -884,6 +896,9 @@ function renderConversation(chat, terminal) {
     initial = `${userMessage({ text: '设计一个鹈鹕骑车的svg动画', time: '21:44' })}
       ${svgProcessCard()}
       ${assistant(svgDemoMessage(), '21:52')}`;
+  } else if (route.sessionId === 'async-question') {
+    initial = `${userMessage({ text: '请检查点击通知后打开会话的逻辑。', time: '22:21' })}
+      ${assistant('<p>已修复通知漏读会话 ID 的问题。还需要确认找不到目标会话时的处理方式。</p>', '22:24')}`;
   } else if (route.sessionId === 'markdown-table') {
     initial = assistant(markdownTableReview(), '08:15');
   } else if (route.sessionId === 'codex') {
@@ -1139,6 +1154,88 @@ function questionCard(chat) {
     ${button(`提交回答 (${count}/2)`, '', 'blue md fill', `id="submit-answers"${count < 2 ? ' disabled' : ''}`)}`}</form>`;
 }
 
+function renderAsyncQuestion(ask) {
+  return `<form id="async-question-form" class="async-question-dock glass" aria-labelledby="async-question-title">
+    <h2 id="async-question-title">Agent 提问</h2>
+    <div class="async-question-fields">
+      ${ask.questions.map(({ title, options }, index) => `<fieldset class="question-field">
+        <legend>${escapeHtml(title)}</legend>
+        ${options.map(option => `<label class="question-option async-question-option">
+          <input name="pick-${index}" type="radio" value="${escapeHtml(option)}"${ask.answers?.[index].choice === option ? ' checked' : ''}>
+          <span>${escapeHtml(option)}</span>
+        </label>`).join('')}
+        <input name="reply-${index}" class="input" placeholder="${options.length ? '补充说明或自填答案' : '输入回答'}"
+          aria-label="${options.length ? '补充说明或自填答案' : '输入回答'}" value="${escapeHtml(ask.answers?.[index].text)}">
+      </fieldset>`).join('')}
+    </div>
+    <p class="async-question-status" role="status" hidden></p>
+    <button class="btn primary md fill" type="submit" disabled>提交</button>
+  </form>`;
+}
+
+function hasAsyncAnswer(answer) {
+  return Boolean(answer.choice || answer.text.trim());
+}
+
+function updateAsyncQuestionForm(form, ask) {
+  const status = form.querySelector('.async-question-status');
+  const submit = form.querySelector('button[type=submit]');
+  const waiting = ask.phase === 'sending' || ask.phase === 'queued';
+  const answered = ask.answers?.filter(hasAsyncAnswer).length ?? 0;
+  const remaining = ask.questions.length - answered;
+  form.querySelectorAll('fieldset').forEach(field => { field.disabled = waiting; });
+  status.textContent = {
+    ready: ask.questions.length > 1 && remaining ? `还有 ${remaining} 题待回答` : '',
+    sending: '正在发送回答…', queued: '等待回答送达…', error: '回答发送失败，请重试。'
+  }[ask.phase];
+  status.hidden = !status.textContent;
+  status.classList.toggle('is-error', ask.phase === 'error');
+  submit.textContent = ask.phase === 'error' ? '重试' : '提交';
+  submit.disabled = waiting || answered === 0;
+}
+
+function inputAsyncQuestion(form) {
+  const ask = getConversation().asyncAsk;
+  const data = new FormData(form);
+  ask.answers = ask.questions.map((_, index) => ({
+    choice: data.get(`pick-${index}`) || '',
+    text: data.get(`reply-${index}`) || ''
+  }));
+  updateAsyncQuestionForm(form, ask);
+}
+
+function submitAsyncQuestion(form) {
+  const target = route;
+  const chat = getConversation(target);
+  const ask = chat.asyncAsk;
+  if (form.querySelector('button[type=submit]').disabled) return;
+  const firstUnanswered = ask.answers.findIndex(answer => !hasAsyncAnswer(answer));
+  if (firstUnanswered >= 0) {
+    form.querySelectorAll('fieldset')[firstUnanswered].querySelector('input').focus();
+    return;
+  }
+  const queued = params.get('asyncDelivery') === 'queued';
+  ask.phase = queued ? 'queued' : 'sending';
+  updateAsyncQuestionForm(form, ask);
+  setTimeout(() => {
+    if (chat.asyncAsk !== ask) return;
+    if (ask.failNext) {
+      ask.failNext = false;
+      ask.phase = 'error';
+      const currentForm = chatIsOpen(target) && app.querySelector('#async-question-form');
+      if (currentForm) updateAsyncQuestionForm(currentForm, ask);
+      return;
+    }
+    const reply = ask.questions.map(({ title }, index) => {
+      const answer = ask.answers[index];
+      return `> ${title}\n\n${[answer.choice, answer.text.trim()].filter(Boolean).join('\n')}`;
+    }).join('\n\n');
+    chat.asyncAsk = undefined;
+    chat.messages.push({ type: 'user', text: reply, time: currentTime() });
+    if (chatIsOpen(target)) render({ bottom: true });
+  }, queued ? 2300 : 700);
+}
+
 function renderComposer(chat, terminal) {
   const ready = chat.phase === 'ready';
   const disabled = !ready || chat.sending;
@@ -1242,6 +1339,7 @@ function submitMessage() {
     if (!terminal && chat.working) {
       chat.turn += 1;
       chat.working = false;
+      chat.asyncAsk = undefined;
       chat.v2Cancelled = true;
       chat.messages.forEach(item => { if (item.type === 'user') item.delivery = ''; });
       updateSession(target, { status: 'idle' });
@@ -1280,6 +1378,7 @@ function finishSend(target, chat, terminal, text, files) {
   setTimeout(() => {
     if (chat.turn !== turn) return;
     chat.working = false;
+    chat.asyncAsk = undefined;
     chat.messages.forEach(item => { if (item.type === 'user') item.delivery = ''; });
     chat.messages.push({ type: 'assistant', text: files.length ? '已收到附件。你可以点击消息中的附件查看预览。' : '已收到消息，我会继续检查并汇报结果。', time: currentTime() });
     updateSession(target, { status: 'idle' });
@@ -2353,6 +2452,7 @@ document.addEventListener('submit', event => {
     case 'project-form': submitProject(); break;
     case 'session-rename-form': changeSession('rename', showSessionRename); break;
     case 'composer-form': submitMessage(); break;
+    case 'async-question-form': submitAsyncQuestion(event.target); break;
     case 'question-form': {
       const chat = getConversation();
       if (countAnswers(chat) === 2) { chat.questionDone = true; render({ keep: true }); }
@@ -2374,6 +2474,7 @@ document.addEventListener('submit', event => {
 
 document.addEventListener('input', event => {
   const { id, value, dataset } = event.target;
+  if (event.target.form?.id === 'async-question-form') inputAsyncQuestion(event.target.form);
   if (dataset.projectField) { projectForm[dataset.projectField] = value; projectForm.error = ''; }
   switch (id) {
     case 'pair-code':

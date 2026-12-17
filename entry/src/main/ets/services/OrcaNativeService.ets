@@ -6,6 +6,8 @@ import {
   AgentSessionCursor,
   AgentSessionOptionsSnapshot,
   AgentSessionSnapshotResult,
+  AsyncAgentQuestion,
+  AsyncAgentQuestionCall,
   ChatApprovalPayload,
   ChatAttachmentChip,
   ChatMessageKind,
@@ -49,6 +51,8 @@ export interface AgentSessionStreamCallbacks {
     isWorking: boolean | null
   ) => void;
   onConversationName?: (name: string) => void;
+  onSendReceipts?: (receipts: AgentSendReceipt[]) => void;
+  onQueuedAnswers?: (texts: string[]) => void;
   onEnd: (reason: string) => void;
   onError: (message: string) => void;
 }
@@ -98,6 +102,12 @@ export interface SendAgentResult {
   fence: number | null;
   queued: boolean;
   errorMessage: string;
+  receipt?: AgentSendReceipt;
+}
+
+export interface AgentSendReceipt {
+  operationId: string;
+  state: string;
 }
 
 export interface AgentTargetSelection {
@@ -177,6 +187,77 @@ function getArr(rec: Record<string, Object> | null, key: string): Object[] {
   }
   const v = rec[key];
   return Array.isArray(v) ? (v as Object[]) : [];
+}
+
+const ASYNC_QUESTION_TOOL = 'request_user_input_async';
+
+function parseAsyncQuestionCall(
+  tool: Record<string, Object>,
+  sourceId: string,
+  slot: number
+): AsyncAgentQuestionCall | null {
+  let input = tool['input'];
+  if (typeof input === 'string') {
+    try {
+      input = JSON.parse(input) as Object;
+    } catch {
+      return null;
+    }
+  }
+  const callId = getStr(tool, 'callId');
+  const questions: AsyncAgentQuestion[] = [];
+  getArr(asRecord(input), 'questions').forEach((entry: Object, index: number) => {
+    const title = getStr(asRecord(entry), 'title').trim();
+    if (title.length === 0) {
+      return;
+    }
+    const options: string[] = [];
+    getArr(asRecord(entry), 'options').forEach((option: Object) => {
+      if (typeof option === 'string' && option.trim().length > 0 && !options.includes(option)) {
+        options.push(option);
+      }
+    });
+    questions.push({ id: `${sourceId}:${slot}:${index}`, title, options });
+  });
+  return questions.length > 0 ? { callId, questions } : null;
+}
+
+function parseSendReceipt(rec: Record<string, Object> | null): AgentSendReceipt {
+  return {
+    operationId: getStr(rec, 'clientMessageId'),
+    state: getStr(rec, 'notAnswered').length > 0 ? 'rejected' : getStr(rec, 'dispatchState')
+  };
+}
+
+function publishSendReceipts(callbacks: AgentSessionStreamCallbacks, frame: Record<string, Object> | null): void {
+  if (!callbacks.onSendReceipts) {
+    return;
+  }
+  const receipts = getArr(frame, 'submissions')
+    .map((raw: Object) => parseSendReceipt(asRecord(raw)))
+    .filter((receipt: AgentSendReceipt) => receipt.operationId.length > 0);
+  if (receipts.length > 0) {
+    callbacks.onSendReceipts(receipts);
+  }
+}
+
+function publishQueuedAnswers(callbacks: AgentSessionStreamCallbacks, frame: Record<string, Object>): void {
+  if (!callbacks.onQueuedAnswers || frame['queuedMessages'] === undefined) {
+    return;
+  }
+  const texts: string[] = [];
+  getArr(frame, 'queuedMessages').forEach((raw: Object) => {
+    const queued = asRecord(raw);
+    if (getStr(queued, 'state') !== 'waiting') {
+      return;
+    }
+    const body = asRecord(queued ? queued['body'] : undefined);
+    const text = getArr(body, 'blocks').map((block: Object) => getStr(asRecord(block), 'text')).join('\n').trim();
+    if (text.startsWith('> ')) {
+      texts.push(text);
+    }
+  });
+  callbacks.onQueuedAnswers(texts);
 }
 
 /**
@@ -331,6 +412,8 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
     const blocks = getArr(body, 'blocks');
     const textParts: string[] = [];
     const attachments: ChatAttachmentChip[] = [];
+    const asyncQuestionCalls: AsyncAgentQuestionCall[] = [];
+    let asyncQuestionSlot = 0;
     let toolResultCallId = '';
     let toolResultName = '';
     let toolResultIsError = false;
@@ -400,6 +483,13 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
         }
       } else if (bType === 'tool-call') {
         const name = getStr(blk, 'name', 'tool');
+        if (role === 'assistant' && name === ASYNC_QUESTION_TOOL) {
+          const call = parseAsyncQuestionCall(blk, itemId, asyncQuestionSlot++);
+          if (call !== null) {
+            asyncQuestionCalls.push(call);
+          }
+          continue;
+        }
         if (toolResultName.length === 0) {
           toolResultName = name;
         }
@@ -422,7 +512,7 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
     }
 
     const joined = textParts.join('\n').trim();
-    if (joined.length === 0 && attachments.length === 0) {
+    if (joined.length === 0 && attachments.length === 0 && asyncQuestionCalls.length === 0) {
       return null;
     }
 
@@ -467,12 +557,25 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
       sequence,
       sequenceIndex,
       deliveryState: 'sent',
-      attachments
+      attachments,
+      asyncQuestionCalls: asyncQuestionCalls.length > 0 ? asyncQuestionCalls : undefined,
+      hideFromTranscript: joined.length === 0 && attachments.length === 0,
+      closesAsyncQuestions: (role === 'user' && getStr(asRecord(body['from']), 'kind') !== 'agent') ||
+        (role === 'system' && joined === 'Conversation interrupted')
     };
   }
 
   if (kind === 'tool-call') {
     const name = getStr(body, 'name', '工具调用');
+    if (name === ASYNC_QUESTION_TOOL) {
+      const call = parseAsyncQuestionCall(body, itemId, 0);
+      const active = call !== null && getStr(body, 'endedAs') !== 'interrupted' && getStr(body, 'state') !== 'failed';
+      return {
+        id: itemId, revision, kind: 'tool', text: '', timestamp: observedAt, sequence, sequenceIndex,
+        deliveryState: 'sent', attachments: [], asyncQuestionCalls: active && call !== null ? [call] : undefined,
+        hideFromTranscript: true
+      };
+    }
     const callId = getStr(body, 'callId');
     const rawState = getStr(body, 'state', 'completed');
     const state: 'running' | 'completed' | 'failed' =
@@ -675,8 +778,20 @@ export function parseJournalRenderItem(rawObj: Object): NativeChatItem | null {
       sequence,
       sequenceIndex,
       deliveryState: 'sent',
-      attachments: []
+      attachments: [],
+      closesAsyncQuestions: text === 'Conversation interrupted'
     };
+  }
+
+  if (kind === 'turn' && getStr(body, 'state') === 'interrupted' && !getBool(body, 'steered') &&
+    getStr(row, 'agentId').length === 0) {
+    const completedAt = getNum(body, 'completedAt', 0);
+    if (completedAt > 0) {
+      return {
+        id: itemId, revision, kind: 'system', text: '', timestamp: observedAt, sequence, sequenceIndex,
+        deliveryState: 'sent', attachments: [], hideFromTranscript: true, asyncQuestionInterruptedAt: completedAt
+      };
+    }
   }
 
   return null;
@@ -2146,6 +2261,8 @@ export class OrcaNativeService {
           if (pageRec) {
             const fence = getNum(rec, 'fence', 0);
             callbacks.onSnapshot(parseHistoryPage(pageRec, fence > 0 ? fence : undefined));
+            publishSendReceipts(callbacks, pageRec);
+            publishQueuedAnswers(callbacks, rec['queuedMessages'] === undefined ? pageRec : rec);
           }
         } else if (type === 'batch') {
           const batchRec = asRecord(rec['batch']);
@@ -2184,6 +2301,8 @@ export class OrcaNativeService {
           const fenceVal = getNum(rec, 'fence', 0);
           const cursor = parseCursor(batchRec ? batchRec['cursor'] : undefined);
           callbacks.onBatch(items, removedIds, fenceVal > 0 ? fenceVal : null, cursor, isWorking);
+          publishSendReceipts(callbacks, batchRec);
+          publishQueuedAnswers(callbacks, rec);
         } else if (type === 'end') {
           callbacks.onEnd('ended');
         }
@@ -2238,7 +2357,8 @@ export class OrcaNativeService {
     fence: number,
     text: string,
     uploadedFiles: UploadedFileResult[],
-    targetSelection?: AgentTargetSelection
+    targetSelection?: AgentTargetSelection,
+    operationId?: string
   ): Promise<SendAgentResult> {
     const blocks: Array<Record<string, Object>> = [];
     const fileLines: string[] = [];
@@ -2282,7 +2402,7 @@ export class OrcaNativeService {
       'blocks': blocks as Object
     };
 
-    const opId = createClientOperationId();
+    const opId = operationId ?? createClientOperationId();
     const fields: Record<string, Object> = { 'body': body };
     let targetSelPayload: Record<string, Object> | null = null;
     if (targetSelection && targetSelection.agent.trim().length > 0) {
@@ -2343,11 +2463,17 @@ export class OrcaNativeService {
     const newFence = getNum(resRec, 'fence', 0);
     const valRec = asRecord(resRec ? resRec['value'] : undefined);
     const isQueued = valRec !== null && valRec['queued'] !== undefined;
+    const queue = asRecord(valRec ? valRec['queued'] : undefined);
+    const queueState = getStr(queue, 'state');
+    const receipt = isQueued
+      ? { operationId: opId, state: queueState === 'withdrawn' || queueState === 'returned' ? 'rejected' : 'pending' } as AgentSendReceipt
+      : parseSendReceipt(asRecord(valRec ? valRec['submission'] : undefined));
     return {
       ok: true,
       fence: newFence > 0 ? newFence : null,
       queued: isQueued,
-      errorMessage: ''
+      errorMessage: '',
+      receipt
     };
   }
 

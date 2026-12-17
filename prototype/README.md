@@ -28,6 +28,14 @@
 
 表格内容来自当前消息，打开时直接展示。[表格已不可用](horca.html?theme=light#preview/mac/markdown-table/table-missing)可从预览页返回原会话。
 
+## Codex 异步提问
+
+打开[选项提问](horca.html?theme=light#chat/mac/async-question)或[深色版](horca.html?theme=dark#chat/mac/async-question)。在会话输入框先留一段草稿，再在上方提问卡选择一项或自行填写答案。「提交」立即可用。点击后进入发送状态，保留选择并禁用重复提交。回答送达后进入会话记录，卡片收起，输入框里的草稿仍可编辑。
+
+用[多题示例](horca.html?asyncAsk=multiple#chat/mac/async-question)检查点选第一题后，「提交」可用并显示剩余题数。第二题只提供输入框，留空点「提交」时焦点会移到该题。[排队送达](horca.html?asyncDelivery=queued#chat/mac/async-question)可查看等待提示。[发送失败](horca.html?asyncDelivery=error#chat/mac/async-question)首次提交会失败，保留回答，点击「重试」后可成功。[无待回答问题](horca.html?asyncAsk=empty#chat/mac/async-question)直接显示常规会话。
+
+「提交」修正版已获确认。鸿蒙调试包已编译签名并覆盖安装。在真机的 Mac-Studio Codex 测试会话中，收到一道单选题和一道自填题。点选第一题后「提交」可用，点击会聚焦未答的第二题。填写并提交后，答案进入会话，提问卡收起，普通输入框保留草稿。重启 HOrca 后答案仍在，提问卡未再出现。等待送达、发送失败和重试另用协议回归验证。
+
 ## 通知跳转
 
 点模拟通知「orca-harmonyos - Codex 已完成」。以通知附带的会话标识定位 `Chinese Greeting`，PC 工作区名和最近打开的会话只用于展示。验证时让「鹈鹕蹬车海边动画」作为最近会话，复现触发错误跳转的条件。
