@@ -24,7 +24,7 @@
 | 名称与素材权利 | HOrca 保留为候选发布名。核实与 Orca 的名称和外观混淆风险、首版图标和插画来源、应用内各开发助手的图形许可。上游 [Orca 的 MIT 许可](https://github.com/stablyai/orca/blob/main/LICENSE)不等于品牌授权。核对实际引用版本及复制范围，保留适用版权和许可声明。另核对本地 fflate、nacl-fast 的来源和版本。不要声明官方合作。[审核指南第 9 节](https://developer.huawei.com/consumer/cn/doc/app/50104/) |
 | 应用身份 | [app.json5](../AppScope/app.json5) 已改为 `com.yegeng.horca`，工程厂商标识为 `yegeng`。个人开发者公开署名待确认。等待工单答复后，按[创建 HarmonyOS 应用指引](https://developer.huawei.com/consumer/cn/doc/App/agc-help-create-app-0000002247955506/)检查名称和包名可用性，创建 APP ID。备案和签名使用获准的同一包名。新包按首次安装测试，重新配对电脑，验证任务通知和后台通知均打开新应用。 |
 | 隐私和协议 | 补齐公开署名、生效日期及实际中继、数据流、保留与删除说明。核对华为托管文本，审核原型，再实现设置中的重读、撤回与停连，并更新 `draft-1` 同意版本。[填报底稿](privacy.md) |
-| 发布包 | 当前版本 1.0.0，versionCode 1000000。[主模块](../entry/src/main/module.json5) 仅声明 `phone`。提交时在开发者中心核对设备仅为手机，发布地区仅选中国大陆。核验最低系统版本、API 弃用和设备能力告警。配置发布签名后构建并验证正式 .app，调试 HAP 和未签名包均不提交。[发布流程](https://developer.huawei.com/consumer/cn/app/submit/) |
+| 发布包 | 1.0.0 上架准备使用 versionCode 1000000。[主模块](../entry/src/main/module.json5) 仅声明 `phone`。提交时在开发者中心核对设备仅为手机，发布地区仅选中国大陆。核验最低系统版本、API 弃用和设备能力告警。配置发布签名后构建并验证正式 .app，调试 HAP 和未签名包均不提交。[发布流程](https://developer.huawei.com/consumer/cn/app/submit/) |
 | 商店素材 | 首版 PNG 为 1024 × 1024。四张手机竖图为 1080 × 1920 的原型排版稿，含虚构主机和示例数据。旧真机缩略图分辨率不足，部分含电脑名称。最终从隔离测试设备按相同路径取图并复核第三方标识。手机竖图 3–10 张，PNG 每张不超过 5 MB，PNG 图标不超过 3 MB。[素材规范](https://developer.huawei.com/consumer/cn/doc/App/agc-help-app-visual-asset-spec-0000002277607976/) |
 | 实机与审核 | 使用隔离测试电脑，复核首次安装、拒绝与再同意、扫码和手输、断网重连、指令和附件、消息通知、语音拒绝、删除主机、撤回停连及重启。准备无私人数据的审核视频、桌面端兼容版本说明和可用配对路径。完成云测试和隐私自检，按实际结果修改[审核备注](listing.md)。 |
 

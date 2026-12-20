@@ -240,6 +240,37 @@ button:active:not(:disabled) { transform:scale(.98) }
 .v2-host-trigger strong { font-size:17px }
 .v2-host-trigger .is-lg { width:40px; height:40px; border-radius:15px; background:var(--fog); box-shadow:var(--lift) }
 .v2-drawer-top .v2-new { margin-top:18px; height:46px }
+.bots-drawer-link {
+  display:flex; align-items:center; gap:9px; width:100%; min-height:44px; margin-top:7px; padding:0 10px;
+  border:0; border-radius:12px; background:transparent; color:var(--text); text-align:left; font-size:15px;
+}
+.bots-drawer-link:hover,.bots-drawer-link:focus-visible,.bots-row:hover,.bots-row:focus-visible { background:var(--selection) }
+.bots-drawer-link .symbol { color:var(--muted); width:15px; height:15px }
+.bots-sheet { min-height:min(330px, 80%); grid-template-rows:auto minmax(0,1fr) }
+.bots-sheet header:has([data-action=bots-back]) [data-action=bots-back] .symbol { transform:rotate(180deg) }
+.bots-sheet header p { color:var(--muted); font-size:13px }
+.bots-sheet svg { flex:none; width:18px; height:18px }
+.bots-content { overflow:auto; padding:2px; margin:-2px; align-content:start }
+.bots-card { border:1px solid var(--rim); border-radius:18px; background:var(--fog) }
+.bots-row {
+  display:flex; align-items:center; gap:10px; width:100%; min-height:59px; padding:9px 12px;
+  border:0; border-radius:14px; background:transparent; color:var(--text); text-align:left;
+}
+.bots-row+.bots-row { border-top:1px solid var(--divider) }
+.bots-row>.symbol { width:15px; height:15px; color:var(--muted) }
+.bots-label { display:grid; gap:3px; overflow-wrap:anywhere }
+.bots-label strong { font-size:15px; font-weight:600 }
+.bots-label small,.bots-empty { color:var(--muted); font-size:13px }
+.bots-avatar {
+  display:grid; place-items:center; width:34px; height:34px; flex:none; border-radius:11px;
+  background:var(--selection); color:var(--text-secondary); font-size:15px; font-weight:600;
+}
+.bots-history { margin-top:16px }
+.bots-history h3 { margin:0 0 7px 4px; color:var(--muted); font-size:13px; font-weight:500 }
+.bots-empty { padding:12px }
+.bots-state { display:grid; justify-items:center; align-content:center; gap:9px; min-height:180px; text-align:center }
+.bots-state>svg,.bots-state p { color:var(--muted) }
+.bots-state .btn { min-height:44px }
 .v2-drawer .v2-mini,.device-v2 .v2-sheet-close { width:38px; height:38px }
 .v2-entry { font-size:15px; border-radius:15px; min-height:48px }
 .v2-entry[aria-current=true] { background:var(--selection); color:var(--primary) }

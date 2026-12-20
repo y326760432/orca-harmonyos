@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**1.0.1 已审核 · Bots**　[三屏对照](index.html?view=bots) · [审核与验证](#bots)
+
 **通知跳转回归预览**　[三屏对照](index.html?view=notification) · [检查步骤](#通知跳转)
 
 **待审核 · 上架前的隐私与协议**　[三屏对照](index.html?view=privacy) · [首次使用](first-run.html?start=privacy) · [设置与撤回](horca.html?theme=light#settings) · [审核步骤](horca/DESIGN.md#隐私与协议待审核) · [应用市场预览](../appgallery/preview.html)
@@ -13,6 +15,26 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## Bots
+
+打开抽屉，在「新建会话」下点「Bots」。弹层显示当前主机，选中 Bot 后可打开其主会话或历史会话。点击会话进入现有聊天页，回复仍发给主机上的同一条会话。
+
+| 审核场景 | 操作与预期 |
+| --- | --- |
+| [列表和主会话](horca.html?theme=light&start=bots#chat/mac/codex) | 选择「项目审阅」→「主会话」，打开带 Bot 名称的会话。通过聊天页输入框继续对话。 |
+| [历史会话](horca.html?theme=light&start=bot#chat/mac/codex) | 点「核对 HarmonyOS 1.0.1 的改动」，核对原有回复。弹层的返回按钮回到 Bot 列表，关闭弹层回到抽屉。 |
+| 无主会话或历史 | 选择「周报助手」查看无主会话状态，或选择「会议记录」查看无历史会话状态。 |
+| [加载](horca.html?theme=light&start=bots&bots=loading#chat/mac/codex) · [空态](horca.html?theme=light&start=bots&bots=empty#chat/mac/codex) · [主机关闭 Bots](horca.html?theme=light&start=bots&bots=disabled#chat/mac/codex) | 加载结束后显示列表。空态和关闭状态分别指向电脑端创建和启用。 |
+| [读取失败](horca.html?theme=dark&start=bots&bots=error#chat/mac/codex) · [离线](horca.html?theme=dark&start=bots&bots=offline#chat/mac/codex) · [会话列表失败](horca.html?theme=dark&start=bots&bots=chat-error#chat/mac/codex) | 核对错误提示，点「重试」回到相应列表。 |
+| 切换主机 | 关闭弹层，切换到 Windows 主机后打开「Bots」，查看该主机的空态。切回 Mac-Studio 后重新读取。 |
+
+### ArkTS 交付验证
+
+- 需求方已确认 [Bots 原型](index.html?view=bots)。原生入口为「会话抽屉 → Bots → Bot → 主会话或历史会话」。浏览器已核对主会话、历史会话、主机切换、加载、空态和失败重试，以及 320 px 的深色布局。
+- 通过 Mac-Studio 的配对连接调用 `bots.list`、`bots.chats` 和 `agentSession.subscribe`，核对一条主会话及一条不在抽屉的历史会话。两条订阅都返回所选会话的 ID，工作区使用 `folder:<folderWorkspaceId>`。验证期间未向实际 Bot 发送消息。[Orca Mobile 文档](https://orca.dev/docs/mobile) · [Bots 快速入门](https://orca.dev/docs/bots)
+- 用模拟连接执行 ArkTS 的弹层和导航逻辑，核对加载、空态、未启用、离线、失败重试、读取期间切换主机、同名会话，以及切换会话时旧消息的重试。
+- DevEco SDK 已编译 `com.yegeng.horca` 的 `1.0.1`（`1000001`）未签名 HAP。真机已连上，DevEco 自动签名因无法获取团队信息而失败。用已有调试签名将相同源码以旧包名并装，验证了安装和启动。该应用使用独立的配对数据，Bots 真机点按路径尚未核对。随后切回原包名的 `1.0.0`，确认原版中已有主机在线且可见原会话记录。
 
 ## 滑到会话底部
 

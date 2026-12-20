@@ -205,6 +205,7 @@ function init() {
     }
   });
   const start = params.get('start');
+  window.horcaBots.init();
   if (start === 'manual') pair.manual = true;
   if (params.get('review') === 'notification') {
     notificationReview(params.get('delivery'));
@@ -219,12 +220,16 @@ function init() {
     prepareRoute({ page:'chat', hostId:host.id, sessionId:'welcome' });
   }
   if (start === 'chat-history' && route.page === 'chat') viewPositions.set(routePath(), 0);
-  if (['drawer','hosts','create','hidden'].includes(start)) {
+  if (['drawer','hosts','create','hidden','bots','bot'].includes(start)) {
     queueMicrotask(() => {
       actions['v2-open-drawer']();
       if (start === 'hosts') actions['v2-host-picker']();
       if (start === 'create') actions['v2-drawer-new-session']();
       if (start === 'hidden') actions['v2-hidden'](params.get('tab') === 'sessions' ? 'sessions' : 'groups');
+      if (start === 'bots' || start === 'bot') {
+        const hostId = route.hostId || hosts[0]?.id;
+        if (hostId) window.horcaBots.open(hostId, start === 'bot' ? 'project-review' : '');
+      }
     });
   }
 }

@@ -4,6 +4,7 @@ const groups = {
   brand: ['品牌与启动', ['应用图标', 'start=icon'], ['启动页', 'start=launch'], ['首次隐私授权', 'start=privacy']],
   main: ['核心页面', ['空会话', 'start=welcome'], ['配对主机', '#pair'], ['设置', '#settings']],
   manage: ['会话管理', ['会话抽屉', 'start=drawer#chat/mac/codex'], ['选择主机', 'start=hosts#chat/mac/codex'], ['新建会话', 'start=create#chat/mac/codex']],
+  bots: ['Bots', ['抽屉入口', 'start=drawer#chat/mac/codex'], ['Bot 列表', 'start=bots#chat/mac/codex'], ['Bot 会话', 'start=bot#chat/mac/codex']],
   hidden: ['隐藏与恢复', ['抽屉入口', 'start=drawer&hidden=demo#chat/mac/chinese-greeting'], ['隐藏的分组', 'start=hidden&hidden=demo#chat/mac/chinese-greeting'], ['隐藏的会话', 'start=hidden&hidden=demo&tab=sessions#chat/mac/chinese-greeting']],
   notification: ['通知跳转', ['后台点开通知', 'review=notification#chat/mac/terminal'], ['冷启动定位', 'review=notification&delivery=cold#chat/mac/terminal'], ['连接失败与重试', 'review=notification&delivery=offline#chat/mac/terminal']],
   chat: ['对话详情', ['会话内容', '#chat/mac/codex'], ['执行中', '#chat/mac/running'], ['文件预览', '#preview/mac/codex/readme']],

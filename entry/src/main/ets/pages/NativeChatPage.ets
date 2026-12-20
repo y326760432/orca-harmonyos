@@ -45,6 +45,7 @@ import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
 import { V2HiddenItemsSheet } from '../components/V2HiddenItemsSheet';
+import { V2BotsSheet } from '../components/V2BotsSheet';
 import { HOrcaAction, HOrcaHero } from '../components/HOrcaControls';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
@@ -175,6 +176,7 @@ struct NativeChatPage {
   @State hostPendingDelete: PairedHostRecord | null = null;
   @State showAddProjectSheet: boolean = false;
   @State showHiddenItemsSheet: boolean = false;
+  @State showBotsSheet: boolean = false;
   @State hiddenItemKind: 'group' | 'session' = 'group';
   @State hiddenItemsPhase: 'loading' | 'ready' | 'error' = 'loading';
   @State hiddenItemsNotice: string = '';
@@ -348,6 +350,7 @@ struct NativeChatPage {
     this.v2HostLoadToken += 1;
     this.v2HostConnectionInFlight = false;
     this.showNewSessionSheet = false;
+    this.showBotsSheet = false;
     this.stopHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession('');
     VoiceInputService.getInstance().shutdown();
@@ -553,6 +556,7 @@ struct NativeChatPage {
     this.showTaskSettingsSheet = false;
     this.showNewSessionSheet = false;
     this.showHostPickerSheet = false;
+    this.showBotsSheet = false;
     if (hasExplicitSession) {
       this.openFromExplicitRouteParams(params);
     } else {
@@ -610,6 +614,10 @@ struct NativeChatPage {
     }
     if (this.showHiddenItemsSheet) {
       this.showHiddenItemsSheet = false;
+      return true;
+    }
+    if (this.showBotsSheet) {
+      this.showBotsSheet = false;
       return true;
     }
     if (this.showTaskSettingsSheet) {
@@ -980,7 +988,7 @@ struct NativeChatPage {
     this.selectAndConnectHost(targetHost.id, false);
   }
 
-  private openFromExplicitRouteParams(params: NativeChatRouteParams): void {
+  private openFromExplicitRouteParams(params: NativeChatRouteParams, allowTitleFallback: boolean = true): void {
     const sameHostConnected =
       this.hostId === params.hostId &&
       this.rpcClient !== null &&
@@ -1004,7 +1012,7 @@ struct NativeChatPage {
     const matched = this.findSessionInLoadedGroups(
       params.sessionId || '',
       params.terminalHandle || '',
-      params.title || '',
+      allowTitleFallback ? params.title || '' : '',
       params.worktreeId || ''
     );
 
@@ -1269,6 +1277,7 @@ struct NativeChatPage {
     const remembered = preserveDraft || preferredTitleHint.length > 0 ? null : drawerStore.getLastOpenedSession(targetHostId);
     this.showNewSessionSheet = false;
     this.showHiddenItemsSheet = false;
+    this.showBotsSheet = false;
     this.showHideGroupModal = false;
     this.modelOptionsRequest += 1;
     this.loadingModels = false;
@@ -2733,6 +2742,7 @@ struct NativeChatPage {
     this.showToast(`已移除主机「${target.name}」`);
     if (this.v2Hosts.length === 0) {
       this.showHostPickerSheet = false;
+      this.showBotsSheet = false;
       this.hostManageMode = false;
       this.closeDrawerAnimated(true);
       this.hostId = '';
@@ -4636,9 +4646,14 @@ struct NativeChatPage {
     uploaded: UploadedFileResult[],
     _chips: ChatAttachmentChip[]
   ): Promise<boolean> {
-    if (!this.rpcClient) {
+    const rpc = this.rpcClient;
+    if (!rpc) {
       return false;
     }
+    const sessionId = this.sessionId;
+    const generation = this.chatSendGeneration;
+    const stillActive = (): boolean =>
+      this.chatSendGeneration === generation && this.rpcClient === rpc && this.sessionId === sessionId;
 
     let targetSelection: AgentTargetSelection | undefined = undefined;
     const switchTarget = !this.isDraftSession ? this.pendingSwitchAgent.trim() : '';
@@ -4654,25 +4669,31 @@ struct NativeChatPage {
     }
 
     let sendRes = await OrcaNativeService.sendAgentMessage(
-      this.rpcClient,
-      this.sessionId,
+      rpc,
+      sessionId,
       this.currentFence,
       text,
       uploaded,
       targetSelection
     );
+    if (!stillActive()) {
+      return false;
+    }
 
     // Retry once if desktop host reported a newer runtime fence
     if (!sendRes.ok && sendRes.fence !== null && sendRes.fence !== this.currentFence) {
       this.currentFence = sendRes.fence;
       sendRes = await OrcaNativeService.sendAgentMessage(
-        this.rpcClient,
-        this.sessionId,
+        rpc,
+        sessionId,
         this.currentFence,
         text,
         uploaded,
         targetSelection
       );
+      if (!stillActive()) {
+        return false;
+      }
     }
 
     if (!sendRes.ok) {
@@ -4686,10 +4707,10 @@ struct NativeChatPage {
       this.sessionCommittedAgent = targetSelection.agent;
       this.agentName = targetSelection.agent;
       this.pendingSwitchAgent = '';
-      this.updateLocalSessionAgentInGroups(this.sessionId, targetSelection.agent);
+      this.updateLocalSessionAgentInGroups(sessionId, targetSelection.agent);
     }
     this.setSessionWorking(true, false, false);
-    HostSessionManager.getInstance().markSessionWorking(this.sessionId);
+    HostSessionManager.getInstance().markSessionWorking(sessionId);
     return sendRes.queued;
   }
 
@@ -7239,6 +7260,25 @@ struct NativeChatPage {
         .onClick(() => {
           this.openNewSessionSheet();
         })
+
+        if (this.hostId.length > 0) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.robot')).fontSize(17).fontColor([this.theme().textSecondary])
+              Text('Bots').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme().textPrimary)
+                .layoutWeight(1)
+              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.theme().textMuted])
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .height(44)
+          .padding({ left: 10, right: 10 })
+          .backgroundColor(Color.Transparent)
+          .borderRadius(12)
+          .accessibilityText('Bots')
+          .onClick(() => { this.showBotsSheet = true; })
+        }
       }
     }
     .width('100%')
@@ -7536,7 +7576,8 @@ struct NativeChatPage {
         .title(
           {
             builder: this.buildDrawerTopBar(),
-            height: this.v2Hosts.length > 0 ? this.statusBarHeightVp + 116 : this.statusBarHeightVp + 66
+            height: this.statusBarHeightVp +
+              (this.v2Hosts.length > 0 ? (this.hostId.length > 0 ? 170 : 116) : 66)
           },
           {
             barStyle: BarStyle.STANDARD,
@@ -9322,6 +9363,45 @@ struct NativeChatPage {
     })
   }
 
+  private async connectBotsHost(hostId: string): Promise<OrcaRpcClient> {
+    if (!this.showBotsSheet || !hostId || hostId !== this.hostId) {
+      throw new Error('当前主机已切换');
+    }
+    const bundle = await HostSessionManager.getInstance().ensureConnected(hostId);
+    if (!this.showBotsSheet || hostId !== this.hostId) {
+      throw new Error('当前主机已切换');
+    }
+    if (this.rpcClient !== bundle.rpc) {
+      await this.initSession(true);
+    }
+    if (!this.showBotsSheet || hostId !== this.hostId) {
+      throw new Error('当前主机已切换');
+    }
+    return bundle.rpc;
+  }
+
+  private openBotChat(params: NativeChatRouteParams): void {
+    if (!this.showBotsSheet || params.hostId !== this.hostId || !params.sessionId) {
+      return;
+    }
+    this.showBotsSheet = false;
+    this.closeDrawerAnimated(true);
+    this.openFromExplicitRouteParams(params, false);
+  }
+
+  @Builder
+  private buildBotsSheet() {
+    V2BotsSheet({
+      colorScheme: this.colorScheme,
+      navBarHeightVp: this.navBarHeightVp,
+      hostId: this.hostId,
+      hostName: this.v2HostName,
+      connectHost: (hostId: string) => this.connectBotsHost(hostId),
+      onOpenChat: (params: NativeChatRouteParams) => this.openBotChat(params),
+      onClose: () => { this.showBotsSheet = false; }
+    })
+  }
+
   @Builder
   private buildAddProjectSheetContent() {
     V2AddProjectSheet({
@@ -10122,6 +10202,17 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showHiddenItemsSheet, this.buildHiddenItemsSheet(), {
           height: 382,
+          dragBar: false,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showBotsSheet, this.buildBotsSheet(), {
+          height: 372,
           dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,

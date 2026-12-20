@@ -385,7 +385,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
         ${hostStatusIcon(drawerHostState, 'is-lg')}<span class="grow"><strong class="ellipsis">${escapeHtml(host?.name || '选择主机')}</strong>
         <span class="v2-host-caption">${host ? online ? (host.relay ? 'Cloud Relay · 在线' : '局域网 · 在线') : workspace?.phase === 'loading' ? '连接中…' : '离线' : '未配对'}</span></span>${icon('chevron')}</button>
       <button class="v2-mini" type="button" data-action="settings" aria-label="设置">${icon('settings')}</button>
-      </div><button class="v2-new" type="button" data-action="v2-drawer-new-session" aria-haspopup="dialog" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button></header>
+      </div><button class="v2-new" type="button" data-action="v2-drawer-new-session" aria-haspopup="dialog" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button>
+      ${host && window.horcaBots ? window.horcaBots.drawerButton(host.id) : ''}</header>
       <div class="v2-drawer-scroll scroll">${workspace ? online ? `
       <section class="v2-drawer-section" aria-label="最近会话"><div class="v2-section-head">${sectionToggle('recent', '最近', state.recent)}</div>
       ${state.recent ? `${entries.slice(0, state.more ? entries.length : 5).map(([id, session]) => sessionRow(id, session)).join('') || '<p class="v2-empty-note">暂无会话</p>'}
