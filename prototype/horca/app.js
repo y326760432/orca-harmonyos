@@ -211,6 +211,10 @@ function init() {
     notificationReview(params.get('delivery'));
     return;
   }
+  if (params.get('review') === 'bot-side') {
+    window.horcaBots.previewSideChat();
+    return;
+  }
   if (location.hash === '#chat/mac/welcome' || (!location.hash && (start === 'welcome' || !params.has('scenario')))) {
     const host = hosts[0];
     if (!host || getWorkspace(host.id).phase !== 'ready') return;
@@ -220,16 +224,13 @@ function init() {
     prepareRoute({ page:'chat', hostId:host.id, sessionId:'welcome' });
   }
   if (start === 'chat-history' && route.page === 'chat') viewPositions.set(routePath(), 0);
-  if (['drawer','hosts','create','hidden','bots','bot'].includes(start)) {
+  if (['drawer','hosts','create','hidden','bots'].includes(start)) {
     queueMicrotask(() => {
       actions['v2-open-drawer']();
       if (start === 'hosts') actions['v2-host-picker']();
       if (start === 'create') actions['v2-drawer-new-session']();
       if (start === 'hidden') actions['v2-hidden'](params.get('tab') === 'sessions' ? 'sessions' : 'groups');
-      if (start === 'bots' || start === 'bot') {
-        const hostId = route.hostId || hosts[0]?.id;
-        if (hostId) window.horcaBots.open(hostId, start === 'bot' ? 'project-review' : '');
-      }
+      if (start === 'bots') document.querySelector('#v2-drawer [data-action="bots-toggle"]')?.click();
     });
   }
 }

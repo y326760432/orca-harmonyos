@@ -8,18 +8,11 @@ export interface OrcaBot {
   homeAgent: string;
   homeSessionId: string;
   folderWorkspaceId: string;
-  paused: boolean;
 }
 
 export interface OrcaBotsCatalog {
   enabled: boolean;
   bots: OrcaBot[];
-}
-
-export interface OrcaBotChat {
-  sessionId: string;
-  title: string;
-  lastActivityAt: number;
 }
 
 function asRecord(value: Object | undefined): Record<string, Object> | null {
@@ -37,11 +30,12 @@ export class OrcaBotsService {
       throw new Error(response.error?.message || '无法读取 Bots');
     }
     const result = asRecord(response.result);
-    if (result?.['botsEnabled'] === false) {
-      return { enabled: false, bots: [] };
-    }
+    const enabled = result?.['botsEnabled'] !== false;
     const rows = result?.['bots'];
     if (!Array.isArray(rows)) {
+      if (!enabled) {
+        return { enabled: false, bots: [] };
+      }
       throw new Error('主机返回的 Bots 列表无效');
     }
     const bots: OrcaBot[] = [];
@@ -63,62 +57,59 @@ export class OrcaBotsService {
         agent: readText(bot['agent']),
         homeAgent: readText(bot['chatAgent']),
         homeSessionId: readText(bot['chatSessionId']),
-        folderWorkspaceId: readText(bot['folderWorkspaceId']),
-        paused: bot['paused'] === true
+        folderWorkspaceId: readText(bot['folderWorkspaceId'])
       });
     }
-    return { enabled: true, bots };
+    return { enabled, bots };
   }
 
-  static async listChats(rpc: OrcaRpcClient, botId: string): Promise<OrcaBotChat[]> {
-    const response = await rpc.sendRequest('bots.chats', { 'botId': botId } as Record<string, Object>);
-    if (!response.ok) {
-      throw new Error(response.error?.message || '无法读取 Bot 会话');
-    }
-    const rows = asRecord(response.result)?.['chats'];
-    if (!Array.isArray(rows)) {
-      throw new Error('主机返回的 Bot 会话列表无效');
-    }
-    const chats: OrcaBotChat[] = [];
-    const seen = new Set<string>();
-    for (const row of rows as Object[]) {
-      const chat = asRecord(row);
-      if (!chat || chat['closed'] === true) {
-        continue;
-      }
-      const rawId = readText(chat['id']);
-      const sessionId = rawId.startsWith('chat:') ? rawId.slice('chat:'.length) : rawId;
-      if (!sessionId || seen.has(sessionId)) {
-        continue;
-      }
-      seen.add(sessionId);
-      const lastActivityAt = chat['lastActivityAt'];
-      chats.push({
-        sessionId,
-        title: readText(chat['title']) || 'Bot 会话',
-        lastActivityAt: typeof lastActivityAt === 'number' && Number.isFinite(lastActivityAt) ? lastActivityAt : 0
-      });
-    }
-    return chats.sort((a: OrcaBotChat, b: OrcaBotChat) => b.lastActivityAt - a.lastActivityAt);
-  }
-
-  static chatRoute(hostId: string, bot: OrcaBot, chat: OrcaBotChat): NativeChatRouteParams {
-    const folderId = bot.folderWorkspaceId;
-    const worktreeId = !folderId || folderId.startsWith('folder:') ? folderId : `folder:${folderId}`;
-    const isHome = chat.sessionId === bot.homeSessionId;
+  static homeChatRoute(hostId: string, bot: OrcaBot): NativeChatRouteParams {
+    const worktreeId = OrcaBotsService.workspaceKey(bot);
     return {
       hostId,
       kind: 'agent-chat',
-      title: chat.title,
+      title: bot.name,
       worktreeId,
       worktreeSelector: worktreeId,
       worktreeName: bot.name,
       worktreePath: '',
       repoName: '',
-      sessionId: chat.sessionId,
+      sessionId: bot.homeSessionId,
       terminalHandle: '',
-      tabId: `agent-session:${chat.sessionId}`,
-      agent: isHome && bot.homeAgent ? bot.homeAgent : bot.agent
+      tabId: `agent-session:${bot.homeSessionId}`,
+      agent: bot.homeAgent || bot.agent,
+      botHomeSession: true,
+      botId: bot.id,
+      botName: bot.name
     };
+  }
+
+  static workspaceKey(bot: OrcaBot): string {
+    const folderId = bot.folderWorkspaceId;
+    return !folderId || folderId.startsWith('folder:') ? folderId : `folder:${folderId}`;
+  }
+
+  static async readChatTitle(rpc: OrcaRpcClient, botId: string, sessionId: string,
+    requireResponse: boolean = false): Promise<string | null> {
+    const response = await rpc.sendRequest('bots.chats', {
+      'botId': botId,
+      'all': true
+    } as Record<string, Object>);
+    if (!response.ok && requireResponse) {
+      throw new Error(response.error?.message || '无法读取 Bot 会话');
+    }
+    const rows = response.ok ? asRecord(response.result)?.['chats'] : undefined;
+    if (!Array.isArray(rows) && requireResponse) {
+      throw new Error('主机返回的 Bot 会话列表无效');
+    }
+    if (Array.isArray(rows)) {
+      for (const row of rows as Object[]) {
+        const chat = asRecord(row);
+        if (chat && (chat['id'] === `chat:${sessionId}` || chat['id'] === sessionId)) {
+          return readText(chat['title']);
+        }
+      }
+    }
+    return null;
   }
 }

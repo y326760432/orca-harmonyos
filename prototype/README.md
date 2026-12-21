@@ -1,6 +1,8 @@
 # HOrca · HarmonyOS 静态交互原型
 
-**1.0.1 已审核 · Bots**　[三屏对照](index.html?view=bots) · [审核与验证](#bots)
+**已审核 · 聊天任务链接**　[交互原型](item-link.html) · [审核步骤](#聊天任务链接)
+
+**待审核 · Bots 标题栏 v3**　[三屏对照](index.html?view=bots) · [审核步骤](#bots)
 
 **通知跳转回归预览**　[三屏对照](index.html?view=notification) · [检查步骤](#通知跳转)
 
@@ -18,23 +20,34 @@
 
 ## Bots
 
-打开抽屉，在「新建会话」下点「Bots」。弹层显示当前主机，选中 Bot 后可打开其主会话或历史会话。点击会话进入现有聊天页，回复仍发给主机上的同一条会话。
+打开抽屉，在「新建会话」下点「Bots」。子项在同一滚动区内缩进显示，再点「Bots」可收起。点任一有主会话的 Bot，抽屉收起并进入该主机上的对应主会话。
 
 | 审核场景 | 操作与预期 |
 | --- | --- |
-| [列表和主会话](horca.html?theme=light&start=bots#chat/mac/codex) | 选择「项目审阅」→「主会话」，打开带 Bot 名称的会话。通过聊天页输入框继续对话。 |
-| [历史会话](horca.html?theme=light&start=bot#chat/mac/codex) | 点「核对 HarmonyOS 1.0.1 的改动」，核对原有回复。弹层的返回按钮回到 Bot 列表，关闭弹层回到抽屉。 |
-| 无主会话或历史 | 选择「周报助手」查看无主会话状态，或选择「会议记录」查看无历史会话状态。 |
-| [加载](horca.html?theme=light&start=bots&bots=loading#chat/mac/codex) · [空态](horca.html?theme=light&start=bots&bots=empty#chat/mac/codex) · [主机关闭 Bots](horca.html?theme=light&start=bots&bots=disabled#chat/mac/codex) | 加载结束后显示列表。空态和关闭状态分别指向电脑端创建和启用。 |
-| [读取失败](horca.html?theme=dark&start=bots&bots=error#chat/mac/codex) · [离线](horca.html?theme=dark&start=bots&bots=offline#chat/mac/codex) · [会话列表失败](horca.html?theme=dark&start=bots&bots=chat-error#chat/mac/codex) | 核对错误提示，点「重试」回到相应列表。 |
-| 切换主机 | 关闭弹层，切换到 Windows 主机后打开「Bots」，查看该主机的空态。切回 Mac-Studio 后重新读取。 |
+| [默认收起](horca.html?theme=light&start=drawer#chat/mac/codex) · [展开](horca.html?theme=light&start=bots#chat/mac/codex) | 展开后点「项目审阅」，一步进入主会话。重新打开抽屉，核对高亮的 Bot 及折叠动作。 |
+| 主会话与普通会话的新增入口 | 「项目审阅」主会话的右上角隐藏新增按钮，抽屉内的「新建会话」仍可用。通过抽屉切回「核对文件预览交互」，点右上角新增按钮，核对草稿属于 `orca-harmonyos`。 |
+| Bot 标题栏 | 点「项目审阅」，第一行是 Bot 名称，第二行显示主机状态、主机名称和「主聊天」。切回普通会话时，第二行右侧显示所属分组。[独立聊天示例](horca.html?review=bot-side#chat/mac/codex)用第二行显示实际会话名。 |
+| 暂无主会话 | 「周报助手」显示行内提示，点按时留在抽屉。 |
+| 切换主机 | 展开时点抽屉顶部的主机名，切到 DESKTOP-ORCA，只显示该主机的「构建助手」和「项目审阅」。点击同名的「项目审阅」，核对不同的主会话。 |
+| [加载](horca.html?theme=light&start=bots&bots=loading#chat/mac/codex) · [空态](horca.html?theme=light&start=bots&bots=empty#chat/mac/codex) · [未启用](horca.html?theme=light&start=bots&bots=disabled#chat/mac/codex) | 加载结束后显示列表。另两个场景在树内显示状态，可点「刷新」。 |
+| [读取失败](horca.html?theme=dark&start=bots&bots=error#chat/mac/codex) · [离线](horca.html?theme=dark&start=bots&bots=offline#chat/mac/codex) | 树内显示提示，点「重试」恢复示例列表。 |
+| [长列表](horca.html?theme=dark&start=bots&bots=long#chat/mac/codex) | 在同一个抽屉滚动区滑到「项目助手 24」，点击进入其主会话。 |
 
-### ArkTS 交付验证
+### 1.0.1 弹层版历史验证
 
-- 需求方已确认 [Bots 原型](index.html?view=bots)。原生入口为「会话抽屉 → Bots → Bot → 主会话或历史会话」。浏览器已核对主会话、历史会话、主机切换、加载、空态和失败重试，以及 320 px 的深色布局。
+- 需求方已确认当时的 Bots 弹层原型。原生入口为「会话抽屉 → Bots → Bot → 主会话或历史会话」。浏览器已核对主会话、历史会话、主机切换、加载、空态和失败重试，以及 320 px 的深色布局。
 - 通过 Mac-Studio 的配对连接调用 `bots.list`、`bots.chats` 和 `agentSession.subscribe`，核对一条主会话及一条不在抽屉的历史会话。两条订阅都返回所选会话的 ID，工作区使用 `folder:<folderWorkspaceId>`。验证期间未向实际 Bot 发送消息。[Orca Mobile 文档](https://orca.dev/docs/mobile) · [Bots 快速入门](https://orca.dev/docs/bots)
 - 用模拟连接执行 ArkTS 的弹层和导航逻辑，核对加载、空态、未启用、离线、失败重试、读取期间切换主机、同名会话，以及切换会话时旧消息的重试。
 - DevEco SDK 已编译 `com.yegeng.horca` 的 `1.0.1`（`1000001`）未签名 HAP。真机已连上，DevEco 自动签名因无法获取团队信息而失败。用已有调试签名将相同源码以旧包名并装，验证了安装和启动。该应用使用独立的配对数据，Bots 真机点按路径尚未核对。随后切回原包名的 `1.0.0`，确认原版中已有主机在线且可见原会话记录。
+
+## 聊天任务链接
+
+打开[交互原型](item-link.html)，用页顶「原型场景」切换样例。点击会话中的「审核卡片验收进度」，在详情中核对编号、Bot、主机、标题、状态和说明。点左上角返回，或用浏览器后退回到同一条消息。
+
+- 「进行中的任务」和「任务没有说明」分别检查任务内容与说明空态。
+- 「加载后显示任务」「读取失败后重试」和「主机离线」检查反馈及恢复。
+- 「当前 Bot 无法查看此任务」「旧宿主」和「普通会话」检查桌面查看提示及返回路径。
+- 任务详情只读。原型使用示例数据，页顶的场景选择器仅用于审核。
 
 ## 滑到会话底部
 

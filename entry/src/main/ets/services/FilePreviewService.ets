@@ -1,5 +1,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
+import { fromBase64, utf8Decode } from '../transport/crypto/CryptoPrimitives';
+import { OrcaBotReviewService } from './OrcaBotReviewService';
 
 export type FilePreviewKind = 'markdown' | 'html' | 'code' | 'web' | 'image';
 
@@ -118,6 +120,56 @@ function safeDecodeUri(raw: string): string {
 }
 
 export class FilePreviewService {
+  static async loadReviewHtml(rpc: OrcaRpcClient, worktree: string, path: string): Promise<LoadedPreviewFile> {
+    if (!OrcaBotReviewService.isPreviewPath(path)) {
+      throw new Error('该链接不是可预览的审核附件');
+    }
+    if (!OrcaBotReviewService.isStoredAttachment(path)) {
+      const result = await FilePreviewService.readViaWorktreeFile(rpc, worktree, path.replace(/\\/g, '/'));
+      if (result && result.ok && !result.truncated) {
+        return result;
+      }
+      throw new Error('无法完整读取 Bot 工作区中的审核原型');
+    }
+
+    let buffer = new Uint8Array(0);
+    let offset = 0;
+    let snapshot = '';
+    while (true) {
+      const request: Record<string, Object> = { 'path': path, 'offset': offset, 'length': 131072 };
+      if (snapshot) {
+        request['expectedSnapshot'] = snapshot;
+      }
+      const response = await rpc.sendRequest('agentSessionAttachment.readTextChunk', request, 20000);
+      const result = response.ok ? asRecord(response.result) : null;
+      const size = getNum(result, 'size', -1);
+      const count = getNum(result, 'bytesRead', -1);
+      const returnedSnapshot = getStr(result, 'snapshot');
+      if (size < 0 || size > 4194304 || count < 0 || count > 131072 || offset + count > size ||
+        !returnedSnapshot || (snapshot && (snapshot !== returnedSnapshot || buffer.length !== size))) {
+        throw new Error('无法完整读取审核附件，或文件已改变');
+      }
+      if (!snapshot) {
+        snapshot = returnedSnapshot;
+        buffer = new Uint8Array(size);
+      }
+      const chunk = fromBase64(getStr(result, 'contentBase64'));
+      if (chunk.length !== count) {
+        throw new Error('主机返回的审核附件不完整');
+      }
+      buffer.set(chunk, offset);
+      offset += count;
+      if (getBool(result, 'eof', false) && offset === size) {
+        return {
+          ok: true, content: utf8Decode(buffer), resolvedPath: path, truncated: false, byteLength: size,
+          errorMessage: ''
+        };
+      }
+      if (!count || offset >= size) {
+        throw new Error('主机返回的审核附件不完整');
+      }
+    }
+  }
   static normalizeSlashes(p: string): string {
     return p.replace(/\\/g, '/');
   }

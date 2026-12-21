@@ -88,7 +88,7 @@ interface RaceAttempt {
   ws: webSocket.WebSocket;
   e2ee: E2EEv2ClientSession;
   relayOuterReady: boolean;
-  usedDeviceKeyAuth: boolean;
+  authenticatedDeviceToken: string;
   settled: boolean;
   timerId: number;
 }
@@ -117,7 +117,8 @@ export class OrcaRpcClient {
   private lastConnectedAt: number | null = null;
   private lastInboundAt: number | null = null;
   private consecutiveDecryptFailures: number = 0;
-  private usedDeviceKeyAuth: boolean = false;
+  // Keep the token used to authenticate this socket while a newly paired credential is saved.
+  private authenticatedDeviceToken: string = '';
   private handshakeTimerId: number = -1;
   private reconnectTimerId: number = -1;
   private livenessTimerId: number = -1;
@@ -321,6 +322,7 @@ export class OrcaRpcClient {
 
     const myGen = this.generation;
     return new Promise<void>((resolve, reject) => {
+      this.connectPromiseReject = reject;
       let raceDone = false;
       let directStarted = false;
       let relayStarted = false;
@@ -334,6 +336,7 @@ export class OrcaRpcClient {
           return;
         }
         raceDone = true;
+        this.connectPromiseReject = null;
         this.clearRaceHeadstartTimer();
         // Close all losing attempts
         for (let i = 0; i < this.activeRaceAttempts.length; i++) {
@@ -354,7 +357,7 @@ export class OrcaRpcClient {
         this.e2ee = winner.e2ee;
         this.activeTransport = winner.mode;
         this.relayOuterReady = true;
-        this.usedDeviceKeyAuth = winner.usedDeviceKeyAuth;
+        this.authenticatedDeviceToken = winner.authenticatedDeviceToken;
         this.lastConnectedAt = Date.now();
         this.lastInboundAt = Date.now();
         this.reconnectAttempt = 0;
@@ -369,6 +372,7 @@ export class OrcaRpcClient {
           return;
         }
         raceDone = true;
+        this.connectPromiseReject = null;
         this.cancelAllRaceAttempts();
         if (isAuthFail) {
           this.setState('auth-failed');
@@ -386,6 +390,7 @@ export class OrcaRpcClient {
         this.disposeRaceAttempt(att);
         lastError = err;
         if (isAuthFail) {
+          this.log(`E2EE v2 authentication failed via ${att.mode}`);
           finishAllFailed(err, true);
           return;
         }
@@ -412,7 +417,6 @@ export class OrcaRpcClient {
         const transcriptHashB64 = att.e2ee.getTranscriptHashB64();
         let authPayload: Record<string, Object>;
         if (this.host.deviceId && this.host.deviceSecretKeyB64) {
-          att.usedDeviceKeyAuth = true;
           const proofB64 = signDeviceProof('auth', transcriptHash, this.host.deviceSecretKeyB64);
           authPayload = {
             'type': 'e2ee_auth',
@@ -423,14 +427,17 @@ export class OrcaRpcClient {
             'clientCapabilities': CLIENT_CAPABILITIES
           };
         } else {
-          att.usedDeviceKeyAuth = false;
+          att.authenticatedDeviceToken = this.host.deviceToken;
           authPayload = {
             'type': 'e2ee_auth',
             'v': 2,
             'transcriptHashB64': transcriptHashB64,
-            'deviceToken': this.host.deviceToken,
-            'clientCapabilities': CLIENT_CAPABILITIES
+            'deviceToken': att.authenticatedDeviceToken
           };
+          // Relay accepts capability negotiation for device keys, but not mobile pairing tickets.
+          if (att.mode === 'direct') {
+            authPayload['clientCapabilities'] = CLIENT_CAPABILITIES;
+          }
         }
         return att.e2ee.sealText(JSON.stringify(authPayload));
       };
@@ -459,7 +466,7 @@ export class OrcaRpcClient {
           ws: sock,
           e2ee,
           relayOuterReady: mode === 'direct',
-          usedDeviceKeyAuth: false,
+          authenticatedDeviceToken: '',
           settled: false,
           timerId: -1
         };
@@ -807,8 +814,9 @@ export class OrcaRpcClient {
 
   private closeSocketOnly(): void {
     this.cancelAllRaceAttempts();
-    this.clearHandshakeTimer();
+    this.failConnect(new Error('Disconnected'));
     this.clearLivenessTimer();
+    this.authenticatedDeviceToken = '';
     this.sendQueue = [];
     this.isSending = false;
     if (this.ws) {
@@ -991,7 +999,7 @@ export class OrcaRpcClient {
     let authPayload: Record<string, Object>;
 
     if (this.host.deviceId && this.host.deviceSecretKeyB64) {
-      this.usedDeviceKeyAuth = true;
+      this.authenticatedDeviceToken = '';
       const proofB64 = signDeviceProof('auth', transcriptHash, this.host.deviceSecretKeyB64);
       authPayload = {
         'type': 'e2ee_auth',
@@ -1002,14 +1010,16 @@ export class OrcaRpcClient {
         'clientCapabilities': CLIENT_CAPABILITIES
       };
     } else {
-      this.usedDeviceKeyAuth = false;
+      this.authenticatedDeviceToken = this.host.deviceToken;
       authPayload = {
         'type': 'e2ee_auth',
         'v': 2,
         'transcriptHashB64': transcriptHashB64,
-        'deviceToken': this.host.deviceToken,
-        'clientCapabilities': CLIENT_CAPABILITIES
+        'deviceToken': this.authenticatedDeviceToken
       };
+      if (this.activeTransport === 'direct') {
+        authPayload['clientCapabilities'] = CLIENT_CAPABILITIES;
+      }
     }
 
     const sealed = this.e2ee.sealText(JSON.stringify(authPayload));
@@ -1373,8 +1383,8 @@ export class OrcaRpcClient {
       }
     }
     body['id'] = id;
-    if (!this.usedDeviceKeyAuth) {
-      body['deviceToken'] = this.host.deviceToken;
+    if (this.authenticatedDeviceToken.length > 0) {
+      body['deviceToken'] = this.authenticatedDeviceToken;
     }
     body['method'] = method;
     if (params !== undefined && params !== null) {
@@ -1421,8 +1431,8 @@ export class OrcaRpcClient {
       }
     }
     body['id'] = id;
-    if (!this.usedDeviceKeyAuth) {
-      body['deviceToken'] = this.host.deviceToken;
+    if (this.authenticatedDeviceToken.length > 0) {
+      body['deviceToken'] = this.authenticatedDeviceToken;
     }
     body['method'] = method;
     if (params !== undefined) {

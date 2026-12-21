@@ -22,6 +22,10 @@ import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 
 const PREVIEW_VIRTUAL_ORIGIN = 'https://orca-preview.local';
+const REVIEW_VIRTUAL_ORIGIN = 'https://horca-review.invalid';
+const REVIEW_PREVIEW_POLICY = "sandbox allow-scripts allow-same-origin; default-src 'none'; " +
+  "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
+  "media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 interface CodeLineItem {
   num: number;
@@ -45,6 +49,7 @@ struct FilePreviewPage {
   @State subtitle: string = '';
   @State previewKind: FilePreviewKind = 'code';
   @State isTablePreview: boolean = false;
+  @State isolatedReview: boolean = false;
   @State extension: string = '';
   @State startLine: number = 0;
   @State endLine: number = 0;
@@ -86,6 +91,7 @@ struct FilePreviewPage {
     this.worktreeSelector = params.worktreeSelector || '';
     this.worktreePath = params.worktreePath || '';
     this.sessionId = params.sessionId || '';
+    this.isolatedReview = params.isolatedReview === true;
 
     if (typeof params.tableMarkdown === 'string') {
       this.isTablePreview = true;
@@ -112,6 +118,11 @@ struct FilePreviewPage {
     this.endLine = parsed.endLine;
     this.subtitle = parsed.relativePath.length > 0 ? parsed.relativePath : parsed.hostPath;
 
+    if (this.isolatedReview && parsed.previewKind !== 'html') {
+      this.phase = 'error';
+      this.errorMessage = '只支持本地 HTML 审核原型';
+      return;
+    }
     if (!parsed.supported) {
       this.phase = 'error';
       this.errorMessage = '暂不支持预览该类型文件';
@@ -237,7 +248,7 @@ struct FilePreviewPage {
       .split('/')
       .map((seg: string) => encodeURIComponent(seg))
       .join('/');
-    return `${PREVIEW_VIRTUAL_ORIGIN}/${encoded}`;
+    return `${this.isolatedReview ? REVIEW_VIRTUAL_ORIGIN : PREVIEW_VIRTUAL_ORIGIN}/${encoded}`;
   }
 
   private buildWebTextResponse(statusCode: number, reason: string, mimeType: string, text: string): WebResourceResponse {
@@ -246,9 +257,15 @@ struct FilePreviewPage {
     resp.setReasonMessage(reason);
     resp.setResponseMimeType(mimeType);
     resp.setResponseEncoding('utf-8');
-    resp.setResponseHeader([
-      { headerKey: 'Cache-Control', headerValue: 'no-store' }
-    ]);
+    if (this.isolatedReview) {
+      resp.setResponseHeader([
+        { headerKey: 'Cache-Control', headerValue: 'no-store' },
+        { headerKey: 'Content-Security-Policy', headerValue: REVIEW_PREVIEW_POLICY },
+        { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' }
+      ]);
+    } else {
+      resp.setResponseHeader([{ headerKey: 'Cache-Control', headerValue: 'no-store' }]);
+    }
     const bytes = utf8Encode(text);
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     resp.setResponseData(buf);
@@ -261,6 +278,11 @@ struct FilePreviewPage {
       return null;
     }
     const url = request.getRequestUrl();
+    if (this.isolatedReview) {
+      return url.split('#')[0] === this.webEntryUrl
+        ? this.buildWebTextResponse(200, 'OK', 'text/html', this.prepareHtmlForMobile(this.fileContent))
+        : this.buildWebTextResponse(403, 'Forbidden', 'text/plain', 'Forbidden');
+    }
     const prefix = `${PREVIEW_VIRTUAL_ORIGIN}/`;
     if (!url.startsWith(prefix)) {
       return null;
@@ -322,18 +344,23 @@ struct FilePreviewPage {
         throw new Error('缺少主机连接信息');
       }
       let rpc = HostSessionManager.getInstance().getActiveRpc(this.hostId);
+      if (this.isolatedReview && (!rpc || rpc.getSnapshot().state !== 'connected')) {
+        throw new Error('审核原型所在主机已离线，请回到会话重试');
+      }
       if (!rpc || rpc.getSnapshot().state !== 'connected') {
         const bundle = await HostSessionManager.getInstance().ensureConnected(this.hostId);
         rpc = bundle.rpc;
       }
 
-      const res = await FilePreviewService.loadRemoteFileContent(
-        rpc,
-        this.worktreeSelector,
-        this.worktreePath,
-        this.parsedLink,
-        this.sessionId
-      );
+      const res = this.isolatedReview
+        ? await FilePreviewService.loadReviewHtml(rpc, this.worktreeSelector, this.rawUrl)
+        : await FilePreviewService.loadRemoteFileContent(
+          rpc,
+          this.worktreeSelector,
+          this.worktreePath,
+          this.parsedLink,
+          this.sessionId
+        );
       if (!res.ok) {
         this.phase = 'error';
         this.errorMessage = res.errorMessage;
@@ -351,14 +378,15 @@ struct FilePreviewPage {
       if (this.previewKind === 'html') {
         const effectivePath = res.resolvedPath.length > 0 ? res.resolvedPath : this.parsedLink.hostPath;
         this.htmlEntryVirtualPath = this.buildVirtualEntryPath(effectivePath);
-        this.htmlAssetMap = await FilePreviewService.loadHtmlRelativeAssets(
-          rpc,
-          this.worktreeSelector,
-          this.worktreePath,
-          effectivePath,
-          res.content,
-          this.sessionId
-        );
+        this.htmlAssetMap = this.isolatedReview ? new Map<string, PreloadedHtmlAsset>() :
+          await FilePreviewService.loadHtmlRelativeAssets(
+            rpc,
+            this.worktreeSelector,
+            this.worktreePath,
+            effectivePath,
+            res.content,
+            this.sessionId
+          );
         this.webController = new webview.WebviewController();
         this.webEntryUrl = this.buildVirtualOriginUrl(this.htmlEntryVirtualPath);
       }
@@ -806,10 +834,11 @@ struct FilePreviewPage {
             controller: this.webController
           })
             .javaScriptAccess(true)
-            .domStorageAccess(true)
+            .domStorageAccess(!this.isolatedReview)
+            .fileAccess(false)
             .zoomAccess(true)
             .overviewModeAccess(true)
-            .mixedMode(MixedMode.All)
+            .mixedMode(this.isolatedReview ? MixedMode.None : MixedMode.All)
             .backgroundColor(this.theme().pageBg)
             .width('100%')
             .layoutWeight(1)
@@ -819,6 +848,8 @@ struct FilePreviewPage {
               }
               return null;
             })
+            .onLoadIntercept((event) => this.isolatedReview &&
+              Boolean(event && event.data.getRequestUrl().split('#')[0] !== this.webEntryUrl))
             .onProgressChange((event) => {
               if (event) {
                 this.webLoadingProgress = event.newProgress;

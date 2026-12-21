@@ -13,6 +13,7 @@ import {
   AgentSessionSnapshotResult,
   AsyncAgentQuestion,
   AsyncAgentQuestionCall,
+  BotItemRouteParams,
   ChatActivityGroupPayload,
   ChatActivityStep,
   ChatAttachmentChip,
@@ -27,6 +28,7 @@ import {
   NativeSessionSummary,
   NativeWorkspaceGroup,
   NativeWorktreeInfo,
+  PairedHostChatRoute,
   PendingLocalAttachment
 } from '../services/OrcaModels';
 import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
@@ -45,7 +47,9 @@ import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
 import { V2HiddenItemsSheet } from '../components/V2HiddenItemsSheet';
-import { V2BotsSheet } from '../components/V2BotsSheet';
+import { V2BotReviewCards } from '../components/V2BotReviewCards';
+import { OrcaBot, OrcaBotsCatalog, OrcaBotsService } from '../services/OrcaBotsService';
+import { OrcaBotItemService } from '../services/OrcaBotItemService';
 import { HOrcaAction, HOrcaHero } from '../components/HOrcaControls';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
@@ -176,7 +180,17 @@ struct NativeChatPage {
   @State hostPendingDelete: PairedHostRecord | null = null;
   @State showAddProjectSheet: boolean = false;
   @State showHiddenItemsSheet: boolean = false;
-  @State showBotsSheet: boolean = false;
+  @State botsExpanded: boolean = false;
+  @State botsHostId: string = '';
+  @State botsCatalog: OrcaBotsCatalog | null = null;
+  @State botsPhase: 'loading' | 'ready' | 'error' = 'loading';
+  @State botHomeRoute: NativeChatRouteParams | null = null;
+  @State botSideTitle: string = '';
+  @State botSideSessionId: string = '';
+  @State botSideHostId: string = '';
+  @State botSideBotId: string = '';
+  private botSideRequest: number = 0;
+  private botsRequest: number = 0;
   @State hiddenItemKind: 'group' | 'session' = 'group';
   @State hiddenItemsPhase: 'loading' | 'ready' | 'error' = 'loading';
   @State hiddenItemsNotice: string = '';
@@ -204,7 +218,7 @@ struct NativeChatPage {
   @State terminalSegmentsVersion: number = 0;
   private terminalRawBuffer: string = '';
   private terminalLastOutputAt: number = 0;
-  private pageIsForeground: boolean = true;
+  @State private pageIsForeground: boolean = true;
   private terminalPollTimer: number = -1;
   private terminalFastPollUntil: number = 0;
   private terminalReadInFlight: boolean = false;
@@ -330,6 +344,9 @@ struct NativeChatPage {
   aboutToAppear(): void {
     this.setupKeyboardResize();
     this.v2Hosts = HostStore.getInstance().getHosts();
+    if (this.consumePendingPairChatRoute()) {
+      return;
+    }
 
     // Prioritize pending notification tap BEFORE bootV2Home so cold-start from notification
     // lands directly on the notification's target session instead of v2RecentSessions[0].
@@ -350,7 +367,7 @@ struct NativeChatPage {
     this.v2HostLoadToken += 1;
     this.v2HostConnectionInFlight = false;
     this.showNewSessionSheet = false;
-    this.showBotsSheet = false;
+    this.botsRequest += 1;
     this.stopHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession('');
     VoiceInputService.getInstance().shutdown();
@@ -365,6 +382,9 @@ struct NativeChatPage {
     this.startHoldingHandListener();
     LocalNotificationService.getInstance().setActiveChatSession(this.isDraftSession ? '' : this.sessionId);
     this.v2Hosts = HostStore.getInstance().getHosts();
+    if (this.consumePendingPairChatRoute()) {
+      return;
+    }
     this.consumePendingPairUriIfNeeded();
     if (this.consumePendingPairedHostIfNeeded()) {
       return;
@@ -400,6 +420,7 @@ struct NativeChatPage {
       if (snap.state === 'connected') {
         if (snap.generation !== this.v2LastConnectedGeneration) {
           this.v2LastConnectedGeneration = snap.generation;
+          this.loadBotsCatalog(this.rpcClient);
           this.startV2WorkspaceSubscriptions();
           if (this.v2HomeState === 'chat' && !this.isDraftSession) {
             this.resubscribeActiveStream();
@@ -464,6 +485,32 @@ struct NativeChatPage {
     this.showHostPickerSheet = false;
     this.closeDrawerAnimated(true);
     this.selectAndConnectHost(targetId, false);
+    return true;
+  }
+
+  private consumePendingPairChatRoute(): boolean {
+    const route = AppStorage.get<PairedHostChatRoute>('v2PendingPairChatRoute');
+    if (!route) {
+      return false;
+    }
+    AppStorage.delete('v2PendingPairChatRoute');
+    const targetId = route.hostId;
+    if (!this.v2Hosts.some((host: PairedHostRecord) => host.id === targetId)) {
+      return false;
+    }
+
+    this.showHostPickerSheet = false;
+    this.closeDrawerAnimated(true);
+    if (!route.startDraft) {
+      this.selectAndConnectHost(targetId, false);
+      return true;
+    }
+    const activeRpc = HostSessionManager.getInstance().getActiveRpc(targetId);
+    if (this.hostId === targetId && activeRpc === this.rpcClient && activeRpc?.getSnapshot().state === 'connected') {
+      this.startDraftSession();
+    } else {
+      this.selectAndConnectHost(targetId, true, '', '', true);
+    }
     return true;
   }
 
@@ -556,7 +603,6 @@ struct NativeChatPage {
     this.showTaskSettingsSheet = false;
     this.showNewSessionSheet = false;
     this.showHostPickerSheet = false;
-    this.showBotsSheet = false;
     if (hasExplicitSession) {
       this.openFromExplicitRouteParams(params);
     } else {
@@ -614,10 +660,6 @@ struct NativeChatPage {
     }
     if (this.showHiddenItemsSheet) {
       this.showHiddenItemsSheet = false;
-      return true;
-    }
-    if (this.showBotsSheet) {
-      this.showBotsSheet = false;
       return true;
     }
     if (this.showTaskSettingsSheet) {
@@ -967,6 +1009,7 @@ struct NativeChatPage {
     this.v2Hosts = HostStore.getInstance().getHosts();
     if (this.v2Hosts.length === 0) {
       this.hostId = '';
+      this.resetBotsHost('');
       this.v2HostName = '未配对主机';
       this.v2HomeState = 'empty-hosts';
       this.phase = 'ready';
@@ -994,7 +1037,19 @@ struct NativeChatPage {
       this.rpcClient !== null &&
       this.rpcClient.getSnapshot().state === 'connected';
 
+    this.resetBotsHost(params.hostId);
+    if (!sameHostConnected) {
+      this.connectionState = 'connecting';
+    }
     this.hostId = params.hostId;
+    if (params.botHomeSession) {
+      this.botHomeRoute = params;
+    } else {
+      const remembered = V2DrawerStore.getInstance().getLastOpenedSession(params.hostId);
+      if (remembered?.botHomeSession && remembered.sessionId === params.sessionId) {
+        this.botHomeRoute = remembered;
+      }
+    }
     const hostRec = HostStore.getInstance().getHostById(params.hostId);
     this.v2HostName = hostRec ? hostRec.name : 'HOrca';
     if (hostRec && hostRec.deviceId) {
@@ -1012,7 +1067,7 @@ struct NativeChatPage {
     const matched = this.findSessionInLoadedGroups(
       params.sessionId || '',
       params.terminalHandle || '',
-      allowTitleFallback ? params.title || '' : '',
+      allowTitleFallback && !params.botHomeSession ? params.title || '' : '',
       params.worktreeId || ''
     );
 
@@ -1036,7 +1091,10 @@ struct NativeChatPage {
           sessionId: matched.sessionId || params.sessionId,
           terminalHandle: matched.terminalHandle || params.terminalHandle,
           tabId: matched.tabId || params.tabId,
-          agent: matched.agent || params.agent
+          agent: matched.agent || params.agent,
+          botHomeSession: matched.sessionId === params.sessionId && this.isBotHomeSession(matched.sessionId),
+          botId: matched.sessionId === params.sessionId ? params.botId : undefined,
+          botName: matched.sessionId === params.sessionId ? params.botName : undefined
         }
       : params;
 
@@ -1081,6 +1139,9 @@ struct NativeChatPage {
   }
 
   private applySessionParams(params: NativeChatRouteParams): void {
+    if (params.botHomeSession) {
+      this.botHomeRoute = params;
+    }
     this.sessionKind = params.kind === 'terminal' ? 'terminal' : 'agent-chat';
     this.title = params.title || (this.sessionKind === 'agent-chat' ? 'Agent 对话' : '终端会话');
     this.worktreeId = params.worktreeId || '';
@@ -1102,6 +1163,8 @@ struct NativeChatPage {
   }
 
   private sessionRouteParams(session: NativeSessionSummary): NativeChatRouteParams {
+    const bot = session.kind === 'agent-chat' ? this.confirmedHomeBot(session.sessionId) : undefined;
+    const isHome = session.kind === 'agent-chat' && this.isBotHomeSession(session.sessionId);
     return {
       hostId: this.hostId,
       kind: session.kind,
@@ -1114,7 +1177,10 @@ struct NativeChatPage {
       sessionId: session.sessionId,
       terminalHandle: session.terminalHandle,
       tabId: session.tabId,
-      agent: session.agent
+      agent: session.agent,
+      botHomeSession: isHome,
+      botId: bot?.id || (isHome ? this.botHomeRoute?.botId : undefined),
+      botName: bot?.name || (isHome ? this.botHomeRoute?.botName : undefined)
     };
   }
 
@@ -1177,6 +1243,7 @@ struct NativeChatPage {
       if (loadToken !== this.v2HostLoadToken) {
         return;
       }
+      this.connectionState = 'disconnected';
       this.phase = 'error';
       this.errorMessage = (e as Error).message;
     } finally {
@@ -1233,6 +1300,9 @@ struct NativeChatPage {
     this.connectionState = snap.state;
     this.v2ActivePath = snap.activePath;
     this.v2LastConnectedGeneration = snap.generation;
+    if (snap.state === 'connected') {
+      this.loadBotsCatalog(rpc);
+    }
 
     const listener: ConnectionListener = {
       onStateChange: (s: RpcConnectionSnapshot) => {
@@ -1246,6 +1316,7 @@ struct NativeChatPage {
           const reconnected = prev !== 'connected' || s.generation !== this.v2LastConnectedGeneration;
           if (reconnected) {
             this.v2LastConnectedGeneration = s.generation;
+            this.loadBotsCatalog(rpc);
             this.startV2WorkspaceSubscriptions();
             if (!this.isDraftSession && this.v2HomeState === 'chat') {
               this.resubscribeActiveStream();
@@ -1266,7 +1337,8 @@ struct NativeChatPage {
     targetHostId: string,
     preserveDraft: boolean,
     preferredTitleHint: string = '',
-    preferredWorktreeIdHint: string = ''
+    preferredWorktreeIdHint: string = '',
+    startFreshDraft: boolean = false
   ): Promise<void> {
     const hostRec = HostStore.getInstance().getHostById(targetHostId);
     if (!hostRec) {
@@ -1275,9 +1347,9 @@ struct NativeChatPage {
     }
     const drawerStore = V2DrawerStore.getInstance();
     const remembered = preserveDraft || preferredTitleHint.length > 0 ? null : drawerStore.getLastOpenedSession(targetHostId);
+    const keepDrawerOpen = this.showDrawer;
     this.showNewSessionSheet = false;
     this.showHiddenItemsSheet = false;
-    this.showBotsSheet = false;
     this.showHideGroupModal = false;
     this.modelOptionsRequest += 1;
     this.loadingModels = false;
@@ -1311,7 +1383,11 @@ struct NativeChatPage {
     }
     this.rpcClient = null;
 
+    this.resetBotsHost(targetHostId);
     this.hostId = targetHostId;
+    if (remembered?.botHomeSession) {
+      this.botHomeRoute = remembered;
+    }
     this.v2HostName = hostRec.name;
     this.v2HostErrorMessage = '';
     this.v2HostStageText = '正在建立 E2EE v2 加密连接...';
@@ -1323,7 +1399,9 @@ struct NativeChatPage {
     drawerStore.setLastSelectedHostId(targetHostId);
 
     const hasCached = this.hydrateV2CachedSnapshot(targetHostId);
-    if (!preserveDraft) {
+    if (startFreshDraft) {
+      this.startDraftSession();
+    } else if (!preserveDraft) {
       if (remembered) {
         const cachedSession = this.findSessionInLoadedGroups(
           remembered.kind === 'terminal' ? '' : remembered.sessionId, remembered.terminalHandle
@@ -1346,6 +1424,7 @@ struct NativeChatPage {
       }
     }
     const initialSessionKey = this.activeSessionKey;
+    const initialModelRequest = this.modelOptionsRequest;
 
     try {
       const bundle = await HostSessionManager.getInstance().ensureConnected(
@@ -1372,6 +1451,10 @@ struct NativeChatPage {
         if (preserveDraft) {
           this.draftGroupId = V2_DEFAULT_GROUP_ID;
         }
+        if (startFreshDraft && this.modelOptionsRequest === initialModelRequest) {
+          this.draftAgent = this.defaultHostAgentId;
+          this.agentName = this.draftAgent;
+        }
         this.v2HomeState = 'chat';
         this.phase = 'ready';
         this.loadDraftModels();
@@ -1396,7 +1479,7 @@ struct NativeChatPage {
       const targetSession = preferred ?? V2WorkspaceHelper.pickMostRecentSession(this.v2RecentSessions);
       if (targetSession) {
         if (this.activeSubId.length === 0 || this.activeSessionKey !== targetSession.key) {
-          this.openSessionInPlace(targetSession);
+          this.openSessionInPlace(targetSession, keepDrawerOpen && !selectedDuringConnect);
         }
       } else {
         this.v2HomeState = 'no-sessions';
@@ -1728,8 +1811,10 @@ struct NativeChatPage {
     }
   }
 
-  private openSessionInPlace(session: NativeSessionSummary): void {
-    this.closeDrawerAnimated();
+  private openSessionInPlace(session: NativeSessionSummary, keepDrawerOpen: boolean = false): void {
+    if (!keepDrawerOpen) {
+      this.closeDrawerAnimated();
+    }
     this.showTaskSettingsSheet = false;
     this.showContextMenu = false;
     this.modelOptionsRequest += 1;
@@ -1933,6 +2018,9 @@ struct NativeChatPage {
   }
 
   private handleHeaderNewChatClick(): void {
+    if (this.isCurrentBotHome()) {
+      return;
+    }
     const curGroupId = this.resolveCurrentHeaderGroupId();
     this.startDraftSession(curGroupId);
   }
@@ -2742,10 +2830,10 @@ struct NativeChatPage {
     this.showToast(`已移除主机「${target.name}」`);
     if (this.v2Hosts.length === 0) {
       this.showHostPickerSheet = false;
-      this.showBotsSheet = false;
       this.hostManageMode = false;
       this.closeDrawerAnimated(true);
       this.hostId = '';
+      this.resetBotsHost('');
       this.v2HostName = '未配对主机';
       this.v2RecentSessions = [];
       this.v2DrawerGroups = [];
@@ -2783,6 +2871,7 @@ struct NativeChatPage {
 
   private startActiveSessionStream(rpc: OrcaRpcClient): void {
     if (this.sessionKind === 'agent-chat' && this.sessionId.length > 0) {
+      this.refreshBotSideTitle(rpc);
       this.startAgentChatStream(rpc);
       this.loadSessionModels();
     } else if (this.terminalHandle.length > 0) {
@@ -4016,7 +4105,7 @@ struct NativeChatPage {
       try {
         if (this.sessionKind === 'terminal' && !this.isDraftSession) {
           this.rawScroller.scrollEdge(Edge.Bottom);
-        } else if (this.messages.length > 0) {
+        } else if (this.messages.length > 0 || this.reviewHomeScope().length > 0) {
           this.listScroller.scrollEdge(Edge.Bottom);
         }
       } catch {
@@ -5390,6 +5479,30 @@ struct NativeChatPage {
     this.openPreviewPage(url, label);
   }
 
+  private openChatMarkdownLink(url: string, label: string): void {
+    const itemNumber = OrcaBotItemService.parseLink(url);
+    if (!itemNumber) {
+      this.openFilePreview(url, label);
+      return;
+    }
+    if (this.isDraftSession || this.sessionKind !== 'agent-chat' || !this.hostId || !this.sessionId ||
+      (this.botsHostId === this.hostId && this.botsPhase === 'ready' && this.botsCatalog?.enabled &&
+        !this.confirmedHomeBot(this.sessionId) && !this.workspaceBot())) {
+      this.showToast(OrcaBotItemService.noChatScope);
+      return;
+    }
+    const params: BotItemRouteParams = {
+      hostId: this.hostId,
+      sessionId: this.sessionId,
+      worktreeId: this.worktreeId,
+      worktreeSelector: this.worktreeSelector,
+      itemNumber
+    };
+    router.pushUrl({ url: 'pages/BotItemPage', params }).catch(() => {
+      this.showToast('打开任务详情失败，请重试');
+    });
+  }
+
   private openPreviewPage(url: string, label: string, tableMarkdown?: string): void {
     const routeParams: FilePreviewRouteParams = {
       hostId: this.hostId,
@@ -6227,7 +6340,7 @@ struct NativeChatPage {
               imageCacheRevision: this.imageCacheRevision,
               visualCacheRevision: this.visualCacheRevision,
               onLinkClick: (url: string, label: string) => {
-                this.openFilePreview(url, label);
+                this.openChatMarkdownLink(url, label);
               },
               onTablePreview: (markdown: string) => {
                 this.openPreviewPage('', '表格', markdown);
@@ -6927,7 +7040,7 @@ struct NativeChatPage {
       } else {
         Row({ space: 8 }) {
           Column({ space: 1.5 }) {
-            Text(this.title)
+            Text(this.resolveHeaderTitle())
               .fontSize(15)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.theme().textPrimary)
@@ -6949,20 +7062,22 @@ struct NativeChatPage {
               }
               .alignItems(VerticalAlign.Center)
 
-              Row()
-                .width(1.2)
-                .height(11)
-                .borderRadius(0.6)
-                .backgroundColor(this.theme().textMuted)
-                .opacity(0.65)
+              if (this.resolveHeaderContext()) {
+                Row()
+                  .width(1.2)
+                  .height(11)
+                  .borderRadius(0.6)
+                  .backgroundColor(this.theme().textMuted)
+                  .opacity(0.65)
 
-              Text(this.resolveCurrentHeaderGroupName())
-                .fontSize(12)
-                .fontColor(this.theme().textSecondary)
-                .lineHeight(15)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
+                Text(this.resolveHeaderContext())
+                  .fontSize(12)
+                  .fontColor(this.theme().textSecondary)
+                  .lineHeight(15)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+              }
             }
             .width('100%')
             .alignItems(VerticalAlign.Center)
@@ -6991,21 +7106,23 @@ struct NativeChatPage {
           this.openTaskSettingsSheet();
         })
 
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.message_badge_plus'))
-            .fontSize(18)
-            .fontColor([this.theme().textPrimary])
+        if (!this.isCurrentBotHome()) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.message_badge_plus'))
+              .fontSize(18)
+              .fontColor([this.theme().textPrimary])
+          }
+          .width(44)
+          .height(44)
+          .backgroundColor(Color.Transparent)
+          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+          .scale({ x: this.headerSwapDip ? 0.82 : 1, y: this.headerSwapDip ? 0.82 : 1 })
+          .opacity(this.headerSwapDip ? 0.35 : 1)
+          .accessibilityText('新建会话')
+          .onClick(() => {
+            this.handleHeaderNewChatClick();
+          })
         }
-        .width(44)
-        .height(44)
-        .backgroundColor(Color.Transparent)
-        .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
-        .scale({ x: this.headerSwapDip ? 0.82 : 1, y: this.headerSwapDip ? 0.82 : 1 })
-        .opacity(this.headerSwapDip ? 0.35 : 1)
-        .accessibilityText('新建会话')
-        .onClick(() => {
-          this.handleHeaderNewChatClick();
-        })
       }
     }
     .width('100%')
@@ -7183,6 +7300,108 @@ struct NativeChatPage {
   }
 
   @Builder
+  private buildDrawerBotsTree() {
+    Column() {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.robot')).fontSize(17).fontColor([this.theme().textSecondary])
+          Text('Bots').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme().textPrimary)
+            .layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(14).fontColor([this.theme().textMuted])
+            .rotate({ angle: this.botsExpanded ? 0 : -90 })
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .height(44)
+      .padding({ left: 10, right: 10 })
+      .backgroundColor(Color.Transparent)
+      .borderRadius(12)
+      .accessibilityText(this.botsExpanded ? 'Bots，已展开' : 'Bots，已收起')
+      .onClick(() => this.toggleBotsTree())
+
+      if (this.botsExpanded) {
+        Column({ space: 2 }) {
+          if (this.botsHostId !== this.hostId || this.resolveHostBadgeState(false) === 'connecting' ||
+            (this.connectionState === 'connected' && this.botsPhase === 'loading')) {
+            Row({ space: 8 }) {
+              LoadingProgress().width(15).height(15).color(this.theme().accent)
+              Text('正在读取 Bots…').fontSize(13).fontColor(this.theme().textMuted)
+            }
+            .width('100%')
+            .height(44)
+            .padding({ left: 8, right: 8 })
+          } else if (this.connectionState !== 'connected') {
+            this.buildBotsNotice('主机离线，暂时无法连接', '重试')
+          } else if (this.botsPhase === 'error') {
+            this.buildBotsNotice('无法读取 Bots', '重试')
+          } else if (!this.botsCatalog?.enabled) {
+            this.buildBotsNotice('主机尚未启用 Bots', '刷新')
+          } else if (this.botsCatalog.bots.length === 0) {
+            this.buildBotsNotice('暂无 Bot', '刷新')
+          } else {
+            ForEach(this.botsCatalog.bots, (bot: OrcaBot) => {
+              this.buildBotDrawerRow(this.botsHostId, bot)
+            }, (bot: OrcaBot) => `${this.botsHostId}:${bot.id}:${bot.homeSessionId}:${bot.name}:${bot.agent}:${bot.homeAgent}`)
+          }
+        }
+        .width('100%')
+        .padding({ left: 6, top: 2, bottom: 4 })
+        .margin({ left: 13 })
+        .border({ width: { left: 1 }, color: this.theme().divider })
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .margin({ bottom: 5 })
+  }
+
+  @Builder
+  private buildBotsNotice(message: string, action: string) {
+    Row({ space: 6 }) {
+      Text(message).fontSize(13).fontColor(this.theme().textMuted).layoutWeight(1)
+      Button(action)
+        .height(44)
+        .padding({ left: 4, right: 4 })
+        .fontSize(13)
+        .fontColor(this.theme().textPrimary)
+        .backgroundColor(Color.Transparent)
+        .onClick(() => this.retryBotsCatalog())
+    }
+    .width('100%')
+    .padding({ left: 8, right: 8 })
+  }
+
+  @Builder
+  private buildBotDrawerRow(hostId: string, bot: OrcaBot) {
+    Row({ space: 10 }) {
+      Column({ space: 3 }) {
+        Text(bot.name)
+          .fontSize(15)
+          .fontColor(bot.homeSessionId ? this.theme().textPrimary : this.theme().textMuted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (!bot.homeSessionId) {
+          Text('暂无主会话').fontSize(12).fontColor(this.theme().textMuted)
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (bot.homeAgent || bot.agent) {
+        this.buildAgentBrandIcon(bot.homeAgent || bot.agent, 18)
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+    .borderRadius(15)
+    .backgroundColor(!this.isDraftSession && bot.homeSessionId.length > 0 && this.sessionId === bot.homeSessionId
+      ? this.theme().accentSoftBg : Color.Transparent)
+    .onClick(() => this.openBotHome(hostId, bot.id))
+  }
+
+  @Builder
   private buildDrawerTopBar() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
@@ -7261,24 +7480,6 @@ struct NativeChatPage {
           this.openNewSessionSheet();
         })
 
-        if (this.hostId.length > 0) {
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 10 }) {
-              SymbolGlyph($r('sys.symbol.robot')).fontSize(17).fontColor([this.theme().textSecondary])
-              Text('Bots').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme().textPrimary)
-                .layoutWeight(1)
-              SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.theme().textMuted])
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .height(44)
-          .padding({ left: 10, right: 10 })
-          .backgroundColor(Color.Transparent)
-          .borderRadius(12)
-          .accessibilityText('Bots')
-          .onClick(() => { this.showBotsSheet = true; })
-        }
       }
     }
     .width('100%')
@@ -7362,6 +7563,9 @@ struct NativeChatPage {
               .padding({ top: 32 })
               .alignItems(HorizontalAlign.Center)
             } else {
+              if (this.hostId.length > 0) {
+                this.buildDrawerBotsTree()
+              }
               // Section 1: 最近 (Label first, chevron on the right of label per V2 prototype)
               Column({ space: 2 }) {
                 Row() {
@@ -7576,8 +7780,7 @@ struct NativeChatPage {
         .title(
           {
             builder: this.buildDrawerTopBar(),
-            height: this.statusBarHeightVp +
-              (this.v2Hosts.length > 0 ? (this.hostId.length > 0 ? 170 : 116) : 66)
+            height: this.statusBarHeightVp + (this.v2Hosts.length > 0 ? 116 : 66)
           },
           {
             barStyle: BarStyle.STANDARD,
@@ -9363,43 +9566,201 @@ struct NativeChatPage {
     })
   }
 
-  private async connectBotsHost(hostId: string): Promise<OrcaRpcClient> {
-    if (!this.showBotsSheet || !hostId || hostId !== this.hostId) {
-      throw new Error('当前主机已切换');
+  private resetBotsHost(hostId: string): void {
+    if (hostId !== this.botsHostId) {
+      this.botsRequest += 1;
+      this.botsHostId = hostId;
+      this.botsCatalog = null;
+      this.botsPhase = 'loading';
+      this.botHomeRoute = null;
+      this.botSideRequest += 1;
+      this.botSideTitle = '';
     }
-    const bundle = await HostSessionManager.getInstance().ensureConnected(hostId);
-    if (!this.showBotsSheet || hostId !== this.hostId) {
-      throw new Error('当前主机已切换');
-    }
-    if (this.rpcClient !== bundle.rpc) {
-      await this.initSession(true);
-    }
-    if (!this.showBotsSheet || hostId !== this.hostId) {
-      throw new Error('当前主机已切换');
-    }
-    return bundle.rpc;
   }
 
-  private openBotChat(params: NativeChatRouteParams): void {
-    if (!this.showBotsSheet || params.hostId !== this.hostId || !params.sessionId) {
+  private confirmedHomeBot(sessionId: string): OrcaBot | undefined {
+    if (!sessionId || this.botsHostId !== this.hostId) {
+      return undefined;
+    }
+    return this.botsCatalog?.bots.find((bot: OrcaBot) => bot.homeSessionId === sessionId);
+  }
+
+  private isBotHomeSession(sessionId: string): boolean {
+    if (!sessionId || this.botsHostId !== this.hostId) {
+      return false;
+    }
+    if (this.confirmedHomeBot(sessionId)) {
+      return true;
+    }
+    return !this.botsCatalog?.enabled &&
+      this.botHomeRoute?.hostId === this.hostId && this.botHomeRoute?.sessionId === sessionId;
+  }
+
+  private isCurrentBotHome(): boolean {
+    return !this.isDraftSession && this.sessionKind === 'agent-chat' && this.isBotHomeSession(this.sessionId);
+  }
+
+  private reviewHomeScope(): NativeChatRouteParams[] {
+    if (!this.isCurrentBotHome()) {
+      return [];
+    }
+    const bot = this.confirmedHomeBot(this.sessionId);
+    if (bot) {
+      return [OrcaBotsService.homeChatRoute(this.hostId, bot)];
+    }
+    const saved = this.botHomeRoute;
+    return saved?.botId && saved.hostId === this.hostId && saved.sessionId === this.sessionId ? [saved] : [];
+  }
+
+  private workspaceBot(): OrcaBot | undefined {
+    if (this.isDraftSession || this.sessionKind !== 'agent-chat' || !this.sessionId ||
+      this.botsHostId !== this.hostId) {
+      return undefined;
+    }
+    const bots = this.botsCatalog?.bots.filter((bot: OrcaBot) => {
+      const key = OrcaBotsService.workspaceKey(bot);
+      return key.length > 0 && (key === this.worktreeId || key === this.worktreeSelector);
+    });
+    return bots?.length === 1 ? bots[0] : undefined;
+  }
+
+  private async refreshBotSideTitle(rpc: OrcaRpcClient): Promise<void> {
+    const bot = this.workspaceBot();
+    if (!bot || this.isCurrentBotHome()) {
       return;
     }
-    this.showBotsSheet = false;
-    this.closeDrawerAnimated(true);
-    this.openFromExplicitRouteParams(params, false);
+    const sessionId = this.sessionId;
+    const hostId = this.hostId;
+    const request = ++this.botSideRequest;
+    const generation = rpc.getSnapshot().generation;
+    try {
+      const title = await OrcaBotsService.readChatTitle(rpc, bot.id, sessionId);
+      if (request === this.botSideRequest && this.hostId === hostId && this.sessionId === sessionId &&
+        this.rpcClient === rpc && rpc.getSnapshot().state === 'connected' &&
+        rpc.getSnapshot().generation === generation && this.workspaceBot()?.id === bot.id) {
+        this.botSideHostId = title === null ? '' : hostId;
+        this.botSideSessionId = title === null ? '' : sessionId;
+        this.botSideBotId = title === null ? '' : bot.id;
+        this.botSideTitle = title && !this.isWorkspaceKeyLabel(title) ? title : '';
+      }
+    } catch {
+      // A later catalog refresh or reconnection can resolve the side chat title.
+    }
   }
 
-  @Builder
-  private buildBotsSheet() {
-    V2BotsSheet({
-      colorScheme: this.colorScheme,
-      navBarHeightVp: this.navBarHeightVp,
-      hostId: this.hostId,
-      hostName: this.v2HostName,
-      connectHost: (hostId: string) => this.connectBotsHost(hostId),
-      onOpenChat: (params: NativeChatRouteParams) => this.openBotChat(params),
-      onClose: () => { this.showBotsSheet = false; }
-    })
+  private isWorkspaceKeyLabel(label: string): boolean {
+    const key = this.worktreeId.startsWith('folder:') ? this.worktreeId : this.worktreeSelector;
+    return key.startsWith('folder:') && label.includes(key);
+  }
+
+  private resolveHeaderTitle(): string {
+    if (this.isCurrentBotHome()) {
+      const saved = this.botHomeRoute;
+      const fallback = saved?.hostId === this.hostId && saved?.sessionId === this.sessionId
+        ? saved.botName || saved.worktreeName : '';
+      return this.confirmedHomeBot(this.sessionId)?.name ||
+        (!this.isWorkspaceKeyLabel(fallback) && fallback ? fallback : 'Bot');
+    }
+    const bot = this.workspaceBot();
+    if (this.botSideHostId === this.hostId && this.botSideSessionId === this.sessionId &&
+      this.botSideBotId === bot?.id && bot) {
+      return bot.name;
+    }
+    return this.title;
+  }
+
+  private resolveHeaderContext(): string {
+    if (this.isCurrentBotHome()) {
+      return '主聊天';
+    }
+    if (!this.isDraftSession && this.botSideHostId === this.hostId && this.botSideSessionId === this.sessionId &&
+      this.botSideBotId === this.workspaceBot()?.id) {
+      return this.botSideTitle;
+    }
+    const group = this.resolveCurrentHeaderGroupName();
+    return this.isWorkspaceKeyLabel(group) ? '' : group;
+  }
+
+  private isCurrentBotsRequest(request: number, hostId: string, rpc: OrcaRpcClient, generation: number): boolean {
+    const snapshot = rpc.getSnapshot();
+    return this.botsRequest === request && this.hostId === hostId && this.botsHostId === hostId &&
+      this.rpcClient === rpc && snapshot.state === 'connected' && snapshot.generation === generation;
+  }
+
+  private async loadBotsCatalog(rpc: OrcaRpcClient): Promise<void> {
+    const hostId = this.hostId;
+    const snapshot = rpc.getSnapshot();
+    if (!hostId || this.botsHostId !== hostId || this.rpcClient !== rpc || snapshot.state !== 'connected') {
+      return;
+    }
+    const request = ++this.botsRequest;
+    this.botsPhase = 'loading';
+    try {
+      const catalog = await OrcaBotsService.list(rpc);
+      if (this.isCurrentBotsRequest(request, hostId, rpc, snapshot.generation)) {
+        this.botsCatalog = catalog;
+        this.botsPhase = 'ready';
+        if (catalog.enabled || this.isCurrentBotHome()) {
+          this.rememberCurrentBotHome();
+        }
+        this.refreshBotSideTitle(rpc);
+      }
+    } catch {
+      if (this.isCurrentBotsRequest(request, hostId, rpc, snapshot.generation)) {
+        this.botsPhase = 'error';
+      }
+    }
+  }
+
+  private rememberCurrentBotHome(): void {
+    const store = V2DrawerStore.getInstance();
+    const remembered = store.getLastOpenedSession(this.hostId);
+    if (!remembered || this.isDraftSession || remembered.kind !== 'agent-chat' ||
+      remembered.sessionId !== this.sessionId) {
+      return;
+    }
+    const isHome = this.isCurrentBotHome();
+    const bot = isHome ? this.confirmedHomeBot(this.sessionId) : undefined;
+    if (Boolean(remembered.botHomeSession) !== isHome ||
+      (bot && (remembered.botId !== bot.id || remembered.botName !== bot.name))) {
+      remembered.botHomeSession = isHome;
+      remembered.botId = bot?.id;
+      remembered.botName = bot?.name;
+      store.setLastOpenedSession(remembered);
+    }
+    this.botHomeRoute = isHome ? remembered : null;
+  }
+
+  private toggleBotsTree(): void {
+    this.botsExpanded = !this.botsExpanded;
+    if (this.botsExpanded && this.connectionState === 'connected' && this.rpcClient && this.botsPhase !== 'loading') {
+      this.loadBotsCatalog(this.rpcClient);
+    }
+  }
+
+  private retryBotsCatalog(): void {
+    if (this.rpcClient && this.connectionState === 'connected') {
+      this.loadBotsCatalog(this.rpcClient);
+    } else if (!this.v2HostConnectionInFlight) {
+      if (this.v2HomeState === 'chat') {
+        this.initSession(true);
+      } else {
+        this.selectAndConnectHost(this.hostId, false);
+      }
+    }
+  }
+
+  private openBotHome(hostId: string, botId: string): void {
+    if (!this.showDrawer || !this.botsExpanded || this.botsPhase !== 'ready' ||
+      hostId !== this.hostId || hostId !== this.botsHostId ||
+      this.rpcClient?.getSnapshot().state !== 'connected' || !this.botsCatalog?.enabled) {
+      return;
+    }
+    const bot = this.botsCatalog.bots.find((entry: OrcaBot) => entry.id === botId);
+    if (bot?.homeSessionId) {
+      this.closeDrawerAnimated(true);
+      this.openFromExplicitRouteParams(OrcaBotsService.homeChatRoute(hostId, bot), false);
+    }
   }
 
   @Builder
@@ -9567,7 +9928,7 @@ struct NativeChatPage {
             this.showAttachMenu = false;
           }
         })
-      } else if (this.messages.length === 0 && !this.isWorking && !this.hasOlder) {
+      } else if (this.messages.length === 0 && !this.isWorking && !this.hasOlder && this.reviewHomeScope().length === 0) {
         Scroll() {
           HOrcaHero({ compact: this.keyboardVisible })
             .padding({ left: 12, right: 12, bottom: this.keyboardVisible ? 0 : 32 })
@@ -9606,6 +9967,26 @@ struct NativeChatPage {
               }
               .onSizeChange(() => this.updateChatListEnd())
             }, (item: NativeChatItem) => this.chatItemRenderKey(item))
+
+            ForEach(this.reviewHomeScope(), (route: NativeChatRouteParams) => {
+              ListItem() {
+                V2BotReviewCards({
+                  colorScheme: this.colorScheme,
+                  hostId: route.hostId,
+                  botId: route.botId || '',
+                  sessionId: route.sessionId,
+                  worktree: route.worktreeSelector,
+                  available: this.connectionState === 'connected',
+                  foreground: this.pageIsForeground,
+                  onCardsChanged: () => {
+                    if (this.chatListAtEnd) {
+                      this.scrollToBottom();
+                    }
+                  }
+                })
+              }
+              .onSizeChange(() => this.updateChatListEnd())
+            }, (route: NativeChatRouteParams) => JSON.stringify([route.hostId, route.botId, route.sessionId]))
 
             if (this.isWorking && !this.isLastItemActiveActivityGroup()) {
               ListItem() {
@@ -10202,17 +10583,6 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showHiddenItemsSheet, this.buildHiddenItemsSheet(), {
           height: 382,
-          dragBar: false,
-          showClose: false,
-          preferType: SheetType.BOTTOM,
-          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
-        })
-
-      Row()
-        .width(0)
-        .height(0)
-        .bindSheet($$this.showBotsSheet, this.buildBotsSheet(), {
-          height: 372,
           dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,

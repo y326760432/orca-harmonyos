@@ -1,10 +1,13 @@
 import { router } from '@kit.ArkUI';
+import { url } from '@kit.ArkTS';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { parsePairingCode, PairingOffer } from '../transport/pairing/PairingParser';
-import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
+import { ConnectionListener, OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
+import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { HostStore, PairedHostRecord } from '../storage/HostStore';
 import { V2DrawerStore } from '../storage/V2DrawerStore';
+import { PairedHostChatRoute } from '../services/OrcaModels';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 import { settingsTitleOptions } from '../components/SettingsTitleBar';
@@ -13,6 +16,13 @@ import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
 
 interface PairPageParams {
   initialCode?: string;
+}
+
+interface PairingAttempt {
+  rpc: OrcaRpcClient;
+  listener: ConnectionListener;
+  status?: Record<string, Object>;
+  finalizedHost?: PairedHostRecord;
 }
 
 @Entry
@@ -24,14 +34,24 @@ struct PairPage {
   @State codeInput: string = '';
   @State endpointOverride: string = '';
   @State isPairing: boolean = false;
+  @State isScanning: boolean = false;
   @State mode: 'intro' | 'manual' | 'confirm' = 'intro';
-  @State scannedHost: string = '';
+  @State lookupPhase: 'loading' | 'ready' | 'error' = 'loading';
+  @State scannedPairedHostId: string = '';
+  @State scannedHostName: string = '';
+  @State scannedPlatform: string = '';
+  @State scannedAddress: string = '';
+  @State scannedConnection: string = '';
+  @State needsRescan: boolean = false;
   @State helpOpen: boolean = false;
   @State addressOpen: boolean = false;
   @State detailsOpen: boolean = false;
   @State errorText: string = '';
   @State logs: string[] = [];
   private navStack: NavPathStack = new NavPathStack();
+  private activePairing: PairingAttempt | null = null;
+  private scanGeneration: number = 0;
+  private savedHostId: string = '';
 
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
@@ -44,11 +64,21 @@ struct PairPage {
     }
   }
 
+  aboutToDisappear(): void {
+    this.scanGeneration++;
+    this.closePairingConnection();
+  }
+
   private appendLog(line: string): void {
     this.logs = [...this.logs.slice(-19), line];
   }
 
   private async startScanQr(): Promise<void> {
+    if (this.isPairing || this.isScanning) {
+      return;
+    }
+    const generation = ++this.scanGeneration;
+    this.isScanning = true;
     this.errorText = '';
     try {
       const options: scanBarcode.ScanOptions = {
@@ -57,11 +87,17 @@ struct PairPage {
         enableAlbum: true
       };
       const result = await scanBarcode.startScanForResult(getContext(this), options);
-      if (result && result.originalValue) {
+      if (generation === this.scanGeneration && result && result.originalValue) {
         this.confirmCode(result.originalValue);
       }
     } catch (e) {
-      this.errorText = '未能扫码，请重试或输入配对码。';
+      if (generation === this.scanGeneration) {
+        this.errorText = '未能扫码，请重试或输入配对码。';
+      }
+    } finally {
+      if (generation === this.scanGeneration) {
+        this.isScanning = false;
+      }
     }
   }
 
@@ -74,6 +110,7 @@ struct PairPage {
         if (this.isPairing || this.mode !== 'manual') {
           return;
         }
+        this.savedHostId = '';
         this.codeInput = text.trim();
         this.appendLog('已从剪贴板读取配对码');
       } else {
@@ -84,45 +121,39 @@ struct PairPage {
     }
   }
 
-  private async startPairing(): Promise<void> {
-    if (this.isPairing) {
-      return;
-    }
-    this.errorText = '';
-    this.logs = [];
-    this.isPairing = true;
-    this.appendLog('正在解析配对码...');
-
-    let offer: PairingOffer;
+  private displayAddress(endpoint: string): string {
     try {
-      offer = parsePairingCode(this.codeInput.trim());
-    } catch (e) {
-      this.errorText = '无法识别配对码，请重新复制或扫码。';
-      this.isPairing = false;
-      return;
+      const address = url.URL.parseURL(endpoint);
+      if (['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(address.hostname)) {
+        return '';
+      }
+      return address.host;
+    } catch {
+      return '';
     }
+  }
 
-    const effectiveEndpoint = this.endpointOverride.trim().length > 0
-      ? this.endpointOverride.trim()
-      : offer.endpoint;
-
-    if (this.endpointOverride.trim() && !/^wss?:\/\/[^\s/?#]+/i.test(effectiveEndpoint)) {
-      this.errorText = '地址需以 ws:// 或 wss:// 开头。';
-      this.addressOpen = true;
-      this.isPairing = false;
-      return;
+  private closePairingConnection(): void {
+    const attempt = this.activePairing;
+    this.activePairing = null;
+    if (attempt) {
+      attempt.rpc.removeListener(attempt.listener);
+      attempt.rpc.disconnect();
     }
+  }
 
-    const hostId = `host_${Date.now().toString(36)}`;
-    const defaultName = offer.hostDescriptor?.machineName ?? 'Orca Desktop';
+  private openPairingConnection(offer: PairingOffer, endpoint: string): PairingAttempt {
+    this.closePairingConnection();
+    const knownHost = HostStore.getInstance().getHosts().find((host) => host.publicKeyB64 === offer.publicKeyB64);
+    const advertisedName = offer.hostDescriptor?.machineName?.trim() || '';
     const initialHost: PairedHostRecord = {
-      id: hostId,
-      name: defaultName,
-      endpoint: effectiveEndpoint,
+      id: knownHost?.id ?? `host_${Date.now().toString(36)}`,
+      name: advertisedName || knownHost?.name || this.displayAddress(endpoint) || 'Orca 主机',
+      endpoint,
       publicKeyB64: offer.publicKeyB64,
       deviceToken: offer.deviceToken,
       deviceId: offer.pairedDeviceId,
-      lastKnownMachineName: offer.hostDescriptor?.machineName,
+      lastKnownMachineName: advertisedName || undefined,
       lastKnownHostPlatform: offer.hostDescriptor?.platform,
       lastConnected: Date.now(),
       relay: offer.relay
@@ -138,50 +169,138 @@ struct PairPage {
     };
 
     const rpc = new OrcaRpcClient(initialHost);
+    const listener: ConnectionListener = {
+      onStateChange: (snapshot) => {
+        const active = this.activePairing;
+        if (active?.rpc === rpc && !active.finalizedHost && this.mode === 'confirm' &&
+          this.lookupPhase === 'ready' && !this.isPairing && snapshot.state !== 'connected') {
+          this.needsRescan = true;
+          this.errorText = '连接已断开，请重新扫码。';
+          this.closePairingConnection();
+        }
+      }
+    };
+    const attempt: PairingAttempt = { rpc, listener };
+    this.activePairing = attempt;
+    rpc.addListener(listener);
+    return attempt;
+  }
+
+  private statusText(status: Record<string, Object>, key: string): string {
+    const value = status[key];
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  private async readHostStatus(attempt: PairingAttempt): Promise<void> {
+    this.appendLog('正在建立加密连接…');
+    await attempt.rpc.connect();
+    if (this.activePairing !== attempt) {
+      return;
+    }
+    this.appendLog('握手成功，正在读取主机信息…');
+    const response = await attempt.rpc.sendRequest('status.get', null, 15000);
+    if (this.activePairing !== attempt) {
+      return;
+    }
+    if (!response.ok || !response.result) {
+      throw new Error('Host status is unavailable');
+    }
+    const status = response.result as Record<string, Object>;
+    const host = attempt.rpc.getHost();
+    const machineName = this.statusText(status, 'machineName') || host.lastKnownMachineName;
+    const platform = this.statusText(status, 'hostPlatform') || this.statusText(status, 'platform') ||
+      host.lastKnownHostPlatform;
+    host.name = machineName || host.name;
+    host.lastKnownMachineName = machineName;
+    host.lastKnownHostPlatform = platform;
+    attempt.status = status;
+  }
+
+  private prepareManualPairing(): PairingAttempt | null {
+    this.logs = [];
+    this.appendLog('正在解析配对码...');
+    let offer: PairingOffer;
     try {
-      this.appendLog('正在建立加密连接…');
-      await rpc.connect();
+      offer = parsePairingCode(this.codeInput.trim());
+    } catch {
+      this.errorText = '无法识别配对码，请重新复制或扫码。';
+      return null;
+    }
+    const endpoint = this.endpointOverride.trim();
+    if (endpoint && !/^wss?:\/\/[^\s/?#]+/i.test(endpoint)) {
+      this.errorText = '地址需以 ws:// 或 wss:// 开头。';
+      this.addressOpen = true;
+      return null;
+    }
+    return this.openPairingConnection(offer, endpoint || offer.endpoint);
+  }
 
-      this.appendLog('握手成功，正在查询主机状态 (status.get)...');
-      const statusResp = await rpc.sendRequest('status.get', null, 15000);
-      if (!statusResp.ok || !statusResp.result) {
-        const msg = statusResp.error ? statusResp.error.message : 'status.get failed';
-        throw new Error(msg);
+  private async startPairing(): Promise<void> {
+    if (this.isPairing || this.isScanning) {
+      return;
+    }
+    if (this.savedHostId) {
+      await this.openHostChat(this.savedHostId, false);
+      return;
+    }
+    const scanned = this.mode === 'confirm';
+    if (scanned && (this.lookupPhase !== 'ready' || this.needsRescan)) {
+      return;
+    }
+    this.errorText = '';
+    const attempt = scanned ? this.activePairing : this.prepareManualPairing();
+    if (!attempt) {
+      return;
+    }
+
+    this.isPairing = true;
+    try {
+      if (!scanned) {
+        await this.readHostStatus(attempt);
       }
-      const statusObj = statusResp.result as Record<string, Object>;
-      const machineName = typeof statusObj['machineName'] === 'string'
-        ? (statusObj['machineName'] as string)
-        : initialHost.name;
-      const platform = typeof statusObj['platform'] === 'string'
-        ? (statusObj['platform'] as string)
-        : initialHost.lastKnownHostPlatform;
-
-      this.appendLog('正在注册 Ed25519 设备密钥...');
-      const finalized = await rpc.finalizePairingCredential(statusObj);
-      finalized.name = machineName;
-      finalized.lastKnownMachineName = machineName;
-      finalized.lastKnownHostPlatform = platform;
+      if (this.activePairing !== attempt || !attempt.status) {
+        return;
+      }
+      let finalized = attempt.finalizedHost;
+      if (!finalized) {
+        const viaRelay = attempt.rpc.getSnapshot().activePath === 'relay';
+        const invite = attempt.rpc.getHost().relay?.resumeToken;
+        this.appendLog('正在注册 Ed25519 设备密钥...');
+        finalized = await attempt.rpc.finalizePairingCredential(attempt.status);
+        if (this.activePairing !== attempt) {
+          return;
+        }
+        if (viaRelay && (!finalized.relay?.resumeToken || finalized.relay.resumeToken === invite)) {
+          throw new Error('Relay resume credential is unavailable');
+        }
+        attempt.finalizedHost = finalized;
+      }
       finalized.lastConnected = Date.now();
-
+      HostSessionManager.getInstance().disconnectHostIfActive(finalized.id);
       await HostStore.getInstance().upsertHost(finalized);
-      V2DrawerStore.getInstance().setLastSelectedHostId(finalized.id);
-      AppStorage.setOrCreate('v2PendingHostId', finalized.id);
-      rpc.disconnect();
-
-      this.appendLog('配对完成，正在进入工作区...');
-      this.isPairing = false;
-      const stackLen = Number(router.getLength());
-      if (!isNaN(stackLen) && stackLen > 1) {
-        router.back();
-      } else {
-        router.replaceUrl({
-          url: 'pages/NativeChatPage'
-        });
+      if (this.activePairing !== attempt) {
+        return;
       }
-    } catch (e) {
-      rpc.disconnect();
-      this.errorText = '配对失败，请检查电脑连接和配对码后重试。';
-      this.appendLog('连接未完成');
+      V2DrawerStore.getInstance().setLastSelectedHostId(finalized.id);
+      this.savedHostId = finalized.id;
+      this.closePairingConnection();
+      this.appendLog('配对完成，正在进入工作区...');
+      await this.openHostChat(finalized.id, false);
+    } catch {
+      if (this.activePairing === attempt) {
+        this.appendLog('连接未完成');
+        if (scanned && !attempt.finalizedHost) {
+          this.needsRescan = true;
+          this.errorText = '配对未完成，请重新扫码。';
+          this.closePairingConnection();
+        } else {
+          this.errorText = '配对失败，请检查电脑连接和配对码后重试。';
+        }
+      }
+    } finally {
+      if (!scanned && this.activePairing === attempt) {
+        this.closePairingConnection();
+      }
       this.isPairing = false;
     }
   }
@@ -194,7 +313,12 @@ struct PairPage {
       router.back();
       return;
     }
+    this.scanGeneration++;
+    this.isScanning = false;
+    this.closePairingConnection();
     this.mode = 'intro';
+    this.savedHostId = '';
+    this.scannedPairedHostId = '';
     this.codeInput = '';
     this.endpointOverride = '';
     this.errorText = '';
@@ -212,21 +336,123 @@ struct PairPage {
   }
 
   private confirmCode(code: string): void {
+    this.savedHostId = '';
+    this.scannedPairedHostId = '';
+    let offer: PairingOffer;
     try {
-      const offer = parsePairingCode(code.trim());
-      this.scannedHost = offer.hostDescriptor?.machineName || 'Orca Desktop';
-      this.codeInput = code.trim();
-      this.endpointOverride = '';
-      this.mode = 'confirm';
-      this.errorText = '';
-      this.logs = [];
+      offer = parsePairingCode(code.trim());
     } catch {
       if (this.mode === 'confirm') {
+        this.closePairingConnection();
         this.mode = 'intro';
-        this.codeInput = '';
-        this.scannedHost = '';
       }
       this.errorText = '无法识别配对码，请重新复制或扫码。';
+      return;
+    }
+
+    this.codeInput = '';
+    this.endpointOverride = '';
+    this.mode = 'confirm';
+    this.lookupPhase = 'loading';
+    this.needsRescan = false;
+    this.scannedHostName = '';
+    this.scannedPlatform = '';
+    this.scannedAddress = this.displayAddress(offer.endpoint);
+    this.scannedConnection = offer.relay ? 'Orca Relay' : '局域网连接';
+    this.errorText = '';
+    this.logs = [];
+
+    const pairedHost = HostStore.getInstance().getHosts().find((host) => host.publicKeyB64 === offer.publicKeyB64);
+    if (pairedHost) {
+      this.closePairingConnection();
+      const sessions = HostSessionManager.getInstance();
+      const snapshot = sessions.getActiveRpc(pairedHost.id)?.getSnapshot();
+      const status = sessions.getActiveHostStatus(pairedHost.id);
+      const path = snapshot?.state === 'connected' ? snapshot.activePath : (pairedHost.relay ? 'relay' : 'local');
+      this.scannedHostName = this.statusText(status, 'machineName') || pairedHost.lastKnownMachineName || pairedHost.name;
+      this.scannedPlatform = this.platformLabel(this.statusText(status, 'hostPlatform') ||
+        this.statusText(status, 'platform') || pairedHost.lastKnownHostPlatform || offer.hostDescriptor?.platform || '');
+      this.scannedAddress = this.displayAddress(pairedHost.endpoint);
+      this.scannedConnection = this.connectionLabel(path);
+      this.scannedPairedHostId = pairedHost.id;
+      this.lookupPhase = 'ready';
+      return;
+    }
+
+    const attempt = this.openPairingConnection(offer, offer.endpoint);
+    this.readHostStatus(attempt).then(() => {
+      if (this.activePairing === attempt && attempt.status) {
+        const host = attempt.rpc.getHost();
+        this.scannedHostName = this.statusText(attempt.status, 'machineName');
+        this.scannedPlatform = this.platformLabel(host.lastKnownHostPlatform ?? '');
+        const snapshot = attempt.rpc.getSnapshot();
+        if (snapshot.state !== 'connected') {
+          this.lookupPhase = 'error';
+          this.closePairingConnection();
+          return;
+        }
+        this.scannedConnection = this.connectionLabel(snapshot.activePath);
+        this.lookupPhase = 'ready';
+      }
+    }).catch(() => {
+      if (this.activePairing === attempt) {
+        this.lookupPhase = 'error';
+        this.closePairingConnection();
+      }
+    });
+  }
+
+  private connectionLabel(path: string): string {
+    return path === 'relay' ? 'Orca Relay' : (path === 'tailscale' ? 'Tailscale' : '局域网连接');
+  }
+
+  private async openScannedHostSession(): Promise<void> {
+    if (this.isPairing || this.isScanning || !this.scannedPairedHostId) {
+      return;
+    }
+    const hostId = this.scannedPairedHostId;
+    if (!HostStore.getInstance().getHostById(hostId)) {
+      this.scannedPairedHostId = '';
+      this.needsRescan = true;
+      this.errorText = '本机已无此主机的配对记录，请重新扫码。';
+      return;
+    }
+    await this.openHostChat(hostId, true);
+  }
+
+  private async openHostChat(hostId: string, startDraft: boolean): Promise<void> {
+    this.isPairing = true;
+    this.errorText = '';
+    AppStorage.setOrCreate<PairedHostChatRoute>('v2PendingPairChatRoute', { hostId, startDraft });
+    const url = 'pages/NativeChatPage';
+    try {
+      const pageRouter = this.getUIContext().getRouter();
+      if (pageRouter.getStateByUrl(url).length > 0) {
+        pageRouter.back({ url });
+      } else {
+        await pageRouter.replaceUrl({ url });
+        pageRouter.clear();
+      }
+    } catch {
+      AppStorage.delete('v2PendingPairChatRoute');
+      this.errorText = startDraft ? '无法打开新会话，请重试。' : '无法打开会话主页，请重试。';
+    } finally {
+      this.isPairing = false;
+    }
+  }
+
+  private platformLabel(platform: string): string {
+    switch (platform.toLowerCase()) {
+      case 'darwin':
+      case 'macos':
+        return 'macOS';
+      case 'win32':
+      case 'windows':
+        return 'Windows';
+      case 'linux':
+        return 'Linux';
+      default:
+        return platform;
     }
   }
 
@@ -243,7 +469,8 @@ struct PairPage {
       .enabled(!this.isPairing)
       .onClick(() => this.back())
 
-      Text(this.mode === 'manual' ? '输入配对码' : (this.mode === 'confirm' ? '确认配对' : ''))
+      Text(this.mode === 'manual' ? '输入配对码' :
+        (this.mode === 'confirm' ? (this.scannedPairedHostId ? '主机信息' : '确认配对') : ''))
         .layoutWeight(1)
         .fontSize(18)
         .fontWeight(FontWeight.Medium)
@@ -313,6 +540,7 @@ struct PairPage {
           .placeholderColor(this.theme().textMuted).padding(0).fontSize(15)
           .width('100%').height(120).enabled(!this.isPairing)
           .onChange((text: string) => {
+            this.savedHostId = '';
             this.codeInput = text;
             this.errorText = '';
           })
@@ -336,6 +564,7 @@ struct PairPage {
           .fontColor(this.theme().textPrimary).placeholderColor(this.theme().textMuted)
           .fontSize(15).enabled(!this.isPairing)
           .onChange((value: string) => {
+            this.savedHostId = '';
             this.endpointOverride = value;
             this.errorText = '';
           })
@@ -354,11 +583,76 @@ struct PairPage {
       }).margin({ top: 16 })
       Button('改用扫码配对')
         .fontSize(15).height(44).backgroundColor(Color.Transparent)
-        .fontColor(this.theme().accent).enabled(!this.isPairing)
+        .fontColor(this.theme().accent).enabled(!this.isPairing && !this.isScanning)
         .onClick(() => { this.startScanQr(); })
     }
     .padding({ top: 18 })
     .width('100%')
+  }
+
+  private scannedHostTitle(): string {
+    if (this.lookupPhase === 'loading') {
+      return '正在读取主机名称…';
+    }
+    if (this.lookupPhase === 'error') {
+      return '未能读取主机名称';
+    }
+    return this.scannedHostName || this.scannedAddress || '主机未提供名称';
+  }
+
+  @Builder
+  private scannedHostCard() {
+    Row({ space: 12 }) {
+      Stack() {
+        if (this.lookupPhase === 'loading') {
+          LoadingProgress().width(20).height(20).color(this.theme().accent)
+        } else {
+          Image($r('app.media.horca_monitor')).width(24).height(24).colorFilter(this.theme().accent)
+        }
+      }
+      .width(44).height(44).borderRadius(13)
+      .backgroundColor(this.theme().accentSoftBg)
+      .accessibilityLevel('no')
+
+      Column({ space: 3 }) {
+        Row({ space: 8 }) {
+          Text(this.scannedHostTitle())
+            .fontSize(this.lookupPhase === 'loading' ? 19 : 24)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
+          if (this.scannedPairedHostId) {
+            Text('已连接')
+              .fontSize(11).fontWeight(FontWeight.Medium)
+              .fontColor(this.theme().greenSoftText)
+              .backgroundColor(this.theme().greenSoftBg)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .borderRadius(20)
+              .flexShrink(0)
+          }
+        }
+        Text(this.scannedPlatform ? `${this.scannedPlatform} · ${this.scannedConnection}` : this.scannedConnection)
+          .fontSize(13).fontColor(this.theme().textMuted)
+        if (this.lookupPhase === 'error') {
+          Text('请确认电脑端 Orca 正在运行，再重新扫码。')
+            .fontSize(13).fontColor(this.theme().textMuted)
+        } else if (this.lookupPhase === 'ready' && this.scannedHostName.length > 0 && this.scannedAddress.length > 0) {
+          Text(`直连地址 ${this.scannedAddress}`).fontSize(13).fontColor(this.theme().textMuted)
+        } else if (this.lookupPhase === 'ready' && !this.scannedHostName && this.scannedAddress) {
+          Text('主机未提供名称').fontSize(13).fontColor(this.theme().textMuted)
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(20)
+    .backgroundColor(this.theme().glassCardBg)
+    .border({ width: 1, color: this.theme().glassBorder })
+    .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
   }
 
   @Builder
@@ -366,20 +660,42 @@ struct PairPage {
     Column({ space: 14 }) {
       Blank().layoutWeight(1)
       if (this.mode === 'confirm') {
-        HOrcaHero({ title: this.scannedHost, subtitle: '请确认这是你要连接的电脑。', pairing: true })
+        Image($r('app.media.horca_pair'))
+          .width(150)
+          .aspectRatio(1.5)
+          .objectFit(ImageFit.Contain)
+          .accessibilityLevel('no')
+          .margin({ bottom: 2 })
+        this.scannedHostCard()
       } else {
         HOrcaHero({ title: '配对主机', subtitle: '在电脑端 Orca 打开 Settings → Mobile\n扫描页面上的二维码', pairing: true })
       }
       Blank().layoutWeight(1)
       this.errorHint()
       if (this.mode === 'confirm') {
-        HOrcaAction({
-          label: this.isPairing ? '正在连接…' : '确认并连接',
-          busy: this.isPairing, action: () => { this.startPairing(); }
-        })
-        HOrcaAction({ label: '重新扫码', primary: false, available: !this.isPairing, action: () => { this.startScanQr(); } })
+        if (this.lookupPhase === 'error' || this.needsRescan) {
+          HOrcaAction({ label: '重新扫码', available: !this.isScanning, action: () => { this.startScanQr(); } })
+        } else {
+          HOrcaAction({
+            label: this.scannedPairedHostId ? '开启会话' : (this.isPairing ? '正在配对…' : '确认并连接'),
+            available: this.lookupPhase === 'ready' && !this.isScanning,
+            busy: this.isPairing, action: () => {
+              if (this.scannedPairedHostId) {
+                this.openScannedHostSession();
+              } else {
+                this.startPairing();
+              }
+            }
+          })
+          HOrcaAction({
+            label: '重新扫码', primary: false, available: !this.isPairing && !this.isScanning,
+            action: () => { this.startScanQr(); }
+          })
+        }
       } else {
-        HOrcaAction({ label: '扫码配对', icon: $r('app.media.horca_scan'), action: () => { this.startScanQr(); } })
+        HOrcaAction({
+          label: '扫码配对', available: !this.isScanning, icon: $r('app.media.horca_scan'), action: () => { this.startScanQr(); }
+        })
         HOrcaAction({
           label: '输入配对码', primary: false, icon: $r('app.media.horca_key'),
           action: () => {

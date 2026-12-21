@@ -217,6 +217,9 @@ export interface NativeChatRouteParams {
   terminalHandle: string;
   tabId: string;
   agent: string;
+  botHomeSession?: boolean;
+  botId?: string;
+  botName?: string;
 }
 
 export interface FilePreviewRouteParams {
@@ -227,6 +230,20 @@ export interface FilePreviewRouteParams {
   url: string;
   label: string;
   tableMarkdown?: string;
+  isolatedReview?: boolean;
+}
+
+export interface PairedHostChatRoute {
+  hostId: string;
+  startDraft: boolean;
+}
+
+export interface BotItemRouteParams {
+  hostId: string;
+  sessionId: string;
+  worktreeId: string;
+  worktreeSelector: string;
+  itemNumber: string;
 }
 
 export interface AgentSessionCursor {

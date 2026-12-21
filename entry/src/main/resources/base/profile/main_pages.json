@@ -8,6 +8,7 @@
     "pages/HostWebShellPage",
     "pages/SettingsPage",
     "pages/AgentUsagePage",
-    "pages/FilePreviewPage"
+    "pages/FilePreviewPage",
+    "pages/BotItemPage"
   ]
 }

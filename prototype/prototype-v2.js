@@ -251,7 +251,10 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
   function renderChatHeader({ session, chat, terminalControl, workspacePhase }) {
     const group = sessionGroup(workspaceFor(route.hostId), route.sessionId);
     const hostName = escapeHtml(activeHost().name);
-    const groupName = escapeHtml(group?.drawerName || group?.name || defaultGroupName);
+    const title = escapeHtml(session.botName || session.title);
+    const contextName = escapeHtml(session.botHomeFor ? '主聊天' :
+      session.botName ? session.title : group?.drawerName || group?.name || defaultGroupName);
+    const contextLabel = session.botName ? '会话' : '分组';
     const scenario = params.get('scenario');
     let hostState = 'online';
     if (workspacePhase === 'error' || (!connectionReview && chat.phase === 'error')) {
@@ -276,22 +279,23 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const trailing = capsuleAgent || capsuleStatus
       ? `<span class="v2-capsule-trailing">${capsuleAgent}${capsuleStatus}</span>`
       : '';
+    const newChat = session.botHomeFor ? '' : `<button class="btn icon round v2-chat-new" type="button"
+      data-action="v2-new-in-current-group" aria-label="在当前分组新建会话" title="新建会话"
+      ${workspacePhase === 'ready' ? '' : 'disabled'}>${icon('newChat')}</button>`;
     return `<header class="topbar compact-bar v2-chat-header">
       ${drawerButton()}
-      <div class="v2-chat-title-capsule" role="button" tabindex="0" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），分组 ${groupName}，Agent ${escapeHtml(session.agent || '')}" aria-haspopup="dialog">
+      <div class="v2-chat-title-capsule" role="button" tabindex="0" data-action="v2-location" aria-label="任务运行设置，主机 ${hostName}（${meta.label}），${contextLabel} ${contextName}，Agent ${escapeHtml(session.agent || '')}" aria-haspopup="dialog">
         <div class="v2-chat-title-group">
-          <h1 class="ellipsis" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</h1>
+          <h1 class="ellipsis" title="${title}">${title}</h1>
           <div class="row v2-chat-context">
             <span class="v2-chat-location" title="${hostName} · ${meta.label}">${hostStatusIcon(hostState)}<span class="ellipsis">${hostName}</span></span>
             <span class="v2-chat-divider" aria-hidden="true"></span>
-            <span class="v2-chat-group ellipsis" title="分组 ${groupName}">${groupName}</span>
+            <span class="v2-chat-group ellipsis" title="${contextLabel} ${contextName}">${contextName}</span>
           </div>
         </div>
         ${trailing}
       </div>
-      <div class="row v2-chat-actions">${terminalControl}
-        <button class="btn icon round v2-chat-new" type="button" data-action="v2-new-in-current-group" aria-label="在当前分组新建会话" title="新建会话" ${workspacePhase === 'ready' ? '' : 'disabled'}>${icon('newChat')}</button>
-      </div>
+      ${terminalControl || newChat ? `<div class="row v2-chat-actions">${terminalControl}${newChat}</div>` : ''}
     </header>`;
   }
 
@@ -385,9 +389,10 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
         ${hostStatusIcon(drawerHostState, 'is-lg')}<span class="grow"><strong class="ellipsis">${escapeHtml(host?.name || '选择主机')}</strong>
         <span class="v2-host-caption">${host ? online ? (host.relay ? 'Cloud Relay · 在线' : '局域网 · 在线') : workspace?.phase === 'loading' ? '连接中…' : '离线' : '未配对'}</span></span>${icon('chevron')}</button>
       <button class="v2-mini" type="button" data-action="settings" aria-label="设置">${icon('settings')}</button>
-      </div><button class="v2-new" type="button" data-action="v2-drawer-new-session" aria-haspopup="dialog" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button>
-      ${host && window.horcaBots ? window.horcaBots.drawerButton(host.id) : ''}</header>
-      <div class="v2-drawer-scroll scroll">${workspace ? online ? `
+      </div><button class="v2-new" type="button" data-action="v2-drawer-new-session" aria-haspopup="dialog" ${online ? '' : 'disabled'}>${icon('plus')}新建会话</button></header>
+      <div class="v2-drawer-scroll scroll">
+      ${window.horcaBots?.drawerTree(host?.id || '', workspace?.phase, drawDrawer, icon('chevron')) || ''}
+      ${workspace ? online ? `
       <section class="v2-drawer-section" aria-label="最近会话"><div class="v2-section-head">${sectionToggle('recent', '最近', state.recent)}</div>
       ${state.recent ? `${entries.slice(0, state.more ? entries.length : 5).map(([id, session]) => sessionRow(id, session)).join('') || '<p class="v2-empty-note">暂无会话</p>'}
       ${entries.length > 5 ? button(state.more ? '收起' : '查看更多', 'v2-more', 'v2-more') : ''}` : ''}</section>

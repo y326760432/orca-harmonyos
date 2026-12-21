@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>HOrca 聊天任务链接原型</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: system-ui, "Microsoft YaHei", sans-serif;
+      --background: light-dark(#edf1f7, #101318);
+      --surface: light-dark(#f7f8fc, #151a20);
+      --card: light-dark(#fff, #1c232c);
+      --border: light-dark(#d9e1ea, #343e4c);
+      --text: light-dark(#182437, #e9edf3);
+      --muted: light-dark(#4b586d, #aab6c8);
+      --link: light-dark(#0652a9, #8abcff);
+      --status: light-dark(#e5effd, #20344e);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--background); color: var(--text); }
+    main { max-width: 430px; margin: auto; }
+    .controls { display: grid; gap: 5px; padding: 12px 16px; font-size: 13px; }
+    select, button { font: inherit; }
+    select { padding: 8px; border: 1px solid var(--border); border-radius: 8px; }
+    .screen { min-height: min(750px, calc(100dvh - 78px)); background: var(--surface); }
+    header { display: flex; gap: 12px; align-items: center; padding: 16px; border-bottom: 1px solid var(--border); }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: 18px; }
+    h2 { font-size: 20px; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 4px; }
+    .back { width: 42px; height: 42px; font-size: 22px; padding: 0; }
+    .content { padding: 16px; }
+    .card { display: grid; gap: 12px; padding: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; line-height: 1.55; }
+    .status { justify-self: start; border-radius: 8px; padding: 3px 8px; background: var(--status); color: var(--link); font-size: 13px; }
+    a { color: var(--link); text-underline-offset: 3px; }
+    button { color: var(--text); background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 8px 14px; }
+    .retry { justify-self: start; color: var(--link); min-height: 42px; }
+    :focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <label class="controls" for="scenario">原型场景
+      <select id="scenario">
+        <option value="progress">进行中的任务</option>
+        <option value="no-description">任务没有说明</option>
+        <option value="loading">加载后显示任务</option>
+        <option value="retry">读取失败后重试</option>
+        <option value="unavailable">当前 Bot 无法查看此任务</option>
+        <option value="old-host">旧宿主</option>
+        <option value="offline">主机离线</option>
+        <option value="ordinary">普通会话</option>
+      </select>
+    </label>
+    <section id="chat" class="screen" aria-label="会话">
+      <header>
+        <div>
+          <h1 id="chat-title">项目审阅</h1>
+          <p id="chat-context" class="subtitle">测试主机 · 主聊天</p>
+        </div>
+      </header>
+      <div class="content">
+        <p class="card">查看这次验收的当前状态。<a id="item-link" href="item:7">审核卡片验收进度</a></p>
+      </div>
+    </section>
+    <section id="details" class="screen" aria-label="任务详情" hidden>
+      <header>
+        <button id="back" class="back" type="button" aria-label="返回会话">‹</button>
+        <div>
+          <h1>任务详情</h1>
+          <p class="subtitle">#7 · 项目审阅 · 测试主机</p>
+        </div>
+      </header>
+      <div class="content" id="detail-body" aria-live="polite"></div>
+    </section>
+  </main>
+  <script>
+    const scenario = document.querySelector('#scenario');
+    const chat = document.querySelector('#chat');
+    const details = document.querySelector('#details');
+    const detailBody = document.querySelector('#detail-body');
+    const link = document.querySelector('#item-link');
+    const back = document.querySelector('#back');
+    let loadTimer;
+
+    function render(content) {
+      detailBody.innerHTML = `<div class="card">${content}</div>`;
+    }
+
+    function showItem(hasDescription) {
+      render(`<h2>审核卡片验收进度</h2><span class="status">进行中</span>
+        ${hasDescription ? '<p>核对手机审核卡与桌面任务记录。</p>' : '<p class="subtitle">暂无任务说明</p>'}`);
+    }
+
+    function loadItem(delay) {
+      render('<p>正在读取任务…</p>');
+      loadTimer = setTimeout(() => showItem(true), delay);
+    }
+
+    function showDetails() {
+      chat.hidden = true;
+      details.hidden = false;
+      back.focus();
+      switch (scenario.value) {
+        case 'loading':
+          loadItem(1200);
+          break;
+        case 'retry':
+          render('<p>读取任务失败，请重试。</p><button class="retry" type="button">重试</button>');
+          detailBody.querySelector('button').addEventListener('click', () => loadItem(450));
+          break;
+        case 'unavailable':
+          render('<p>当前 Bot 无法查看此任务。请在桌面 Orca 中打开原链接。</p>');
+          break;
+        case 'old-host':
+          render('<p>此主机版本不支持手机查看任务。请在桌面 Orca 中打开原链接。</p>');
+          break;
+        case 'offline':
+          render('<p>主机未连接，请连接后重试。</p><button class="retry" type="button">重试</button>');
+          detailBody.querySelector('button').addEventListener('click', () => loadItem(450));
+          break;
+        default:
+          showItem(scenario.value !== 'no-description');
+      }
+    }
+
+    function showChat() {
+      clearTimeout(loadTimer);
+      details.hidden = true;
+      chat.hidden = false;
+      document.querySelector('#chat-title').textContent = scenario.value === 'ordinary' ? '普通工作树会话' : '项目审阅';
+      document.querySelector('#chat-context').textContent = scenario.value === 'ordinary' ? '测试主机 · 示例工作树' : '测试主机 · 主聊天';
+      document.querySelector('#chat-hint')?.remove();
+    }
+
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      if (scenario.value === 'ordinary') {
+        let hint = document.querySelector('#chat-hint');
+        if (!hint) {
+          hint = document.createElement('p');
+          hint.id = 'chat-hint';
+          hint.className = 'subtitle';
+          hint.setAttribute('role', 'status');
+          link.closest('.content').append(hint);
+        }
+        hint.textContent = '当前会话无法确定任务所属的 Bot。请在桌面 Orca 中打开原链接。';
+        return;
+      }
+      history.pushState({ item: 7 }, '', '#item-7');
+      showDetails();
+    });
+
+    back.addEventListener('click', () => history.back());
+    window.addEventListener('popstate', () => {
+      showChat();
+      if (history.state?.item === 7) showDetails();
+      else link.focus();
+    });
+    scenario.addEventListener('change', () => {
+      if (history.state?.item === 7) history.replaceState(null, '', location.pathname);
+      showChat();
+    });
+    if (location.hash) history.replaceState(null, '', location.pathname);
+  </script>
+</body>
+</html>

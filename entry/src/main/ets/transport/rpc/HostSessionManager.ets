@@ -689,7 +689,7 @@ export class HostSessionManager {
 
     rpc.ensureRelayProvisioned()
       .then((relay) => {
-        if (relay) {
+        if (relay && this.activeRpc === rpc) {
           host.relay = relay;
           HostStore.getInstance().upsertHost(host).catch(() => {});
         }
