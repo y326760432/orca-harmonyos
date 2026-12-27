@@ -23,8 +23,12 @@ export struct V2HiddenItemsSheet {
     return getTheme(this.colorScheme);
   }
 
+  private itemsFor(kind: 'group' | 'session'): V2HiddenDrawerItem[] {
+    return kind === 'group' ? this.groups : this.sessions;
+  }
+
   @Builder
-  private tab(label: string, kind: 'group' | 'session', count: number) {
+  private tab(label: string, kind: 'group' | 'session') {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 6 }) {
         Text(label)
@@ -32,7 +36,7 @@ export struct V2HiddenItemsSheet {
           .fontWeight(this.kind === kind ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.kind === kind ? this.theme().textPrimary : this.theme().textSecondary)
         if (this.phase === 'ready') {
-          Text(count.toString())
+          Text(this.itemsFor(kind).length.toString())
             .fontSize(12)
             .fontColor(this.theme().textMuted)
         }
@@ -40,10 +44,9 @@ export struct V2HiddenItemsSheet {
     }
     .height(42)
     .layoutWeight(1)
-    .borderRadius(14)
-    .border({ width: 1, color: this.kind === kind ? this.theme().glassBorder : Color.Transparent })
+    .border({ width: 1, radius: 14, color: this.kind === kind ? this.theme().glassBorder : Color.Transparent })
     .backgroundColor(this.kind === kind ? this.theme().pageBg : Color.Transparent)
-    .accessibilityText(`${label}${this.phase === 'ready' ? ` ${count}` : ''}${this.kind === kind ? '，已选中' : ''}`)
+    .accessibilityText(`${label}${this.phase === 'ready' ? ` ${this.itemsFor(kind).length}` : ''}${this.kind === kind ? '，已选中' : ''}`)
     .onClick(() => this.onSelect(kind))
   }
 
@@ -89,8 +92,7 @@ export struct V2HiddenItemsSheet {
         .fontSize(13)
         .fontColor(this.theme().textPrimary)
         .backgroundColor(this.theme().glassCardBg)
-        .borderRadius(15)
-        .border({ width: 1, color: this.theme().divider })
+        .border({ width: 1, radius: 15, color: this.theme().divider })
         .enabled(!this.saving)
         .accessibilityText(`${item.id === this.failedId ? '重试取消隐藏' : '取消隐藏'} ${item.title}`)
         .onClick(() => this.onRestore(item.id))
@@ -102,8 +104,8 @@ export struct V2HiddenItemsSheet {
   }
 
   @Builder
-  private body(items: V2HiddenDrawerItem[]) {
-    if (this.phase !== 'ready' || items.length === 0) {
+  private body() {
+    if (this.phase !== 'ready' || this.itemsFor(this.kind).length === 0) {
       Column({ space: 9 }) {
         if (this.phase === 'loading') {
           LoadingProgress().width(24).height(24).color(this.theme().accent)
@@ -131,7 +133,7 @@ export struct V2HiddenItemsSheet {
     } else {
       Scroll() {
         Column() {
-          ForEach(items, (item: V2HiddenDrawerItem, index: number) => {
+          ForEach(this.itemsFor(this.kind), (item: V2HiddenDrawerItem, index: number) => {
             if (index > 0) {
               Divider().color(this.theme().divider).strokeWidth(1)
             }
@@ -174,15 +176,15 @@ export struct V2HiddenItemsSheet {
       .width('100%')
 
       Row({ space: 4 }) {
-        this.tab('分组', 'group', this.groups.length)
-        this.tab('会话', 'session', this.sessions.length)
+        this.tab('分组', 'group')
+        this.tab('会话', 'session')
       }
       .width('100%')
       .padding(4)
       .borderRadius(18)
       .backgroundColor(this.theme().accentSoftBg)
 
-      this.body(this.kind === 'group' ? this.groups : this.sessions)
+      this.body()
 
       if (this.notice.length > 0) {
         Row({ space: 7 }) {
