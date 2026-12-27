@@ -148,7 +148,7 @@ struct PairPage {
     const advertisedName = offer.hostDescriptor?.machineName?.trim() || '';
     const initialHost: PairedHostRecord = {
       id: knownHost?.id ?? `host_${Date.now().toString(36)}`,
-      name: advertisedName || knownHost?.name || this.displayAddress(endpoint) || 'Orca 主机',
+      name: advertisedName || knownHost?.name || this.displayAddress(endpoint) || '远程主机',
       endpoint,
       publicKeyB64: offer.publicKeyB64,
       deviceToken: offer.deviceToken,
@@ -239,11 +239,11 @@ struct PairPage {
     if (this.isPairing || this.isScanning) {
       return;
     }
+    const scanned = this.mode === 'confirm';
     if (this.savedHostId) {
-      await this.openHostChat(this.savedHostId, false);
+      await this.openHostChat(this.savedHostId, scanned);
       return;
     }
-    const scanned = this.mode === 'confirm';
     if (scanned && (this.lookupPhase !== 'ready' || this.needsRescan)) {
       return;
     }
@@ -285,7 +285,7 @@ struct PairPage {
       this.savedHostId = finalized.id;
       this.closePairingConnection();
       this.appendLog('配对完成，正在进入工作区...');
-      await this.openHostChat(finalized.id, false);
+      await this.openHostChat(finalized.id, scanned);
     } catch {
       if (this.activePairing === attempt) {
         this.appendLog('连接未完成');
@@ -358,7 +358,7 @@ struct PairPage {
     this.scannedHostName = '';
     this.scannedPlatform = '';
     this.scannedAddress = this.displayAddress(offer.endpoint);
-    this.scannedConnection = offer.relay ? 'Orca Relay' : '局域网连接';
+    this.scannedConnection = offer.relay ? 'Cloud Relay' : '局域网连接';
     this.errorText = '';
     this.logs = [];
 
@@ -403,7 +403,7 @@ struct PairPage {
   }
 
   private connectionLabel(path: string): string {
-    return path === 'relay' ? 'Orca Relay' : (path === 'tailscale' ? 'Tailscale' : '局域网连接');
+    return path === 'relay' ? 'Cloud Relay' : (path === 'tailscale' ? 'Tailscale' : '局域网连接');
   }
 
   private async openScannedHostSession(): Promise<void> {
@@ -503,7 +503,7 @@ struct PairPage {
         .width(38).height(38).backgroundColor(this.theme().glassIconBg)
         .accessibilityText('关闭').onClick(() => { this.helpOpen = false; })
       }.width('100%')
-      Text('1. 在电脑上打开 Orca，进入 Settings → Mobile。\n\n2. 在手机上点「扫码配对」，扫描电脑显示的二维码。\n\n3. 如果无法扫码，选择「输入配对码」，粘贴配对码或链接。')
+      Text('1. 在电脑端打开兼容桌面程序，进入 Settings → Mobile。\n\n2. 在手机上点「扫码配对」，扫描电脑显示的二维码。\n\n3. 如果无法扫码，选择「输入配对码」，粘贴配对码或链接。')
         .lineHeight(24).fontSize(15).fontColor(this.theme().textSecondary)
     }
     .width('100%')
@@ -532,7 +532,7 @@ struct PairPage {
   @Builder
   private manual() {
     Column({ space: 12 }) {
-      Text('从电脑端 Orca 复制配对码或链接。')
+      Text('从电脑端复制配对码或链接。')
         .width('100%').fontSize(15).fontColor(this.theme().textSecondary).margin({ bottom: 6 })
       Column() {
         TextArea({ text: this.codeInput, placeholder: '输入配对码或粘贴链接' })
@@ -636,7 +636,7 @@ struct PairPage {
         Text(this.scannedPlatform ? `${this.scannedPlatform} · ${this.scannedConnection}` : this.scannedConnection)
           .fontSize(13).fontColor(this.theme().textMuted)
         if (this.lookupPhase === 'error') {
-          Text('请确认电脑端 Orca 正在运行，再重新扫码。')
+          Text('请确认电脑端程序正在运行，再重新扫码。')
             .fontSize(13).fontColor(this.theme().textMuted)
         } else if (this.lookupPhase === 'ready' && this.scannedHostName.length > 0 && this.scannedAddress.length > 0) {
           Text(`直连地址 ${this.scannedAddress}`).fontSize(13).fontColor(this.theme().textMuted)
@@ -668,7 +668,7 @@ struct PairPage {
           .margin({ bottom: 2 })
         this.scannedHostCard()
       } else {
-        HOrcaHero({ title: '配对主机', subtitle: '在电脑端 Orca 打开 Settings → Mobile\n扫描页面上的二维码', pairing: true })
+        HOrcaHero({ title: '配对主机', subtitle: '在电脑端打开 Settings → Mobile\n扫描页面上的二维码', pairing: true })
       }
       Blank().layoutWeight(1)
       this.errorHint()

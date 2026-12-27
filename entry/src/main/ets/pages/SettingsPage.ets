@@ -1,3 +1,5 @@
+import { bundleManager, common, Want } from '@kit.AbilityKit';
+import { privacyManager } from '@kit.AppGalleryKit';
 import { promptAction, router } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { HostStore } from '../storage/HostStore';
@@ -12,6 +14,11 @@ interface SettingsRouteParams {
   hostId: string;
 }
 
+interface HostedPrivacyItem {
+  title: string;
+  url: string;
+}
+
 @Entry
 @Component
 struct SettingsPage {
@@ -21,7 +28,12 @@ struct SettingsPage {
   @StorageProp('smartGripUnavailable') smartGripUnavailable: boolean =
     !canIUse('SystemCapability.MultimodalAwareness.Motion');
   @State showCache: boolean = false;
+  @State showPrivacy: boolean = false;
+  @State privacyLoading: boolean = false;
+  @State privacyError: string = '';
+  @State hostedPrivacyLinks: HostedPrivacyItem[] = [];
   @State showAbout: boolean = false;
+  @State appVersion: string = '';
   @State securityExpanded: boolean = false;
   @State notificationsEnabled: boolean = true;
   @State bgKeepAliveEnabled: boolean = true;
@@ -38,7 +50,21 @@ struct SettingsPage {
     this.notificationsEnabled = HostStore.getInstance().getNotificationsEnabled();
     this.bgKeepAliveEnabled = HostStore.getInstance().getBackgroundKeepAliveEnabled();
     this.smartGripEnabled = HostStore.getInstance().getSmartGripEnabled();
+    this.loadAppVersion();
     this.refreshSystemNotifyPermission();
+  }
+
+  private loadAppVersion(): void {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      if (info && typeof info.versionName === 'string' && info.versionName.trim().length > 0) {
+        this.appVersion = info.versionName.trim();
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    this.appVersion = '1.0.1';
   }
 
   onPageShow(): void {
@@ -69,7 +95,7 @@ struct SettingsPage {
       const granted = await LocalNotificationService.getInstance().requestNotificationPermission(true);
       this.systemNotifyGranted = granted;
       if (!granted) {
-        this.notifyStatusHint = '系统通知权限未开启，请在手机「设置 → 通知 → HOrca」中允许横幅与提醒';
+        this.notifyStatusHint = '系统通知权限未开启，请在手机「设置 → 通知 → KoraDeck」中允许横幅与提醒';
       } else {
         this.notifyStatusHint = '已开启任务完成与确认提醒';
       }
@@ -101,7 +127,7 @@ struct SettingsPage {
       this.notifyStatusHint = '系统通知权限已开启';
       this.showToast('通知权限已授权');
     } else {
-      this.notifyStatusHint = '请前往手机「设置 → 通知 → HOrca」手动开启允许通知与横幅';
+      this.notifyStatusHint = '请前往手机「设置 → 通知 → KoraDeck」手动开启允许通知与横幅';
       this.showToast('未获得系统通知权限');
     }
   }
@@ -113,7 +139,7 @@ struct SettingsPage {
       this.notifyStatusHint = '测试通知已发送，请查看顶部横幅或通知栏';
       this.showToast('测试通知已发送');
     } else {
-      this.notifyStatusHint = '发送失败：请先在系统设置中允许 HOrca 发送通知';
+      this.notifyStatusHint = '发送失败：请先在系统设置中允许 KoraDeck 发送通知';
       this.showToast('通知权限未开启');
     }
   }
@@ -288,12 +314,107 @@ struct SettingsPage {
     .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
   }
 
+  private loadHostedPrivacyInfo(): void {
+    this.privacyLoading = true;
+    this.privacyError = '';
+    this.hostedPrivacyLinks = [];
+    try {
+      if (!canIUse('SystemCapability.AppGalleryService.PrivacyManager')) {
+        this.privacyError = '当前环境未启用华为隐私托管服务。';
+        this.privacyLoading = false;
+        return;
+      }
+      const info = privacyManager.getAppPrivacyMgmtInfo();
+      const items: HostedPrivacyItem[] = [];
+      if (info && Array.isArray(info.privacyInfo)) {
+        for (let i = 0; i < info.privacyInfo.length; i++) {
+          const link = info.privacyInfo[i];
+          const url = typeof link.url === 'string' ? link.url.trim() : '';
+          if (url.length === 0) {
+            continue;
+          }
+          const isStatement = link.type === privacyManager.AppPrivacyLinkType.PRIVACY_STATEMENT_LINK;
+          const label = isStatement ? '华为托管隐私政策' : ((link.name && link.name.trim().length > 0) ? link.name.trim() : '用户协议');
+          items.push({ title: label, url });
+        }
+      }
+      this.hostedPrivacyLinks = items;
+      if (items.length === 0) {
+        this.privacyError = '暂未获取到托管隐私声明链接，请通过华为应用市场安装正式版或稍后重试。';
+      }
+    } catch {
+      this.privacyError = '暂时无法获取华为托管隐私声明，请检查网络后重试。';
+    } finally {
+      this.privacyLoading = false;
+    }
+  }
+
+  private openExternalUrl(url: string): void {
+    try {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: url
+      };
+      ctx.startAbility(want).catch(() => {
+        this.showToast('无法打开隐私声明链接');
+      });
+    } catch {
+      this.showToast('无法打开隐私声明链接');
+    }
+  }
+
+  @Builder
+  private privacySheet() {
+    Column({ space: 16 }) {
+      this.sheetHeader('隐私与协议', () => { this.showPrivacy = false; })
+      Text('首次启动的隐私同意由华为隐私托管服务统一弹出，应用内不再重复弹出自建隐私弹窗。')
+        .fontSize(14).lineHeight(22).fontColor(this.theme().textSecondary)
+      if (this.privacyLoading) {
+        Row({ space: 10 }) {
+          LoadingProgress().width(20).height(20).color(this.theme().accent)
+          Text('正在读取华为托管隐私声明…').fontSize(14).fontColor(this.theme().textSecondary)
+        }
+        .width('100%').padding({ top: 8, bottom: 8 })
+      } else if (this.hostedPrivacyLinks.length > 0) {
+        Column() {
+          ForEach(this.hostedPrivacyLinks, (item: HostedPrivacyItem, idx: number) => {
+            if (idx > 0) {
+              this.rule()
+            }
+            this.linkRow($r('app.media.horca_secure'), item.title, () => {
+              this.openExternalUrl(item.url);
+            })
+          }, (item: HostedPrivacyItem) => `${item.title}_${item.url}`)
+        }.groupedSurface()
+      } else {
+        Column({ space: 12 }) {
+          Text(this.privacyError.length > 0 ? this.privacyError : '暂时无法获取华为托管隐私声明。')
+            .fontSize(14).lineHeight(22).fontColor(this.theme().textSecondary)
+          Button('重试').height(42).width('100%')
+            .backgroundColor(this.theme().buttonSecondaryBg).fontColor(this.theme().textPrimary)
+            .onClick(() => {
+              this.loadHostedPrivacyInfo();
+            })
+        }.width('100%')
+      }
+    }
+    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+  }
+
   @Builder
   private aboutSheet() {
     Column({ space: 18 }) {
-      this.sheetHeader('关于 HOrca', () => { this.showAbout = false; })
-      Image($r('app.media.horca_orca')).width(112).height(75).objectFit(ImageFit.Contain).accessibilityLevel('no')
-      Text('HOrca 是 Orca 的鸿蒙客户端。H 代表 HarmonyOS。')
+      this.sheetHeader('关于 KoraDeck', () => { this.showAbout = false; })
+      Column({ space: 8 }) {
+        Image($r('app.media.horca_orca')).width(112).height(75).objectFit(ImageFit.Contain).accessibilityLevel('no')
+        if (this.appVersion.length > 0) {
+          Text(`版本 ${this.appVersion}`)
+            .fontSize(13).fontColor(this.theme().textMuted)
+        }
+      }.alignItems(HorizontalAlign.Center)
+      Text('KoraDeck 是独立开发的远程工作台鸿蒙客户端，可在手机上安全连接你的电脑工作区。')
         .fontSize(15).lineHeight(24).fontColor(this.theme().textSecondary)
       Row() {
         Text('连接与安全').fontSize(15).layoutWeight(1).fontColor(this.theme().textPrimary)
@@ -303,7 +424,7 @@ struct SettingsPage {
       .width('100%').height(44)
       .onClick(() => { this.securityExpanded = !this.securityExpanded; })
       if (this.securityExpanded) {
-        Text('Orca E2EE v2 · X25519 + HKDF-SHA256 + XSalsa20-Poly1305\n设备认证使用 Ed25519 和 Pairing Ticket。')
+        Text('E2EE v2 · X25519 + HKDF-SHA256 + XSalsa20-Poly1305\n设备认证使用 Ed25519 和 Pairing Ticket。')
           .fontSize(14).lineHeight(23).fontColor(this.theme().textSecondary)
       }
     }
@@ -354,7 +475,12 @@ struct SettingsPage {
               this.rule()
               this.linkRow($r('app.media.horca_clean'), '清除本地缓存', () => { this.showCache = true; })
               this.rule()
-              this.linkRow($r('app.media.horca_about'), '关于 HOrca', () => {
+              this.linkRow($r('app.media.horca_secure'), '隐私与协议', () => {
+                this.showPrivacy = true;
+                this.loadHostedPrivacyInfo();
+              })
+              this.rule()
+              this.linkRow($r('app.media.horca_about'), '关于 KoraDeck', () => {
                 this.securityExpanded = false;
                 this.showAbout = true;
               })
@@ -373,6 +499,10 @@ struct SettingsPage {
       .width('100%').height('100%').backgroundColor(Color.Transparent)
 
       Row().width(0).height(0).bindSheet($$this.showCache, this.cacheSheet(), {
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+      })
+      Row().width(0).height(0).bindSheet($$this.showPrivacy, this.privacySheet(), {
         height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
         systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
       })

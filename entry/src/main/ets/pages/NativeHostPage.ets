@@ -43,7 +43,7 @@ struct NativeHostPage {
   private theme(): ThemePalette {
     return getTheme(this.colorScheme);
   }
-  @State hostName: string = 'Orca';
+  @State hostName: string = 'KoraDeck';
   @State phase: 'loading' | 'ready' | 'error' = 'loading';
   @State stageText: string = '正在建立加密连接...';
   @State errorMessage: string = '';

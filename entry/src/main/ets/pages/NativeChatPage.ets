@@ -700,7 +700,7 @@ struct NativeChatPage {
     const now = Date.now();
     if (now - this.lastBackPressAt > 2000) {
       this.lastBackPressAt = now;
-      this.showToast('再滑动一次退出 HOrca');
+      this.showToast('再滑动一次退出 KoraDeck');
       return true;
     }
     this.lastBackPressAt = 0;
@@ -1051,7 +1051,7 @@ struct NativeChatPage {
       }
     }
     const hostRec = HostStore.getInstance().getHostById(params.hostId);
-    this.v2HostName = hostRec ? hostRec.name : 'HOrca';
+    this.v2HostName = hostRec ? hostRec.name : 'KoraDeck';
     if (hostRec && hostRec.deviceId) {
       this.deviceClientId = hostRec.deviceId;
     }
@@ -6365,10 +6365,19 @@ struct NativeChatPage {
           if (this.getFileAttachments(item.attachments).length > 0) {
             this.buildFileChips(this.getFileAttachments(item.attachments), false)
           }
-          Row({ space: 10 }) {
+          Row({ space: 8 }) {
             Text(this.formatMsgTime(item.timestamp))
               .fontSize(10)
               .fontColor(this.theme().textMuted)
+            if (this.sessionKind !== 'terminal') {
+              Text('内容由 AI 生成')
+                .fontSize(10)
+                .fontColor(this.theme().textMuted)
+                .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                .backgroundColor(this.theme().subCardBg)
+                .borderRadius(999)
+                .border({ width: 0.8, color: this.theme().divider })
+            }
             Blank()
             Text('复制')
               .fontSize(11)
@@ -6378,6 +6387,7 @@ struct NativeChatPage {
               })
           }
           .width('100%')
+          .alignItems(VerticalAlign.Center)
           .margin({ top: 2 })
         }
         .width('100%')
@@ -7028,7 +7038,7 @@ struct NativeChatPage {
       })
 
       if (this.v2HomeState !== 'chat') {
-        Text(this.v2HomeState === 'empty-hosts' ? 'HOrca' : this.v2HostName)
+        Text(this.v2HomeState === 'empty-hosts' ? 'KoraDeck' : this.v2HostName)
           .layoutWeight(1)
           .fontSize(18)
           .fontWeight(FontWeight.Medium)
@@ -7140,13 +7150,13 @@ struct NativeChatPage {
           LoadingProgress().width(34).height(34).color(this.theme().accent)
           Text(this.v2HostStageText).fontSize(14).fontColor(this.theme().textMuted)
         } else if (this.v2HomeState === 'empty-hosts') {
-          HOrcaHero({ title: '欢迎使用 HOrca', subtitle: '连接电脑，随时继续你的会话。' })
+          HOrcaHero({ title: '欢迎使用 KoraDeck', subtitle: '连接电脑，随时继续你的会话。' })
           HOrcaAction({
             label: '配对主机',
             action: () => { router.pushUrl({ url: 'pages/PairPage' }).catch(() => {}); }
           }).margin({ top: 34 })
         } else if (this.v2HomeState === 'host-offline') {
-          HOrcaHero({ title: '主机已离线', subtitle: '请检查电脑上的 Orca 是否正在运行。', pairing: true })
+          HOrcaHero({ title: '主机已离线', subtitle: '请检查电脑端客户端是否正在运行。', pairing: true })
           HOrcaAction({
             label: '重新连接',
             action: () => { this.selectAndConnectHost(this.hostId, false); }
@@ -10366,7 +10376,7 @@ struct NativeChatPage {
                     .fontColor(this.theme().textPrimary)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: 144 })
+                    .constraintSize({ maxWidth: 168 })
                   SymbolGlyph($r('sys.symbol.chevron_down'))
                     .fontSize(13)
                     .fontColor([this.theme().textMuted])

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>HOrca · 品牌与启动</title>
+  <title>KoraDeck · 品牌与启动</title>
   <link rel="icon" href="horca/mark.svg">
   <link rel="stylesheet" href="prototype.css">
   <link rel="stylesheet" href="horca/app.css">
@@ -20,9 +20,9 @@
     <main>
       <section id="icon" hidden>
         <a class="hero-icon" href="horca/mark.svg" target="_blank" rel="noopener" aria-label="查看原始矢量图标">
-          <img src="horca/mark.svg" alt="HOrca 图标，一只跃出水面的虎鲸">
+          <img src="horca/mark.svg" alt="KoraDeck 应用图标">
         </a>
-        <h1>HOrca</h1>
+        <h1>KoraDeck</h1>
         <div class="sizes">
           <figure><img src="horca/mark.svg" width="64" height="64" alt="圆角方形"><figcaption>64</figcaption></figure>
           <figure><img src="horca/mark.svg" width="48" height="48" alt="圆形"><figcaption>48</figcaption></figure>
@@ -30,38 +30,14 @@
           <figure><img src="horca/mark.svg" width="24" height="24" alt="圆形"><figcaption>24</figcaption></figure>
         </div>
       </section>
-      <button id="launch" hidden aria-label="预览下一步，首次隐私授权">
+      <button id="launch" hidden aria-label="启动完成，直接进入主界面">
         <img class="jump" src="horca/mark.svg#solo" alt="">
-        <span class="wordmark">HOrca</span>
+        <span class="wordmark">KoraDeck</span>
       </button>
-      <section id="privacy" hidden>
-        <header>
-          <img class="small-mark" src="horca/mark.svg" width="78" height="78" alt="">
-          <h1>欢迎使用 HOrca</h1>
-          <p>连接电脑，随时继续你的工作。</p>
-        </header>
-        <div class="summary">
-          <div>
-            <i class="glass"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="3"/><path d="M9 21h6m-3-4v4"/></svg></i>
-            <div><h2>连接你的电脑</h2>
-              <p>HOrca 是第三方 Orca 客户端。你发送的消息和文件会直接传到配对的电脑，或经第三方中继转发。</p></div>
-          </div>
-          <div>
-            <i class="glass"><svg viewBox="0 0 24 24"><path d="M12 2 3.5 5.5V11c0 5.5 4.4 9.2 8.5 11 4.1-1.8 8.5-5.5 8.5-11V5.5Z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></svg></i>
-            <div><h2>由你决定何时授权</h2>
-              <p>使用语音时才申请麦克风权限，识别结束后文字会自动发送。拒绝后仍可打字。</p></div>
-          </div>
-        </div>
-        <footer>
-          <p>请先阅读<button data-doc="terms">《用户协议》</button>和<button data-doc="policy">《隐私政策》</button></p>
-          <button class="btn xl primary" id="accept">同意并继续</button>
-          <button class="decline" id="refuse">不同意</button>
-        </footer>
-      </section>
-      <section id="declined" hidden>
-        <h1>未同意协议</h1>
-        <p>HOrca 尚未连接任何电脑。<br>你可以关闭应用，或返回查看协议。</p>
-        <button class="btn xl glass" id="return">返回查看</button>
+      <section id="error" hidden>
+        <h1>暂时无法启动</h1>
+        <p>本地配置初始化失败，请重试。<br>首次隐私同意已交由华为系统托管，不再弹出应用内隐私页。</p>
+        <button class="btn xl glass" id="retry-launch">重试</button>
       </section>
     </main>
     <div class="gesture-bar" aria-hidden="true"><i></i></div>

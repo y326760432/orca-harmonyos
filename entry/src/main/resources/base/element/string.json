@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "HOrca Mobile Client for HarmonyOS"
+      "value": "KoraDeck Mobile Client for HarmonyOS"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "HOrca"
+      "value": "KoraDeck"
     },
     {
       "name": "EntryAbility_label",
-      "value": "HOrca"
+      "value": "KoraDeck"
     },
     {
       "name": "reason_microphone",

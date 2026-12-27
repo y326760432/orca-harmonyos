@@ -1,61 +1,9 @@
 /* Review data only. These values never reach a desktop host. */
 const mediaPath = '../entry/src/main/resources/base/media/';
-const demoRoot = '/Users/demo/orca/projects';
-const windowsRoot = 'C:\\Users\\demo\\orca\\projects';
+const demoRoot = '/Users/demo/projects';
+const windowsRoot = 'C:\\Users\\demo\\projects';
 // Embed the original brand assets so a standalone prototype preview can load them.
 const agents = {
-  antigravity: {
-    title: 'Antigravity',
-    summary: '多步规划推理与全栈开发助手',
-    icon: 'data:image/png;base64,' +
-      'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAABYlBMVEVHcEw5iPw2i/IziPztaDo3ifeJwGA6iPhkhug3ifjtVEg6' +
-      'ivgujO00h/8wivRztHQ0iftrgdLrhy41ifA0iPs+mMJNrp7rWEgwifjgryrcVmJ4wXDiUlmPeMCGxWK3w0FhprPZVmJato0pktxV' +
-      'jflCqKqjbqeLxWKQeL/opSZBp6z1Uj3Xuy01ifwwiPg1h/87if8wh/wvivRCiv4vi+8zktxNjPsvjek1ltEwj+Q5nMTwV0BDpK9R' +
-      'g+hZifJ5e8tMq6C7ZHk+h/k2h/nOW2lXsJBAn7mGdrx1vG9dgd1Jh/SebZ3lU07meDlitoKuZo1kfszdWlOgvlBWk69wgttBhe/I' +
-      'a14/iOTaZ01Cj87gpSxzfbOHdqeVcaxMh9O7uz90loxwiKFah77GelWfrVdToKGSe4uud2+kcIXlky6Sm22+qENyp37Mh0iHq2pf' +
-      'po6tmVeuh2LSszGJhonJlkKWi3VeO12PAAAALXRSTlMARBro/o/8f/1lxVMt8q79vAf6/cv6i23YVBo4QcePmg6TzuC5S3QaM6re' +
-      '4bufpM1dAAADxklEQVRYhZ2X+T9iURTAXz2VVIQYxowxY4wxM7wShWwVSrIvlchStopR+P/n3O0t3tqcH933/d5zzj339sFxBjE4' +
-      '0dOz3dbxwegbI/z09AEE221tsf9STJyC4IEIYh2t83+aTVEAht+t8l+aRPC4TVJoNYfBi4tms3b6+voIhjw2fG1JcAFRq9WwoJxv' +
-      '2wdB7GMrBcgE5e18Pr8fy7ZSxPgBRKVSe35+fmyUy2VsiMU+WU8A85UKCBpIcAKCbDZrOYURkkDlqfpcbSDDyUl+HxmspjB84HQ6' +
-      'nyCq1epbo3F3d0INVlNwyniIO2RYW0OGbkv8kNOZTnd1ddXr9cvLt5e3WzDEicHanRjGfB3zl5cvL7e39/fxeBwMFmvA/E79LwQI' +
-      'rmSGtX0rwzSUTqd3dtYBv7k5PLyCOEOGXWywUEP3MObXAUcCMBSvzs62qMFKDV0if4ji+rpYLIJhaxcbzPlxzK+uLi5ubBz2AS8z' +
-      '7MbXzGepX+L7+gqFAjLsIcM5TsL8Un9T8oVSqbS3t7dSTFGDqYDxCwtzc8DnmCGVOscGs4MckvjC3OzsbC6XWyqVNsFAFLs/zFog' +
-      '7Y/w+RwyLG1Khs9mLZDx8/PRaDSHFZugoAZjvlvOR6Mzvb29x8fHS0s4CWRInf80FIwp+RlqOMaGoxWkMG5Cv5Kfnp5KJpMJ0QCK' +
-      'lHETfsl5wKeQIJkARYYYQGHEj0j8DOGxAAyZDBja25HAqAlj8v0RHgqFiAAZlrHhyGXUAjUPIYiG5XZQGDWhT1F/iPKCMCk3tOs/' +
-      'rXbF/qGQz+9wu12dvDAZDCbCCSRACpuuwE3nj/C8h/3dFhCCwWA4HIlEkMGhK+iU56/4zI0F4Qwx6AogAbw/4t3KJRsxkBzsOrxX' +
-      'xqvOSm5wa9EQDjpAwHeqV11YgAyR7zqCUfEAfFrLAZZCJKJ9kHapgZoHZReLiHi01jmX2AC/doYu0aBdwyi7QSG9LvvENmiterUn' +
-      'QB50GsLaNTjEG6A/6zwzaBXJTlA9AlLYBGYYUa15WAJJfZ7jBphBvcsAK0BvzHB4BWRACtUKK4A34jnOzwzv9/GzBPQvOw67QA3v' +
-      'NvIyPmDMw2ERQTCsPMkA8NPoDdObISl8NAdFCh46gkZHyMImCEQh/7aX8gPmPLxbzCBl20l+RKwUwIpACrFfbsZr31JVeAVqoJfG' +
-      'y34E9F/bd+GhBgEPg53xGs+YXriYAU0NT/PXeUW0w8EM3Zyr9f3lOTg4fqq1+lm4icDHEd7kBmiFF58mz9n40IDL2r8yqiQCvN/+' +
-      'D+aPcPZ+RgT3AAAAAElFTkSuQmCC'
-  },
-  codex: {
-    title: 'Codex',
-    summary: '高效代码生成与命令行执行助手',
-    icon: 'data:image/svg+xml;base64,' +
-      'PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgd2lkdGg9IjY0IiBoZWln' +
-      'aHQ9IjY0IiBmaWxsPSIjMUYyOTM3IiBmaWxsLXJ1bGU9ImV2ZW5vZGQiPg0KICA8cGF0aCBkPSJNOS4yMDUgOC42NTh2LTIuMjZj' +
-      'MC0uMTkuMDcyLS4zMzMuMjM4LS40MjhsNC41NDMtMi42MTZjLjYxOS0uMzU3IDEuMzU2LS41MjMgMi4xMTctLjUyMyAyLjg1NCAw' +
-      'IDQuNjYyIDIuMjEyIDQuNjYyIDQuNTY2IDAgLjE2NyAwIC4zNTctLjAyNC41NDdsLTQuNzEtMi43NTlhLjc5Ny43OTcgMCAwMC0u' +
-      'ODU2IDBsLTUuOTcgMy40NzN6bTEwLjYwOSA4LjhWMTIuMDZjMC0uMzMzLS4xNDMtLjU3LS40MjktLjczN2wtNS45Ny0zLjQ3MyAx' +
-      'Ljk1LTEuMTE4YS40MzMuNDMzIDAgMDEuNDc2IDBsNC41NDMgMi42MTdjMS4zMDkuNzYgMi4xODkgMi4zNzggMi4xODkgMy45NDgg' +
-      'MCAxLjgwOC0xLjA3IDMuNDczLTIuNzYgNC4xNjN6TTcuODAyIDEyLjcwM2wtMS45NS0xLjE0MmMtLjE2Ny0uMDk1LS4yMzktLjIz' +
-      'OC0uMjM5LS40MjhWNS44OTljMC0yLjU0NSAxLjk1LTQuNDcyIDQuNTkxLTQuNDcyIDEgMCAxLjkyNy4zMzMgMi43MTIuOTI4TDgu' +
-      'MjMgNS4wNjdjLS4yODUuMTY2LS40MjguNDA0LS40MjguNzM3djYuODk4ek0xMiAxNS4xMjhsLTIuNzk1LTEuNTd2LTMuMzNMMTIg' +
-      'OC42NThsMi43OTUgMS41N3YzLjMzTDEyIDE1LjEyOHptMS43OTYgNy4yM2MtMSAwLTEuOTI3LS4zMzItMi43MTItLjkyN2w0LjY4' +
-      'Ni0yLjcxMmMuMjg1LS4xNjYuNDI4LS40MDQuNDI4LS43Mzd2LTYuODk4bDEuOTc0IDEuMTQyYy4xNjcuMDk1LjIzOC4yMzguMjM4' +
-      'LjQyOHY1LjIzM2MwIDIuNTQ1LTEuOTc0IDQuNDcyLTQuNjE0IDQuNDcyem0tNS42MzctNS4zMDNsLTQuNTQ0LTIuNjE3Yy0xLjMw' +
-      'OC0uNzYxLTIuMTg4LTIuMzc4LTIuMTg4LTMuOTQ4QTQuNDgyIDQuNDgyIDAgMDE0LjIxIDYuMzI3djUuNDIzYzAgLjMzMy4xNDMu' +
-      'NTcxLjQyOC43MzhsNS45NDcgMy40NDktMS45NSAxLjExOGEuNDMyLjQzMiAwIDAxLS40NzYgMHptLS4yNjIgMy45Yy0yLjY4OCAw' +
-      'LTQuNjYyLTIuMDIxLTQuNjYyLTQuNTE5IDAtLjE5LjAyNC0uMzguMDQ3LS41N2w0LjY4NiAyLjcxYy4yODYuMTY3LjU3MS4xNjcu' +
-      'ODU2IDBsNS45Ny0zLjQ0OHYyLjI2YzAgLjE5LS4wNy4zMzMtLjIzNy40MjhsLTQuNTQzIDIuNjE2Yy0uNjE5LjM1Ny0xLjM1Ni41' +
-      'MjMtMi4xMTcuNTIzem01Ljg5OSAyLjgzYTUuOTQ3IDUuOTQ3IDAgMDA1LjgyNy00Ljc1NkMyMi4yODcgMTguMzM5IDI0IDE1Ljg0' +
-      'IDI0IDEzLjI5NmMwLTEuNjY1LS43MTMtMy4yODItMS45OTgtNC40NDguMTE5LS41LjE5LS45OTkuMTktMS40OTggMC0zLjQwMS0y' +
-      'Ljc1OS01Ljk0Ny01Ljk0Ni01Ljk0Ny0uNjQyIDAtMS4yNi4wOTUtMS44OC4zMUE1Ljk2MiA1Ljk2MiAwIDAwMTAuMjA1IDBhNS45' +
-      'NDcgNS45NDcgMCAwMC01LjgyNyA0Ljc1N0MxLjcxMyA1LjQ0NyAwIDcuOTQ1IDAgMTAuNDljMCAxLjY2Ni43MTMgMy4yODMgMS45' +
-      'OTggNC40NDgtLjExOS41LS4xOSAxLS4xOSAxLjQ5OSAwIDMuNDAxIDIuNzU5IDUuOTQ2IDUuOTQ2IDUuOTQ2LjY0MiAwIDEuMjYt' +
-      'LjA5NSAxLjg4LS4zMDlhNS45NiA1Ljk2IDAgMDA0LjE2MiAxLjcxM3oiLz4NCjwvc3ZnPg0K'
-  },
   dsh: {
     title: 'DeepSeek Harness',
     summary: 'DeepSeek 原生 Agent Harness',
@@ -69,63 +17,65 @@ const agents = {
       'F274k4JeZ9R64IkJP7vvkiEWPYjyE09+IBjGruZP5+v7TgCyzYiiBxUIv73SeBt9MuzanW+Jqxpkmeg2AVEYt+qF4NL2nTYRTMjWJoqHo9Ab' +
       'GXY3XF8fcUlKvV+Nn7yTtk4paDS5VXL3zmpEbA7H3eWM9lv/ynR3u+1YP4Twrx7ZwO5HE96/0SHq0xL85oX/tX9oPzfJQBauYBFiAAAAAElF' +
       'TkSuQmCC'
+  },
+  qwen: {
+    title: 'Qwen Code',
+    summary: '通义千问 Qwen Code 助手',
+    icon: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAMAAACdt4HsAAAAflBMVEVHcExmV/VqKe5+d/lxXvVmUfRsV/V7cfhnRPJkRfNjUvWWlPuNh/qCfPn///9lTfRkUvVpNO9mO/FpLO5lWPZmR/NmQfJvX/ZzaPeEevj6+v+Ph/mnnvnNyfyhlPjd2v1fIO/u7f5bRvTn5P1YMfL19P+GavRdC+3Ev/u9svmSOzyqAAAADnRSTlMAvOtYEpQ4/lvE51XMmHjob3kAAAQQSURBVFiFnZfrgpowEIV164W1LQkBgtxDAIH3f8HmOgkWtPb4Zxd3vp3MmZno4bCp4/1+f1yv1zz/ddr+i9cKknsmEFeJ+PU/gCQfUWYQ+eXz+DPvwyoBwsfxJ9SEYShSkASB+PEp4EgLAZglQSM+jL/QJZTKksQQfn8GuCEVH7ZcESTiB+in1itvg6HWgLBEQFDFFCqFmqapqhcE+jDx4ZLiZAdR7XfHeehN/EgQfiJcDUEg9rrjREubQEmRIOwkUTY7gO+hK3R8P6RogwCIn5vxF1KNhSZkNHWErXNsAm5p248KUA8CIAnrQnjn8Lvj+G1EmrrtFIEQQqlhmCxsXxlG6aw84lw8ewjhZtYpLNlD62rPrVTqCiofckjhkvDWlp4uNoV36t2Q3RKc2MdzPtf9PwFymLFAnI4v9jla5n9KYb5DK8nyYG5D2kyk0BVvCdkRelcDGvvOo5rb94eoMuvBScUneOjMWx2Z39exw2ewUDmMMbraN5tSVOFNBmV28CsgAZjYNRCSR66m3qkysj81LgFdAglA2AJmFsVakRAhqim5UGlBVZ6c1ilIAHVWRlo6VDW0bOmkBs0YTFBtoACIgJWTjvcJKCVzC+or7DbKTcULgLMyj9cpSALPx85pzG5uB9gMUrBynKL4+RBi03gKax64YTQAxGGfVmxVQUEgVRgW3ivMEwCcLCCFjR6K+Hh1CPpXL3HfSgOgCKycTAoRoZIwzNBnkCV2VmIDSAewMvXagFKS2efLYHdHwT0rLYAOzsrYqyODjcPRHVi+lQaQEjeVXh2jHA7AEYdC+VZaAGVwMU3uEGy0lRvknraA1rfSAghY2UAKcWWfXeWS5vBrjp2VFkAZZMhMClEE/1LdVmiAhHwrLYCA48ZKwsBCpIYKo7ye51q+vG6CDEj8bCWceRnMZYW4FnJDeXYAwtZWTmC8uu3MdScuK3ldwWbEHiBeWRk7CwkAFEEw3Gb0AWTSVhZFL1KYoGLMLAYAJGDCBa8AsbayGLuSMfDsYW5bLwVog9saEE21jm9rxmx8zbztpgHQiIGdxpQMAxOamAL09fxwlqz2oyLAKMA4k6XXakedwELAQvYE8CwUG8UAYLPLCnYiAQQWMthN+qPI8dvFyy5QABh1U4G5coMRW8DtsCW9VPNVvEggBgsn2G7bHxADCYClrCvYzqXrqNgu2O/NeGmkN6XGwiUGCyfYTXsfki8CED4l4Cx0G/q8Ey+amVddD2rF/69SsHCC3bQbL77ncNFFUozpXmJ2KosJNkuwDzicgmdN5nN3yexV//UifkNnPZVyJM1F9ek3QKauE7UUVAp7Fu4qkFNZT7HV59+CvyJpYRzrIuxbuKvLtCwugc/jxReY2OmVhfv6Au1U8A/YaNG9yXx8jwAAAABJRU5ErkJggg=='
+  },
+  kimi: {
+    title: 'Kimi',
+    summary: 'Moonshot Kimi 编程助手',
+    icon: 'data:image/png;base64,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'
   }
 };
 
 const demoHosts = [
   {
     id: 'mac', name: 'Mac-Studio', endpoint: 'ws://192.0.2.10:6768', relay: true, last: '刚刚', root: demoRoot,
-    defaultAgentId: 'codex', defaultModelIds: { codex: 'gpt-5.3-codex-mini' }
+    defaultAgentId: 'dsh', defaultModelIds: { dsh: 'deepseek-v4.1-flash' }
   },
   {
-    id: 'windows', name: 'DESKTOP-ORCA', endpoint: 'ws://192.0.2.20:6768', relay: false, last: '12 分钟前', root: windowsRoot,
-    defaultAgentId: 'antigravity', defaultModelIds: { antigravity: 'gemini-3-pro' }
+    id: 'windows', name: 'DESKTOP-DEV', endpoint: 'ws://192.0.2.20:6768', relay: false, last: '12 分钟前', root: windowsRoot,
+    defaultAgentId: 'qwen', defaultModelIds: { qwen: 'qwen3-coder-plus' }
   }
 ];
 
 const demoUsageSnapshot = {
-  hostName: 'DESKTOP-ORCA',
+  hostName: 'DESKTOP-DEV',
   capturedAt: Date.UTC(2026, 11, 16, 1, 45),
   providers: [
-    { name: 'Codex', icon: 'codex', switchScope: '新会话', accounts: [
-      { label: '账号 1', current: true, plan: 'Plus', groups: [{ windows: [
-        { label: '5 小时额度', used: 46, resetsAt: Date.UTC(2026, 11, 16, 5, 12) },
-        { label: '每周额度', used: 12, resetsAt: Date.UTC(2026, 11, 23, 12, 5) }
+    { name: 'DeepSeek', icon: 'dsh', switchScope: '新会话', accounts: [
+      { label: '账号 1', current: true, plan: 'API 账号', balances: [{ currency: 'CNY', amount: 8.23 }], groups: [{ windows: [
+        { label: '5 小时额度', used: 32, resetsAt: Date.UTC(2026, 11, 16, 5, 12) },
+        { label: '每周额度', used: 14, resetsAt: Date.UTC(2026, 11, 23, 12, 5) }
       ] }] },
-      { label: '系统账号', message: '用量暂不可用' }
+      { label: '备用账号', message: '用量暂不可用' }
     ] },
-    { name: 'Antigravity', icon: 'antigravity', switchScope: '主机 agy 登录', accounts: [
+    { name: 'Qwen Code', icon: 'qwen', switchScope: '主机登录', accounts: [
       { label: '账号 1', current: true, groups: [
-        { label: 'Gemini 模型', windows: [
-          { label: '5 小时额度', used: 15, resetsAt: Date.UTC(2026, 11, 16, 6, 20) },
-          { label: '每周额度', used: 70, resetsAt: Date.UTC(2026, 11, 22, 2, 10) }
-        ] },
-        { label: 'Claude 和 GPT 模型', windows: [
-          { label: '5 小时额度', used: 0 },
-          { label: '每周额度', used: 0 }
+        { label: '代码推理额度', windows: [
+          { label: '5 小时额度', used: 18, resetsAt: Date.UTC(2026, 11, 16, 6, 20) },
+          { label: '每周额度', used: 45, resetsAt: Date.UTC(2026, 11, 22, 2, 10) }
         ] }
       ] },
-      { label: '账号 2', message: '尚未读取用量' },
-      { label: '账号 3', message: '尚未读取用量' }
+      { label: '账号 2', message: '尚未读取用量' }
     ] },
-    { name: 'DeepSeek', icon: 'dsh', accounts: [
-      { label: 'API 账号', balances: [{ currency: 'CNY', amount: 8.23 }] }
-    ] },
-    { name: 'GitHub Copilot', accounts: [
+    { name: 'Kimi', icon: 'kimi', accounts: [
       { label: '已登录账号', message: '额度暂不可用' }
     ] }
   ]
 };
 
 const demoSessions = {
-  'async-question': { title: 'Chinese Greeting', agent: 'Codex', status: 'working', updated: '22:24', preview: '待确认通知跳转的处理方式。' },
-  'markdown-table': { title: '早报分析', agent: 'Codex', status: 'idle', updated: '08:15', preview: '已整理示例标的与核对记录。' },
-  'svg-demo': { title: '鹈鹕骑车SVG动画设计', agent: 'Antigravity', status: 'idle', unread: true, updated: '刚刚', preview: '已生成海滨鹈鹕骑车交互画布与独立 SVG 动画文件。' },
-  codex: { title: '核对文件预览交互', agent: 'Codex', status: 'idle', updated: '刚刚', preview: '已检查 Markdown、HTML 预览和带行号的代码链接。' },
-  review: { title: '确认原型审核范围', agent: 'Antigravity', status: 'attention', unread: true, updated: '6 分钟前', preview: '需要确认要审核的页面与状态。' },
+  'async-question': { title: 'Chinese Greeting', agent: 'DeepSeek Harness', status: 'working', updated: '22:24', preview: '待确认通知跳转的处理方式。' },
+  'markdown-table': { title: '早报分析', agent: 'DeepSeek Harness', status: 'idle', updated: '08:15', preview: '已整理示例标的与核对记录。' },
+  'svg-demo': { title: '鹈鹕骑车SVG动画设计', agent: 'Qwen Code', status: 'idle', unread: true, updated: '刚刚', preview: '已生成海滨鹈鹕骑车交互画布与独立 SVG 动画文件。' },
+  codex: { title: '核对文件预览交互', agent: 'DeepSeek Harness', status: 'idle', updated: '刚刚', preview: '已检查 Markdown、HTML 预览和带行号的代码链接。' },
+  review: { title: '确认原型审核范围', agent: 'Qwen Code', status: 'attention', unread: true, updated: '6 分钟前', preview: '需要确认要审核的页面与状态。' },
   terminal: { title: 'Terminal 1', agent: 'Terminal', kind: 'terminal', status: 'idle', updated: '12 分钟前', preview: '构建任务执行完成，等待下一条指令。' },
-  running: { title: '整理会话交互状态', agent: 'Antigravity', status: 'working', unread: true, updated: '刚刚', preview: '正在阅读会话列表和工作区交互。' },
-  failed: { title: '同步工作区会话', agent: 'Codex', status: 'error', updated: '25 分钟前', preview: '连接中断，点击进入后重试。' }
+  running: { title: '整理会话交互状态', agent: 'Kimi', status: 'working', unread: true, updated: '刚刚', preview: '正在阅读会话列表和工作区交互。' },
+  failed: { title: '同步工作区会话', agent: 'DeepSeek Harness', status: 'error', updated: '25 分钟前', preview: '连接中断，点击进入后重试。' }
 };
 
 const demoAsyncQuestions = [
@@ -137,8 +87,8 @@ const demoAsyncQuestions = [
 ];
 
 const demoGroups = [
-  { id: 'harmony', name: 'orca-harmonyos', branch: 'master', sessions: ['svg-demo', 'codex', 'review', 'terminal'] },
-  { id: 'workspace', name: 'orca-workspace', branch: 'main', sessions: ['running', 'failed'] },
+  { id: 'harmony', name: 'harmonyos-app', branch: 'master', sessions: ['svg-demo', 'codex', 'review', 'terminal'] },
+  { id: 'workspace', name: 'dev-workspace', branch: 'main', sessions: ['running', 'failed'] },
   { id: 'notes', name: 'notes', branch: 'main', sessions: [], collapsed: true }
 ];
 
@@ -288,19 +238,18 @@ const terminalActions = {
 };
 
 const demoModelsByAgent = {
-  antigravity: [
-    { id: 'gemini-3-flash', label: '快速', detail: 'Gemini 3 Flash · 响应快，适合日常开发', badge: '默认' },
-    { id: 'gemini-3-pro', label: 'Gemini 3 Pro', detail: '强推理与多步骤代码重构' },
-    { id: 'claude-sonnet-4', label: 'Claude Sonnet 4', detail: '长上下文分析与架构设计' }
-  ],
-  codex: [
-    { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', detail: '高精度代码生成与命令行工具调用', badge: '默认' },
-    { id: 'gpt-5.3-codex-mini', label: 'Codex Mini', detail: '轻量快速补全与简单修改' },
-    { id: 'o4-mini', label: 'o4-mini', detail: '复杂排错与算法推理' }
-  ],
   dsh: [
-    { id: 'deepseek-v4-flash', label: 'DeepSeek V4 Flash', detail: '高速推理与代码编辑', badge: '默认' },
-    { id: 'deepseek-v4-reasoner', label: 'DeepSeek V4 Reasoner', detail: '深度规划与复杂调试' }
+    { id: 'deepseek-v4.1-flash', label: 'DeepSeek-V4.1-Flash', detail: '高速推理与代码编辑', badge: '默认' },
+    { id: 'deepseek-v4-pro', label: 'DeepSeek-V4-Pro', detail: '深度规划与复杂调试' },
+    { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash', detail: '轻量快速补全与日常开发' }
+  ],
+  qwen: [
+    { id: 'qwen3-coder-plus', label: 'Qwen3 Coder Plus', detail: '高精度代码生成与命令行工具调用', badge: '默认' },
+    { id: 'qwen3-max', label: 'Qwen3 Max', detail: '长上下文分析与架构设计' }
+  ],
+  kimi: [
+    { id: 'kimi-k2', label: 'Kimi K2', detail: '多步骤任务与日常开发协作', badge: '默认' },
+    { id: 'kimi-k2-thinking', label: 'Kimi K2 Thinking', detail: '复杂排错与深度推理' }
   ]
 };
 

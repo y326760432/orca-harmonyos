@@ -3,13 +3,13 @@
 window.horcaBots = (() => {
   const catalogs = {
     mac: [
-      { id: 'project-review', name: '项目审阅', agent: 'Codex', home: 'bot-review-home', reply: '已看过当前分支，可以继续核对会话入口。' },
-      { id: 'notes', name: '会议记录', agent: 'Antigravity', home: 'bot-notes-home', reply: '今天要整理哪次会议的记录？' },
-      { id: 'weekly', name: '周报助手', agent: 'Codex', home: '' }
+      { id: 'project-review', name: '项目审阅', agent: 'DeepSeek Harness', home: 'bot-review-home', reply: '已看过当前分支，可以继续核对会话入口。' },
+      { id: 'notes', name: '会议记录', agent: 'Qwen Code', home: 'bot-notes-home', reply: '今天要整理哪次会议的记录？' },
+      { id: 'weekly', name: '周报助手', agent: 'DeepSeek Harness', home: '' }
     ],
     windows: [
-      { id: 'build', name: '构建助手', agent: 'Codex', home: 'bot-build-home', reply: '我可以帮你查看 Windows 主机上的构建记录。' },
-      { id: 'project-review', name: '项目审阅', agent: 'Antigravity', home: 'bot-review-windows-home', reply: '这是 Windows 主机上项目审阅的主会话。' }
+      { id: 'build', name: '构建助手', agent: 'DeepSeek Harness', home: 'bot-build-home', reply: '我可以帮你查看 Windows 主机上的构建记录。' },
+      { id: 'project-review', name: '项目审阅', agent: 'Qwen Code', home: 'bot-review-windows-home', reply: '这是 Windows 主机上项目审阅的主会话。' }
     ]
   };
   const mark = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="4"/><path d="M12 3v4M2 12v3m20-3v3M9 12h.01M15 12h.01m-5 3h4"/></svg>`;
@@ -38,7 +38,7 @@ window.horcaBots = (() => {
       if (scenario === 'long') {
         bots = bots.concat(Array.from({ length: 24 }, (_, index) => ({
           id: `demo-${index + 1}`, home: `bot-demo-${index + 1}-home`,
-          name: `项目助手 ${index + 1}`, agent: 'Codex', reply: '这是用于审核滚动的示例主会话。'
+          name: `项目助手 ${index + 1}`, agent: 'DeepSeek Harness', reply: '这是用于审核滚动的示例主会话。'
         })));
       }
       phase = ['empty', 'disabled', 'error', 'offline'].includes(scenario) ? scenario : bots.length ? 'ready' : 'empty';

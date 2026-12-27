@@ -21,16 +21,16 @@ const hPaths = {
 };
 const symbol = name => `<svg aria-hidden="true" viewBox="0 0 24 24" class="symbol"><path d="${hPaths[name]}"/></svg>`;
 const art = name => `<div class="art"><img src="horca/${name}.webp" alt=""></div>`;
-const welcome = () => `<div class="welcome">${art('orca')}<h2>你好，我是 <b>HOrca</b></h2><p>今天想一起做点什么？</p></div>`;
+const welcome = () => `<div class="welcome">${art('orca')}<h2>你好，我是 <b>KoraDeck</b></h2><p>今天想一起做点什么？</p></div>`;
 
 function home(menu, host, phase) {
-  const header = `<header class="topbar plain-title">${menu}<h1 class="ellipsis">${escapeHtml(host?.name || 'HOrca')}</h1></header>`;
+  const header = `<header class="topbar plain-title">${menu}<h1 class="ellipsis">${escapeHtml(host?.name || 'KoraDeck')}</h1></header>`;
   if (phase === 'loading') return header + loading('正在连接主机…');
   let content = welcome() + button('新建会话','v2-new-session','primary xl fill');
   if (!host) {
-    content = `${art('orca')}<h2>欢迎使用 HOrca</h2><p>连接电脑，随时继续你的会话。</p>${button('配对主机','pair','primary xl fill')}`;
+    content = `${art('orca')}<h2>欢迎使用 KoraDeck</h2><p>连接电脑，随时继续你的会话。</p>${button('配对主机','pair','primary xl fill')}`;
   } else if (phase === 'error') {
-    content = `${art('pair')}<h2>主机已离线</h2><p>请检查电脑上的 Orca 是否正在运行。</p>
+    content = `${art('pair')}<h2>主机已离线</h2><p>请检查电脑端客户端是否正在运行。</p>
       ${button('重新连接','v2-reconnect','primary xl fill')}${button('选择其他主机','v2-host-picker','xl fill')}`;
   }
   return `${header}<div class="home-state scroll" data-scroll><div>${content}</div></div>`;
@@ -47,20 +47,21 @@ function renderPairing() {
     <div class="pair-intro">${art('pair')}<h2>${escapeHtml(demoHosts[0].name)}</h2>
     <p>请确认这是你要连接的电脑。</p></div>
     <form class="pair-actions" id="pair-form">
-      <button id="pair-submit" class="btn primary xl" ${pair.busy ? 'disabled' : ''}>
-        ${pair.busy ? spinner(true) + '正在连接…' : '确认并连接'}</button>
-      <button type="button" class="btn glass xl" data-action="scan" ${pair.busy ? 'disabled' : ''}>重新扫码</button>
+      ${pair.error ? `<p class="error" role="alert">${escapeHtml(pair.error)}</p>` :
+        `<button id="pair-submit" class="btn primary xl" ${pair.busy ? 'disabled' : ''}>
+          ${pair.busy ? spinner(true) + '正在连接…' : '确认并连接'}</button>`}
+      <button type="button" class="btn ${pair.error ? 'primary' : 'glass'} xl" data-action="scan" ${pair.busy ? 'disabled' : ''}>重新扫码</button>
     </form>${shield}</div>`;
   if (!manual) return `${top}<div class="scroll pairing" data-scroll>
     <div class="pair-intro">${art('pair')}<h2>配对主机</h2>
-      <p>在电脑端 Orca 打开 <span>Settings → Mobile</span><br>扫描页面上的二维码</p></div>
+      <p>在电脑端打开 <span>Settings → Mobile</span><br>扫描页面上的二维码</p></div>
     <div class="pair-actions">
       <button class="btn primary xl" data-action="scan">${symbol('scan')}扫码配对</button>
       <button class="btn xl glass" data-action="manual">${symbol('key')}输入配对码</button>
     </div>${shield}</div>`;
   return `${top}<div class="scroll pairing" data-scroll>
     <form id="pair-form">
-      <p>从电脑端 Orca 复制配对码或链接。</p>
+      <p>从电脑端复制配对码或链接。</p>
       <div class="glass code-field">
         <textarea id="pair-code" aria-label="配对码或链接" placeholder="输入配对码或粘贴链接" spellcheck="false" ${pair.busy ? 'disabled' : ''}>${escapeHtml(pair.code)}</textarea>
         <button type="button" data-action="paste" ${pair.busy ? 'disabled' : ''}>${symbol('copy')}粘贴</button>
@@ -104,7 +105,7 @@ function preferencesView() {
       ${item('usage','用量统计','open-usage')}
       ${item('clean','清除本地缓存','clear-cache')}
       ${item('secure','隐私与协议','privacy-hub')}
-      ${item('about','关于 HOrca','about')}
+      ${item('about','关于 KoraDeck','about')}
     </div></section>
   </div>`;
 }
@@ -122,14 +123,14 @@ function notificationReview(mode) {
   const hostId = 'mac';
   const workspace = getWorkspace(hostId);
   const target = { page: 'chat', hostId, sessionId: 'chinese-greeting' };
-  workspace.sessions[target.sessionId] = { title: 'Chinese Greeting', agent: 'Codex', kind: 'chat', status: 'idle' };
+  workspace.sessions[target.sessionId] = { title: 'Chinese Greeting', agent: 'DeepSeek Harness', kind: 'chat', status: 'idle' };
   workspace.groups.find(group => group.id === 'harmony').sessions.push(target.sessionId);
   getConversation(target).messages.push({ type: 'assistant', text: '隐藏与恢复功能已提交并推送。', time: '22:17' });
   workspace.sessions.terminal.title = '鹈鹕蹬车海边动画';
   workspace.sessions.terminal.activityAt = 100;
   prepareRoute({ page: 'chat', hostId, sessionId: 'terminal' });
   notificationBanner.innerHTML = `<button type="button" data-action="review-open-notification">
-    <small>HOrca · 任务通知</small><strong>orca-harmonyos - Codex 已完成</strong>
+    <small>KoraDeck · 任务通知</small><strong>harmonyos-app - DeepSeek 已完成</strong>
     <span>隐藏与恢复功能已提交并推送。</span></button>`;
   actions['review-open-notification'] = () => {
     dismissNotificationBanner();
@@ -146,7 +147,7 @@ function notificationReview(mode) {
 }
 
 function init() {
-  Object.assign(sampleImage, {name:'HOrca.webp', url:'horca/orca.webp', size:'187 KB'});
+  Object.assign(sampleImage, {name:'KoraDeck.webp', url:'horca/orca.webp', size:'187 KB'});
   views.pair = renderPairing;
   views.settings = preferencesView;
   Object.assign(actions, {
@@ -164,7 +165,7 @@ function init() {
       } else goBack();
     },
     help: () => infoSheet('help','如何配对主机？',`<ol>
-      <li>在电脑上打开 Orca，进入 Settings → Mobile。</li>
+      <li>在电脑端打开兼容桌面程序，进入 Settings → Mobile。</li>
       <li>在手机上点「扫码配对」，扫描电脑显示的二维码。</li>
       <li>如果无法扫码，选择「输入配对码」，粘贴配对码或链接。</li></ol>`),
     scan: () => infoSheet('scan','扫码配对',`
@@ -175,21 +176,33 @@ function init() {
       pair = { ...newPair(), scanned:true, code:'ORCA-DEMO' };
       render();
     },
-    about: () => infoSheet('about','关于 HOrca',`<div class="about-art">${art('orca')}</div>
-      <p>HOrca 是独立开发的第三方客户端，未获 Orca 官方授权。使用前需要在电脑上安装 Orca。</p>
+    about: () => infoSheet('about','关于 KoraDeck',`<div class="about-art">${art('orca')}<p class="about-version">版本 1.0.1</p></div>
+      <p>KoraDeck 是独立开发的远程工作台鸿蒙客户端，可在手机上安全连接你的电脑工作区。</p>
       <details class="advanced"><summary>连接与安全${symbol('right')}</summary>
-      <p>Orca E2EE v2 · X25519 + HKDF-SHA256 + XSalsa20-Poly1305</p><p>设备认证使用 Ed25519 和 Pairing Ticket。</p></details>`),
-    'privacy-hub': () => infoSheet('privacy-hub','隐私与协议',`<div class="glass legal-list">
-      ${item('secure','隐私政策','read-policy')}
-      ${item('about','用户协议','read-terms')}
-      ${item('clean','撤回同意','withdraw')}</div>`),
-    'read-policy': () => infoSheet('policy','隐私政策',`<article class="legal-copy">${window.horcaAgreements('policy')}</article>`),
-    'read-terms': () => infoSheet('terms','用户协议',`<article class="legal-copy">${window.horcaAgreements('terms')}</article>`),
-    withdraw: () => infoSheet('withdraw','撤回同意？',`<p>将断开主机连接并停止后台监听。配对记录和偏好仍保留在本机。电脑上已开始的任务可能继续运行。</p>
-      <div class="choice-row">${button('取消','privacy-hub','lg')}${button('撤回同意','confirm-withdraw','danger lg')}</div>`),
-    'confirm-withdraw'() {
-      location.replace('first-run.html?start=withdrawn&theme=' + document.documentElement.dataset.theme);
+      <p>E2EE v2 · X25519 + HKDF-SHA256 + XSalsa20-Poly1305</p><p>设备认证使用 Ed25519 和 Pairing Ticket。</p></details>`),
+    'privacy-hub': () => infoSheet('privacy-hub','隐私与协议',`<p>首次启动的隐私同意由华为隐私托管服务统一弹出，应用内不再重复弹出自建隐私弹窗。</p>
+      <div class="glass legal-list">
+      ${item('secure','华为托管隐私政策','read-hosted-policy')}
+      ${item('about','用户协议','read-terms')}</div>`),
+    'read-hosted-policy'(mode) {
+      const state = typeof mode === 'string' && mode ? mode : (params.get('privacy') === 'error' ? 'error' : params.get('privacy') === 'loading' ? 'loading' : 'ready');
+      if (state === 'loading') {
+        infoSheet('policy','隐私政策',`<div class="state-box">${spinner()}<p>正在从华为隐私托管服务读取隐私声明…</p></div>`);
+        return;
+      }
+      if (state === 'error') {
+        infoSheet('policy','隐私政策',`<div class="state-box"><p>暂时无法获取华为托管隐私声明，请检查网络后重试。</p>
+          ${button('重试','retry-hosted-policy','primary lg fill')}</div>`);
+        return;
+      }
+      infoSheet('policy','隐私政策',`<p>来源：华为隐私托管服务（<code>privacyManager.getAppPrivacyMgmtInfo</code>）</p>
+        <article class="legal-copy">${window.horcaAgreements('policy')}</article>`);
     },
+    'retry-hosted-policy'() {
+      actions['read-hosted-policy']('loading');
+      setTimeout(() => actions['read-hosted-policy']('ready'), 450);
+    },
+    'read-terms': () => infoSheet('terms','用户协议',`<article class="legal-copy">${window.horcaAgreements('terms')}</article>`),
     'clear-cache': () => infoSheet('cache','清除本地缓存？',`<p>将移除本机缓存的图片和临时文件，主机上的文件不受影响。</p>
       <div class="choice-row">${button('取消','dismiss','lg')}${button('清除','confirm-cache','danger lg')}</div>`),
     'confirm-cache'() { closeSheet(); toast('已清除本地缓存'); }
@@ -232,6 +245,15 @@ function init() {
       if (start === 'hidden') actions['v2-hidden'](params.get('tab') === 'sessions' ? 'sessions' : 'groups');
       if (start === 'bots') document.querySelector('#v2-drawer [data-action="bots-toggle"]')?.click();
     });
+  }
+  if (start === 'about') {
+    queueMicrotask(() => actions.about());
+  }
+  const privacyState = params.get('privacy');
+  if (privacyState === 'hub') {
+    queueMicrotask(() => actions['privacy-hub']());
+  } else if (['ready','loading','error'].includes(privacyState)) {
+    queueMicrotask(() => actions['read-hosted-policy'](privacyState));
   }
 }
 window.horca = { welcome, home, init };

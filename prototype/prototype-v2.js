@@ -87,8 +87,8 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     }
     if (id === 'mac') {
       const examples = [
-        { id: 'v2-build', title: '整理构建产物', group: 'harmony', agent: 'Codex', unread: true, preview: '已整理本次构建的输出文件。' },
-        { id: 'v2-layout', title: '校对工作区布局', group: 'workspace', agent: 'Antigravity', unread: false, preview: '已记录窄屏布局的核对结果。' }
+        { id: 'v2-build', title: '整理构建产物', group: 'harmony', agent: 'DeepSeek Harness', unread: true, preview: '已整理本次构建的输出文件。' },
+        { id: 'v2-layout', title: '校对工作区布局', group: 'workspace', agent: 'Qwen Code', unread: false, preview: '已记录窄屏布局的核对结果。' }
       ];
       for (const example of examples) {
         const { id: sessionId, title, group, agent, unread, preview } = example;
@@ -101,7 +101,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
         project.drawerHidden = true;
         project.sessions.push('chinese-greeting');
         workspace.groups.push({ id: 'greeting-worktree', name: 'orca-harmonyos · Chat greeting', sessions: [], drawerHidden: true });
-        workspace.sessions['chinese-greeting'] = { title: 'Chinese Greeting', agent: 'Codex', kind: 'chat', status: 'idle', updated: '刚刚' };
+        workspace.sessions['chinese-greeting'] = { title: 'Chinese Greeting', agent: 'DeepSeek Harness', kind: 'chat', status: 'idle', updated: '刚刚' };
         getConversation({ hostId: id, sessionId: 'chinese-greeting' }).messages.push({ type: 'assistant', text: '你好！', time: '21:21' });
         workspace.sessions['v2-build'].drawerHidden = true;
       }
@@ -539,14 +539,14 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     toast('已移除主机');
   }
 
-  function startSession(groupId, setup) {
+  function startSession(groupId, setup, replace = false) {
     if (!hostId) return;
     const workspace = workspaceFor();
     if (workspace.phase !== 'ready') return;
     const group = workspace.groups.find(item => item.id === groupId && !item.drawerHidden) || defaultGroup(workspace);
     const sessionId = `session-${++sequence}`;
     workspace.sessions[sessionId] = {
-      title: '新会话', kind: 'chat', agent: agents[setup?.agentId || 'antigravity'].title,
+      title: '新会话', kind: 'chat', agent: agents[setup?.agentId || 'dsh'].title,
       status: 'idle', draftGroupId: group.id
     };
     if (setup) {
@@ -554,7 +554,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       chat.modelId = setup.model?.id || '';
       chat.modelLabel = setup.model?.label || '默认模型';
     }
-    navigate({ page: 'chat', hostId, sessionId });
+    navigate({ page: 'chat', hostId, sessionId }, replace);
   }
 
   function startInCurrentGroup() {
@@ -773,7 +773,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     const previousTitle = session.agent;
     if (previousTitle !== agents[key].title) {
       session.agent = agents[key].title;
-      const [model] = demoModelsByAgent[key] || demoModelsByAgent.antigravity;
+      const [model] = demoModelsByAgent[key] || demoModelsByAgent.dsh;
       const chat = getConversation();
       Object.assign(chat, { modelId: model.id, modelLabel: model.label });
       if (!session.draftGroupId && chat.messages.length > 0) {
@@ -1084,6 +1084,10 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     'v2-new-retry': loadNewSessionModels,
     'v2-new-confirm': confirmNewSession,
     'v2-new-session': groupId => startSession(groupId),
+    'v2-open-paired-draft': id => {
+      hostId = id;
+      startSession(undefined, undefined, true);
+    },
     'v2-new-in-current-group': startInCurrentGroup,
     'v2-location': showLocation,
     'v2-location-hosts': showLocationHosts,

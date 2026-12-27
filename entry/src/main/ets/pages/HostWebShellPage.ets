@@ -16,7 +16,7 @@ interface HostPageParams {
 struct HostWebShellPage {
   @StorageProp('statusBarHeightVp') statusBarHeightVp: number = 36;
   @StorageProp('navBarHeightVp') navBarHeightVp: number = 24;
-  @State hostName: string = 'Orca';
+  @State hostName: string = 'KoraDeck';
   @State phase: 'loading' | 'ready' | 'error' = 'loading';
   @State stageText: string = '正在建立加密连接...';
   @State progressPercent: number = 0;
@@ -156,7 +156,7 @@ struct HostWebShellPage {
         ? (hostStatus['capabilities'] as string[])
         : [];
       if (!capabilities.includes('mobileWeb.bundle.v1')) {
-        throw new Error('桌面端未启用 mobileWeb.bundle.v1，请升级桌面端 Orca');
+        throw new Error('桌面端未启用 mobileWeb.bundle.v1，请升级桌面端后重试');
       }
 
       this.hostRecord.lastConnected = Date.now();

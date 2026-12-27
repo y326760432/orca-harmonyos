@@ -150,7 +150,6 @@ function readUsageGroups(limits: UsageObject | null): AgentUsageGroup[] {
   const groups: AgentUsageGroup[] = [];
   const buckets = rows(limits?.['buckets']);
   if (buckets.length > 0) {
-    const labels = new Map<string, string>([['Gemini Models', 'Gemini 模型'], ['Claude and GPT models', 'Claude 和 GPT 模型']]);
     const byLabel = new Map<string, AgentUsageGroup>();
     for (const bucket of buckets) {
       const window = readWindow(bucket, text(bucket['name']) || '当前周期额度');
@@ -158,7 +157,7 @@ function readUsageGroups(limits: UsageObject | null): AgentUsageGroup[] {
         continue;
       }
       const name = text(bucket['group']);
-      const label = labels.get(name) ?? name;
+      const label = name;
       let group = byLabel.get(label);
       if (!group) {
         group = { label, windows: [] };
@@ -348,7 +347,7 @@ export class AgentUsageService {
     const response = await rpc.sendRequest('accounts.list', params, 25000);
     if (!response.ok) {
       if (response.error?.code === 'method_not_found') {
-        throw new Error('当前主机版本暂不支持用量统计，请更新 Orca 后重试');
+        throw new Error('当前主机版本暂不支持用量统计，请更新桌面端后重试');
       }
       throw new Error('主机暂时无法提供账号用量，请稍后重试');
     }

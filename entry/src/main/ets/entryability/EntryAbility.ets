@@ -65,9 +65,7 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     this.pendingWant = want;
-    this.context.eventHub.on('horca.acceptNotice', this.acceptNotice);
     this.context.eventHub.on('horca.checkNotice', this.checkNotice);
-    this.context.eventHub.on('horca.declineNotice', this.discardPendingWant);
     try {
       errorManager.on('error', {
         onUnhandledException: (errMsg: string) => {
@@ -187,21 +185,11 @@ export default class EntryAbility extends UIAbility {
       });
   }
 
-  private discardPendingWant = (): void => {
-    this.pendingWant = undefined;
-  };
-
-  private acceptNotice = (): void => {
-    if (AppStorage.get<string>('startupPhase') === 'notice') {
-      this.continueStartup(true);
-    }
-  };
-
   private checkNotice = (): void => {
-    this.continueStartup(false);
+    this.continueStartup();
   };
 
-  private async continueStartup(accept: boolean): Promise<void> {
+  private async continueStartup(): Promise<void> {
     const stage = this.stage;
     if (!stage || this.starting) {
       return;
@@ -216,13 +204,6 @@ export default class EntryAbility extends UIAbility {
       }
       const scheme = store.getColorScheme(this.systemScheme());
       applyWindowThemeForContext(this.context, scheme);
-      if (accept) {
-        await store.acceptNotice();
-      }
-      if (!store.hasAcceptedNotice()) {
-        AppStorage.setOrCreate('startupPhase', 'notice');
-        return;
-      }
       const win = await stage.getMainWindow();
       if (this.stage === stage) {
         this.startServices();
@@ -257,8 +238,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
-    this.context.eventHub.off('horca.acceptNotice', this.acceptNotice);
     this.context.eventHub.off('horca.checkNotice', this.checkNotice);
-    this.context.eventHub.off('horca.declineNotice', this.discardPendingWant);
   }
 }

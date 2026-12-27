@@ -54,7 +54,7 @@ export struct HOrcaAction {
 @Component
 export struct HOrcaHero {
   @StorageProp('colorScheme') colorScheme: string = 'dark';
-  @Prop title: string = '你好，我是 HOrca';
+  @Prop title: string = '你好，我是 KoraDeck';
   @Prop subtitle: string = '今天想一起做点什么？';
   @Prop compact: boolean = false;
   @Prop pairing: boolean = false;

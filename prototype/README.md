@@ -6,6 +6,8 @@
 
 **通知跳转回归预览**　[三屏对照](index.html?view=notification) · [检查步骤](#通知跳转)
 
+**已审核 · 扫码配对后直达新会话**　[三屏对照](index.html?view=pair) · [审核步骤](#扫码配对后直达新会话)
+
 **待审核 · 上架前的隐私与协议**　[三屏对照](index.html?view=privacy) · [首次使用](first-run.html?start=privacy) · [设置与撤回](horca.html?theme=light#settings) · [审核步骤](horca/DESIGN.md#隐私与协议待审核) · [应用市场预览](../appgallery/preview.html)
 
 **已审核 · 隐藏与恢复**　[三屏对照](index.html?view=hidden) · [从抽屉开始](horca.html?theme=light&start=drawer&hidden=demo#chat/mac/chinese-greeting) · [审核步骤](#隐藏与恢复)
@@ -17,6 +19,22 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 扫码配对后直达新会话
+
+在「扫码配对」里点「模拟扫码成功」，确认主机后点「确认并连接」。配对成功后进入刚配对主机的「新会话」，使用默认分组。发送第一条消息时才创建会话。
+
+| 状态 | 审核步骤 |
+| --- | --- |
+| 有历史会话 | 配对后检查标题为「新会话」、消息区域为空。打开会话抽屉，点一条历史会话，确认仍可主动打开。 |
+| 无历史会话 | 用第二屏配对，确认仍能进入可输入的新会话。 |
+| 正在连接 | 点「确认并连接」后，按钮显示「正在连接…」，等待期间保持在确认页。 |
+| 配对失败 | 用第三屏配对，确认停留在确认页并显示「重新扫码」。 |
+
+### ArkTS 交付验证
+
+- 需求方已确认[扫码配对原型](index.html?view=pair)。ArkTS 复用现有的新会话草稿入口。
+- DevEco 构建通过。用模拟连接执行编译生成的配对和会话路由代码，核对首次扫码有历史和无历史、页面跳转失败后重试、配对失败、已配对主机重扫和手动配对。首次扫码成功后停在空白草稿，历史会话仍可从抽屉打开。手机上的实际扫码路径待验证。
 
 ## Bots
 

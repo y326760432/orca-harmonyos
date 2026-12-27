@@ -373,7 +373,7 @@ struct AgentUsagePage {
             .backgroundColor(this.theme().warningCardBg)
         }
         if (this.snapshot.providers.length === 0) {
-          this.buildEmptyState('暂无已配置的 Agent 账号', '在主机的 Orca 设置中添加账号后，可在此查看用量。')
+          this.buildEmptyState('暂无已配置的 Agent 账号', '在主机的桌面端设置中添加账号后，可在此查看用量。')
         } else {
           ForEach(this.snapshot.providers, (provider: AgentUsageProvider) => this.buildProvider(provider),
             (provider: AgentUsageProvider) => `${provider.id}:${this.snapshot?.capturedAt}`)

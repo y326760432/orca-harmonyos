@@ -243,7 +243,7 @@ function getConversation(target = route) {
   if (!conversations.has(key)) {
     const session = getWorkspace(target.hostId).sessions[target.sessionId];
     const agentKey = sessionAgentKey(session.agent);
-    const defaultModel = (demoModelsByAgent[agentKey] || demoModelsByAgent.antigravity)[0];
+    const defaultModel = (demoModelsByAgent[agentKey] || demoModelsByAgent.dsh)[0];
     const askDemo = params.get('asyncAsk');
     const asyncAsk = target.sessionId === 'async-question' && askDemo !== 'empty'
       ? {
@@ -725,8 +725,19 @@ function submitPair() {
     render({ keep: true });
     setTimeout(() => {
       if (route.page !== 'pair' || pair !== attempt) return;
-      if (!hosts.some(host => host.id === 'mac')) hosts.unshift(demoHosts[0]);
-      navigate({ page: 'workspace', hostId: 'mac' }, true);
+      if (attempt.scanned && params.get('pairing') === 'error') {
+        attempt.busy = false;
+        attempt.error = '配对未完成，请重新扫码。';
+        render({ keep: true });
+        return;
+      }
+      const pairedHost = demoHosts[0];
+      if (!hosts.some(host => host.id === pairedHost.id)) hosts.unshift(pairedHost);
+      if (attempt.scanned && actions['v2-open-paired-draft']) {
+        actions['v2-open-paired-draft'](pairedHost.id);
+      } else {
+        navigate({ page: 'workspace', hostId: pairedHost.id }, true);
+      }
     }, 450);
   }, 500);
 }
@@ -800,8 +811,10 @@ function renderSession(id, session) {
 
 function sessionAgentKey(name) {
   const type = name.trim().toLowerCase();
-  if (type === 'ant' || type === 'agy') return 'antigravity';
   if (type === 'dsh' || type === 'deepseek' || type === 'deepseek harness' || type === 'deepseek-harness') return 'dsh';
+  if (type === 'qwen' || type === 'qwen code' || type === 'qwen-code') return 'qwen';
+  if (type === 'kimi') return 'kimi';
+  if (type === 'ant' || type === 'agy' || type === 'antigravity' || type === 'codex') return 'dsh';
   return type;
 }
 
@@ -918,15 +931,15 @@ function renderConversation(chat, terminal) {
     initial = `${userMessage({ text: '请梳理工作区列表的交互状态。', time: '09:40' })}${processCard(chat.working)}`;
   } else if (terminal) {
     initial = `${userMessage({ text: 'build', time: '09:27' })}
-      ${assistant('<p>构建任务执行完成。</p>', '09:27')}${outputCard('initial-output', 'BUILD SUCCESSFUL\n等待下一条指令...')}`;
+      ${assistant('<p>构建任务执行完成。</p>', '09:27', false)}${outputCard('initial-output', 'BUILD SUCCESSFUL\n等待下一条指令...')}`;
   } else if (route.sessionId === 'failed') {
-    initial = assistant('<p>已重新连接桌面主机，会话同步完成。</p>', '09:41');
+    initial = assistant('<p>已重新连接桌面主机，会话同步完成。</p>', '09:41', !terminal);
   }
   if (!initial && !chat.messages.length) initial = window.horca?.welcome() ?? `<div class="empty-chat"><h2>开始一段新对话</h2><p class="muted">在下方输入消息，或点击「+」选择手机里的图片与文件直接发送给桌面端 Agent。</p></div>`;
   const messages = chat.messages.map(item => {
     if (item.type === 'user') return userMessage(item);
     if (item.type === 'output') return outputCard(item.id, item.text);
-    return assistant(`<p>${escapeHtml(item.text)}</p>`, item.time);
+    return assistant(`<p>${escapeHtml(item.text)}</p>`, item.time, !terminal);
   }).join('');
   const pending = chat.working && (route.sessionId !== 'running' || chat.messages.length)
     ? `<p class="card pending-turn row muted">${spinner(true)}<small>Agent 正在生成回复...</small></p>` : '';
@@ -957,9 +970,9 @@ function userMessage(message) {
     ${files.length || message.text ? `<div class="bubble">${files.map(attachmentChip).join('')}${message.text ? `<p>${escapeHtml(message.text)}</p>` : ''}${time}</div>` : time}</article>`;
 }
 
-function assistant(content, time) {
+function assistant(content, time, showAiLabel = true) {
   return `<article class="assistant" aria-label="Agent 消息"><div class="markdown">${content}</div>
-    <footer class="row spread msg-meta"><time>${time}</time><button class="text-btn" type="button" data-action="copy-message">复制</button></footer></article>`;
+    <footer class="row spread msg-meta"><span class="msg-meta-left"><time>${time}</time>${showAiLabel ? '<span class="ai-msg-tag">内容由 AI 生成</span>' : ''}</span><button class="text-btn" type="button" data-action="copy-message">复制</button></footer></article>`;
 }
 
 const markdownTableNames = { 'table-holdings': '持仓分析', 'table-records': '核对记录' };
@@ -1965,7 +1978,7 @@ function glyph(name, cls = '') {
 function modelsForCurrentChat() {
   const session = getWorkspace().sessions[route.sessionId];
   const key = sessionAgentKey(session.agent);
-  return { agentTitle: agents[key]?.title || session.agent, models: demoModelsByAgent[key] || demoModelsByAgent.antigravity };
+  return { agentTitle: agents[key]?.title || session.agent, models: demoModelsByAgent[key] || demoModelsByAgent.dsh };
 }
 
 function showModelSheet() {
@@ -2333,7 +2346,7 @@ const actions = {
     showProjectSheet();
   },
   'new-session': id => {
-    createSession = { group: getWorkspace().groups.find(group => group.id === id), agent: 'antigravity' };
+    createSession = { group: getWorkspace().groups.find(group => group.id === id), agent: 'dsh' };
     showAgentSheet();
   },
   'agent-choice': agent => { createSession.agent = agent; showAgentSheet(); },

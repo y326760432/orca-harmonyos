@@ -121,7 +121,7 @@ struct Index {
       // Header
       Row() {
         Column() {
-          Text('HOrca')
+          Text('KoraDeck')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.theme().textPrimary)
@@ -170,7 +170,7 @@ struct Index {
             .fontColor(this.theme().textPrimary)
             .margin({ bottom: 8 })
 
-          Text('在桌面端 Orca 中打开「Settings → Mobile」，扫码或粘贴配对码即可通过端到端加密（E2EE v2）连接工作区。')
+          Text('在电脑端打开「Settings → Mobile」，扫码或粘贴配对码即可通过端到端加密（E2EE v2）连接工作区。')
             .fontSize(14)
             .fontColor(this.theme().textMuted)
             .textAlign(TextAlign.Center)

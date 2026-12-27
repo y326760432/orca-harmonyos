@@ -79,7 +79,7 @@ export class VoiceInputService {
     const granted = await this.ensureMicrophonePermission(context);
     if (!granted) {
       if (callbacks.onError) {
-        callbacks.onError('未获得麦克风权限，请在系统设置中允许 Orca 使用麦克风');
+        callbacks.onError('未获得麦克风权限，请在系统设置中允许 KoraDeck 使用麦克风');
       }
       return false;
     }

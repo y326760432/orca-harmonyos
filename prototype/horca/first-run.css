@@ -45,19 +45,9 @@ main > :not([hidden]) {
 #privacy header { padding-top:clamp(0px,6.6vh,62px) }
 .small-mark { box-shadow:0 10px 22px var(--shadow),0 2px 3px var(--shadow); margin-bottom:20px }
 main h1 { font-size:27px; font-weight:700; letter-spacing:-.5px }
-#privacy header p,#declined p { margin-top:10px; color:var(--muted); font-size:15px; line-height:1.7 }
-.summary { display:grid; gap:26px; text-align:left; max-width:350px; padding-inline:3px }
-.summary > div { display:flex; align-items:start; gap:14px }
-.summary .glass,dialog .glass[aria-label] { display:grid; place-items:center; width:42px; height:42px; border-radius:50%; flex:none }
-.device svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round }
-.summary h2 { font-size:16px; margin-bottom:6px; line-height:1.45 }
-.summary p { font-size:14px; line-height:1.7; color:var(--text-secondary); text-wrap:pretty }
-footer { width:100%; display:grid; gap:6px }
-footer p { font-size:14px; color:var(--text-secondary); margin-bottom:3px }
-footer button[data-doc] { color:var(--text); height:44px; font-weight:600; text-decoration:underline; text-underline-offset:4px; text-decoration-color:var(--muted) }
-.decline { height:46px; color:var(--text-secondary); font-size:15px }
-#declined { justify-content:center; gap:10px }
-#declined .btn { width:100%; margin-top:30px }
+#error p { margin-top:10px; color:var(--muted); font-size:15px; line-height:1.7 }
+#error { justify-content:center; gap:10px }
+#error .btn { width:100%; margin-top:30px }
 dialog::backdrop { backdrop-filter:blur(3px) }
 dialog .sheet { background:var(--thick); backdrop-filter:blur(30px); border-radius:32px 32px 0 0; padding-inline:25px }
 .sheet header { display:flex; align-items:center; justify-content:space-between }

@@ -280,7 +280,7 @@ export class LocalNotificationService {
       this.nextNotificationId += 1;
 
       const agent = await this.buildChatWantAgent(payload, notifId);
-      const cleanTitle = payload.title.trim().slice(0, 80) || 'HOrca 提醒';
+      const cleanTitle = payload.title.trim().slice(0, 80) || 'KoraDeck 提醒';
       const cleanBody = payload.body.trim().replace(/\s+/g, ' ').slice(0, 160) || '点击查看最新进展';
 
       const req: notificationManager.NotificationRequest = {
@@ -315,7 +315,7 @@ export class LocalNotificationService {
     return this.publishAgentNotification({
       eventKind: 'test',
       dedupeKey: `test_${Date.now()}`,
-      title: 'HOrca 本地通知已开启',
+      title: 'KoraDeck 本地通知已开启',
       body: '当 Agent 完成任务或需要你手动确认时，你将第一时间收到此类横幅提醒。',
       hostId: '',
       sessionId: '',

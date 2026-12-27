@@ -116,7 +116,7 @@ export class V2WorkspaceHelper {
   static formatAgentDisplayName(agent: string): string {
     const raw = agent.trim();
     if (raw.length === 0) {
-      return 'Antigravity';
+      return 'Agent';
     }
     const key = V2WorkspaceHelper.sessionAgentKey(raw);
     if (key === 'antigravity') {
@@ -224,10 +224,10 @@ export class V2WorkspaceHelper {
       return 'DeepSeek 原生 Agent Harness';
     }
     if (key === 'claude') {
-      return 'Anthropic Claude Code 编程助手';
+      return '智能编程助手';
     }
     if (key === 'gemini') {
-      return 'Google Gemini CLI 编程助手';
+      return '智能编程助手';
     }
     if (key === 'cursor') {
       return 'Cursor Agent 编程助手';
