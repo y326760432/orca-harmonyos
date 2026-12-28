@@ -2790,7 +2790,7 @@ export class OrcaNativeService {
     modelId: string,
     expectedFence: number
   ): Promise<PromptResponseResult> {
-    const opId = `hm_opt_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const opId = createClientOperationId();
     const fields: Record<string, Object> = {
       'key': 'model',
       'value': modelId

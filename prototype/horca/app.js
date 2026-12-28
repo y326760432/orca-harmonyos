@@ -237,6 +237,12 @@ function init() {
     prepareRoute({ page:'chat', hostId:host.id, sessionId:'welcome' });
   }
   if (start === 'chat-history' && route.page === 'chat') viewPositions.set(routePath(), 0);
+  if (start === 'models' && route.page === 'chat') {
+    const { models, currentModelId } = modelsForCurrentChat();
+    const current = models.find(model => model.id === currentModelId);
+    if (current) Object.assign(getConversation(), { modelId: current.id, modelLabel: current.label });
+    queueMicrotask(showModelSheet);
+  }
   if (['drawer','hosts','create','hidden','bots'].includes(start)) {
     queueMicrotask(() => {
       actions['v2-open-drawer']();

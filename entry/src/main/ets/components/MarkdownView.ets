@@ -5,6 +5,9 @@ import { CodeSyntaxHighlighter, SyntaxToken } from './CodeSyntaxHighlighter';
 import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { CachedInlineVisual, InlineVisualCache } from '../services/InlineVisualCache';
 import { InlineWebVisualCard } from './InlineWebVisualCard';
+import { DocumentFileCard } from './DocumentFileCard';
+import { DocumentTransferService } from '../services/DocumentTransferService';
+import { FilePreviewService, ParsedFileLink } from '../services/FilePreviewService';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 
@@ -19,6 +22,7 @@ export struct MarkdownView {
   @Prop visualCacheRevision: number = 0;
   @Prop fullScreenTable: boolean = false;
   onLinkClick: (url: string, label: string) => void = () => {};
+  onDocumentActions?: (url: string, label: string) => void;
   onTablePreview?: (markdown: string) => void;
   onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => void = () => {};
   onImageRetry: (rawUrl: string) => void = () => {};
@@ -84,6 +88,33 @@ export struct MarkdownView {
       }
     }
     return out.length > 0 ? out : [{ kind: 'plain', text: ' ' }];
+  }
+
+  private standaloneDocument(block: MarkdownBlock): boolean {
+    if (!this.onDocumentActions || (block.kind !== 'paragraph' && block.kind !== 'list-item')) {
+      return false;
+    }
+    const spans = block.spans.filter((span: MarkdownInlineSpan) => span.kind !== 'text' || span.text.trim().length > 0);
+    return spans.length === 1 && spans[0].kind === 'link' &&
+      DocumentTransferService.isDocumentLink(this.documentLink(spans[0]));
+  }
+
+  private documentSpan(block: MarkdownBlock): MarkdownInlineSpan {
+    return block.spans.find((span: MarkdownInlineSpan) => span.kind === 'link') as MarkdownInlineSpan;
+  }
+
+  private documentLink(span: MarkdownInlineSpan): ParsedFileLink {
+    return FilePreviewService.parseLink(span.url, span.text, this.worktreePath);
+  }
+
+  @Builder
+  private buildDocumentCard(span: MarkdownInlineSpan) {
+    DocumentFileCard({
+      fileName: this.documentLink(span).displayTitle,
+      format: DocumentTransferService.formatName(this.documentLink(span).extension),
+      onOpen: () => this.onLinkClick(span.url, span.text),
+      onActions: () => this.onDocumentActions?.(span.url, span.text)
+    })
   }
 
   @Builder
@@ -565,7 +596,9 @@ export struct MarkdownView {
   build() {
     Column({ space: 8 }) {
       ForEach(this.blocks, (block: MarkdownBlock, bIdx: number) => {
-        if (block.kind === 'image') {
+        if (this.standaloneDocument(block)) {
+          this.buildDocumentCard(this.documentSpan(block))
+        } else if (block.kind === 'image') {
           this.buildInlineImageBlock(block)
         } else if (block.kind === 'svg') {
           this.buildInlineSvgBlock(block)

@@ -61,8 +61,15 @@ let voiceGranted = params.get('voice') === 'denied' ? false : params.get('voice'
 let voicePress;
 let voiceSeq = 0;
 let modelSheetBusy = false;
+let modelSheetLoading = params.get('scenario') === 'model-loading';
 let pair = newPair();
 let previewState = { source: false, wrap: true };
+const fileDownloadScenario = params.get('fileDownload');
+const initialDocumentPhase = ['loading', 'error', 'missing', 'empty', 'unsupported'].includes(fileDownloadScenario)
+  ? fileDownloadScenario : 'ready';
+const workbookSheets = { summary: '销售汇总', detail: '销售明细' };
+const documentPreviewIds = ['workbook', 'reportPdf', 'reportDocx'];
+let documentView = { phase: initialDocumentPhase, sheet: 'summary', offsets: {} };
 const initialSvgState = ['loading', 'error', 'empty'].includes(params.get('svg')) ? params.get('svg') : 'ready';
 const inlineSvgStates = { visual: initialSvgState, svg: initialSvgState };
 let route = routeFromLocation();
@@ -184,7 +191,10 @@ function rememberView() {
 
 function prepareRoute(next) {
   if (next.page === 'pair' && route.page !== 'pair') pair = newPair();
-  if (next.page === 'preview' && routePath(next) !== routePath()) previewState = { source: false, wrap: true };
+  if (next.page === 'preview' && routePath(next) !== routePath()) {
+    previewState = { source: false, wrap: true };
+    documentView = { phase: initialDocumentPhase, sheet: 'summary', offsets: {} };
+  }
   if (next.page === 'settings' && route.page !== 'settings') notificationHint = '';
   route = next;
 }
@@ -914,6 +924,10 @@ function renderConversation(chat, terminal) {
       ${assistant('<p>已修复通知漏读会话 ID 的问题。还需要确认找不到目标会话时的处理方式。</p>', '22:24')}`;
   } else if (route.sessionId === 'markdown-table') {
     initial = assistant(markdownTableReview(), '08:15');
+  } else if (route.sessionId === 'codex' && fileDownloadScenario) {
+    initial = `${userMessage({ text: '把销售明细、报告和说明文件发给我。', time: '09:40' })}
+      ${assistant(`<div class="document-list">${documentPreviewIds.map(documentCard).join('')}</div>
+      <p>${linkToFile('html', '查看 HTML 报告')}</p>`, '09:41')}`;
   } else if (route.sessionId === 'codex') {
     initial = `${chat.older ? button(chat.older === 'loading' ? '正在加载...' : '加载更早消息', 'older', 'sm blue-soft history', chat.older === 'loading' ? 'disabled' : '') : ''}
       ${chat.olderLoaded ? assistant('<p>我会先检查项目中的文档和源文件。</p>', '09:36') : ''}
@@ -1583,6 +1597,162 @@ function highlightCodeBlock(source, ext) {
   return source.split('\n').map(line => highlightCodeLine(line, ext)).join('\n');
 }
 
+const workbookAmount = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', maximumFractionDigits: 0 });
+
+function workbookGrid(name, columns, rows, footer = '') {
+  return `<table class="workbook-grid" aria-label="${name}">
+    <thead>
+      <tr aria-hidden="true"><th class="workbook-index"></th>${columns.map((_, i) => `<th>${String.fromCharCode(65 + i)}</th>`).join('')}</tr>
+      <tr><th scope="col" class="workbook-index" aria-label="行号"></th>${columns.map(column => `<th scope="col">${escapeHtml(column)}</th>`).join('')}</tr>
+    </thead><tbody>${rows.map((row, i) => `<tr><th scope="row" class="workbook-index">${i + 1}</th>${row.map(value => `<td>${escapeHtml(value)}</td>`).join('')}</tr>`).join('')}</tbody>
+    ${footer}</table>`;
+}
+
+function renderWorkbookSummary() {
+  const totals = new Map();
+  let units = 0;
+  let amount = 0;
+  for (const [, , category, , quantity, revenue] of workbookExampleSales) {
+    const [currentUnits, currentAmount] = totals.get(category) ?? [0, 0];
+    totals.set(category, [currentUnits + quantity, currentAmount + revenue]);
+    units += quantity;
+    amount += revenue;
+  }
+  const maxAmount = Math.max(...[...totals.values()].map(([, total]) => total));
+  const rows = [...totals].map(([category, [quantity, revenue]]) => [category, quantity, workbookAmount.format(revenue)]);
+  return `<div class="workbook-summary">
+    <h2>12 月销售汇总</h2>
+    ${workbookGrid('销售汇总', ['品类', '销量（件）', '销售额'], rows,
+      `<tfoot><tr><td class="workbook-index"></td><th scope="row">合计</th><td>${units}</td><td>${workbookAmount.format(amount)}</td></tr></tfoot>`)}
+    <figure class="workbook-chart" aria-label="各品类销售额">
+      <figcaption>各品类销售额</figcaption>
+      <ul>${[...totals].map(([category, [, revenue]]) => `<li><span>${category}</span>
+        <span class="workbook-bar-track" aria-hidden="true"><i style="width:${revenue / maxAmount * 100}%"></i></span>
+        <span>${workbookAmount.format(revenue)}</span></li>`).join('')}</ul>
+    </figure>
+  </div>`;
+}
+
+function renderWorkbook(file) {
+  const { phase } = documentView;
+  const header = documentPreviewHeader(file);
+  if (phase === 'loading') return header + loading('正在读取原文件…');
+  if (phase === 'error' || phase === 'missing') {
+    const message = phase === 'missing' ? '文件可能已在桌面主机上移动或删除。' : '读取文件中断，请重试。';
+    return `${header}<div class="center-state"><h2>${phase === 'missing' ? '找不到文件' : '无法预览工作簿'}</h2>
+      <p role="alert">${message}</p>${button('重试', 'document-retry', 'primary md')}</div>`;
+  }
+  if (phase === 'unsupported') return documentUnavailable(header);
+  const selectedName = workbookSheets[documentView.sheet];
+  const grid = documentView.sheet === 'summary' ? renderWorkbookSummary()
+    : workbookGrid(selectedName, ['日期', '产品', '品类', '客户', '销量（件）', '销售额'],
+      workbookExampleSales.map(([date, product, category, client, units, amount]) =>
+        [date, product, category, client, units, workbookAmount.format(amount)]));
+  return `${header}
+    ${phase === 'empty' ? '<div class="center-state"><h2>工作表为空</h2></div>'
+      : `<div class="scroll workbook-canvas" data-scroll tabindex="0" aria-label="${selectedName}工作表">${grid}</div>`}
+    <div class="workbook-tabs" role="group" aria-label="切换工作表">
+      ${Object.entries(workbookSheets).map(([id, name]) => button(name, 'workbook-sheet', '', `${valueAttribute(id)} aria-pressed="${id === documentView.sheet}"`)).join('')}
+    </div>`;
+}
+
+function selectWorkbookSheet(id) {
+  if (!Object.hasOwn(workbookSheets, id) || id === documentView.sheet) return;
+  const current = app.querySelector('.workbook-canvas');
+  if (current) documentView.offsets[documentView.sheet] = { left: current.scrollLeft, top: current.scrollTop };
+  documentView.sheet = id;
+  render();
+  const offset = documentView.offsets[id];
+  if (offset) app.querySelector('.workbook-canvas')?.scrollTo(offset);
+  app.querySelector('.workbook-tabs [aria-pressed="true"]')?.focus({ preventScroll: true });
+}
+
+function retryDocumentPreview() {
+  const target = route;
+  documentView.phase = 'loading';
+  render();
+  setTimeout(() => {
+    if (route !== target) return;
+    documentView.phase = initialDocumentPhase === 'missing' ? 'missing' : 'ready';
+    render();
+  }, 550);
+}
+
+function documentIdentity(file) {
+  return `<span class="workbook-icon ${file.label === 'PDF' ? 'pdf' : file.label === 'Word' ? 'word' : ''}">
+    ${glyph(file.kind === 'workbook' ? 'workbook' : 'document')}</span>
+    <span class="grow"><strong class="ellipsis">${escapeHtml(file.name)}</strong><small>${file.label || 'Excel'} · ${file.size}</small></span>`;
+}
+
+function documentCard(fileId) {
+  const file = demoFiles[fileId];
+  return `<div class="workbook-file">
+    <a href="#preview/${route.hostId}/${route.sessionId}/${fileId}" data-action="open-file" ${valueAttribute(fileId)}>
+      ${documentIdentity(file)}</a>
+    <button type="button" class="btn icon round" data-action="document-actions" ${valueAttribute(fileId)}
+      aria-label="${escapeHtml(file.name)}的文件操作">${glyph('more')}</button>
+  </div>`;
+}
+
+function documentPreviewHeader(file) {
+  const canSave = ['ready', 'empty', 'unsupported'].includes(documentView.phase);
+  return `<header class="topbar compact-bar preview-bar">${backButton()}
+    <div class="grow"><h1 class="ellipsis" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</h1>
+      <p class="muted">${file.label || 'Excel'} · ${file.size}</p></div>
+    ${canSave ? `<button type="button" class="btn icon round document-preview-more"
+      data-action="document-actions" ${valueAttribute(route.fileId)} aria-label="更多文件操作">${glyph('more')}</button>` : ''}
+  </header>`;
+}
+
+function documentUnavailable(header) {
+  return `${header}<div class="center-state"><h2>此文件暂时无法预览</h2>
+    <p>仍可保存原文件，在支持此格式的应用中打开。</p>
+    ${button('保存为本地文件', 'download-original', 'primary md')}</div>`;
+}
+
+function renderOfficeDocument(file) {
+  const header = documentPreviewHeader(file);
+  const { phase } = documentView;
+  if (phase === 'loading') return header + loading('正在读取原文件…');
+  if (phase === 'error' || phase === 'missing') {
+    const message = phase === 'missing' ? '文件可能已在桌面主机上移动或删除。' : '读取文件中断，请重试。';
+    return `${header}<div class="center-state"><h2>${phase === 'missing' ? '找不到文件' : '无法预览文档'}</h2>
+      <p role="alert">${message}</p>${button('重试', 'document-retry', 'primary md')}</div>`;
+  }
+  if (phase === 'unsupported') return documentUnavailable(header);
+  const sections = file.sections.map(([title, body]) => `<section><h3>${escapeHtml(title)}</h3><p>${escapeHtml(body)}</p></section>`);
+  const pdf = file.label === 'PDF';
+  return `${header}<div class="scroll document-preview" data-scroll aria-label="${file.label} 文档内容">
+    <article class="document-paper"><h2>${escapeHtml(file.title)}</h2>${(pdf ? sections.slice(0, 2) : sections).join('')}
+      ${pdf ? '<footer>1 / 2</footer>' : ''}</article>
+    ${pdf ? `<article class="document-paper">${sections[2]}<footer>2 / 2</footer></article>` : ''}
+  </div>`;
+}
+
+function openDocumentActions(fileId) {
+  const file = demoFiles[fileId];
+  openSheet('document-actions', `<section class="sheet">
+    ${sheetHeader('文件操作', '', '关闭')}
+    <div class="workbook-file">${documentIdentity(file)}</div>
+    ${button('保存为本地文件', 'download-original', 'primary lg fill', valueAttribute(fileId))}
+  </section>`);
+}
+
+function downloadOriginal(fileId) {
+  const file = demoFiles[fileId || route.fileId];
+  openSheet('download-location', `<section class="sheet">
+    ${sheetHeader('选择保存位置', '', '取消')}
+    <fieldset class="workbook-folders"><legend>我的手机</legend>
+      ${['Download', '文档'].map((folder, i) => `<label>
+        ${glyph('folder')}<span>${folder}</span><input type="radio" name="download-folder" value="${folder}" ${i === 0 ? 'checked' : ''}>
+      </label>`).join('')}
+    </fieldset>
+    <p class="muted">${escapeHtml(file.name)}</p>
+    <p class="error" id="download-error" role="alert" hidden>未能写入这个位置。请重试，或选择其他位置。</p>
+    ${button('保存', 'download-confirm', 'primary lg fill')}
+  </section>`);
+}
+
 function renderFilePreview() {
   if (isMarkdownTablePreview(route.sessionId, route.fileId)) {
     const header = settingsHeader('表格');
@@ -1593,6 +1763,8 @@ function renderFilePreview() {
       ${markdownTable(route.fileId, true)}</section>`;
   }
   const file = demoFiles[route.fileId];
+  if (file.kind === 'workbook') return renderWorkbook(file);
+  if (file.kind === 'document') return renderOfficeDocument(file);
   const failed = file.kind === 'error';
   const ready = !failed && !previewState.loading;
   const switchable = ['markdown', 'html', 'svg'].includes(file.kind);
@@ -1672,6 +1844,7 @@ function closeSheet() {
 function dismissSheet() {
   if (sheet.startsWith('session-') && sessionAction?.busy) return;
   if (sheet === 'image' && lightboxState.saving) return;
+  if (sheet === 'models' && modelSheetBusy) return;
   if (sheet === 'directory') showProjectSheet();
   else if (sheet === 'notification-permission') resolveNotificationPermission(false);
   else closeSheet();
@@ -1958,6 +2131,9 @@ const icons = {
   camera: '<path d="M8 5l1.5-2h5L16 5h3a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z"/><circle cx="12" cy="12" r="3.5"/>',
   media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M3 16l5-4 4 4 4-6 5 6"/>',
   file: '<path d="M8 13l6.5-6.5a2.1 2.1 0 113 3L10 17a3.8 3.8 0 01-5.4-5.4l8-8a5 5 0 017 7l-7.3 7.3"/>',
+  workbook: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16m-16 6h16M12 9v12"/>',
+  document: '<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h8"/>',
+  more: '<path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="3"/>',
   folder: '<path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
   voice: '<circle cx="6.5" cy="12" r="1.35" fill="currentColor" stroke="none"/><path d="M10.2 9.2a4.1 4.1 0 010 5.6"/><path d="M13.6 6.4a8 8 0 010 11.2"/>',
   keyboard: '<circle cx="6" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="10" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="14" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="18" cy="7.5" r="1.15" fill="currentColor" stroke="none"/><circle cx="6" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="10" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="14" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.15" fill="currentColor" stroke="none"/><path d="M6 16.5h12" stroke-width="2.1"/>',
@@ -1976,6 +2152,8 @@ function glyph(name, cls = '') {
 }
 
 function modelsForCurrentChat() {
+  const review = params.get('modelReview');
+  if (Object.hasOwn(demoModelPickerReview, review)) return demoModelPickerReview[review];
   const session = getWorkspace().sessions[route.sessionId];
   const key = sessionAgentKey(session.agent);
   return { agentTitle: agents[key]?.title || session.agent, models: demoModelsByAgent[key] || demoModelsByAgent.dsh };
@@ -1984,13 +2162,25 @@ function modelsForCurrentChat() {
 function showModelSheet() {
   const chat = getConversation();
   const { agentTitle, models } = modelsForCurrentChat();
-  const list = params.get('scenario') === 'model-empty'
-    ? '<p class="muted" style="padding:12px 0;text-align:center">当前 Agent 暂未上报可选模型，将使用桌面端默认配置。</p>'
-    : `<div class="model-list">${models.map(item => `<button type="button" class="model-option" data-action="select-model" ${valueAttribute(item.id)} aria-pressed="${chat.modelId === item.id}" ${modelSheetBusy ? 'disabled' : ''}>
-      <span class="grow"><strong>${escapeHtml(item.label)}${item.badge ? `<span class="chip blue">${item.badge}</span>` : ''}</strong><small>${escapeHtml(item.detail)}</small></span>
-      ${chat.modelId === item.id ? '<span class="info">✓</span>' : ''}</button>`).join('')}</div>`;
+  let list;
+  if (modelSheetLoading) {
+    list = loading('正在读取可用模型…');
+    setTimeout(() => {
+      modelSheetLoading = false;
+      if (overlay.open && sheet === 'models') showModelSheet();
+    }, 800);
+  } else if (params.get('scenario') === 'model-empty') {
+    list = '<p class="muted" style="padding:12px 0;text-align:center">当前 Agent 暂未上报可选模型，将使用桌面端默认配置。</p>';
+  } else {
+    list = `<div class="model-list" role="group" aria-label="可用模型">${models.map(item => `<button type="button" class="model-option" data-action="select-model" ${valueAttribute(item.id)} aria-label="${escapeHtml(item.label)}" aria-pressed="${chat.modelId === item.id}" ${modelSheetBusy ? 'disabled' : ''}>
+      <span class="grow">${escapeHtml(item.label)}</span>
+      ${chat.modelId === item.id ? '<span class="model-current" aria-hidden="true">✓</span>' : ''}</button>`).join('')}</div>`;
+  }
   openSheet('models', `<section class="sheet session-sheet"><div class="sheet-handle" aria-hidden="true"></div>
     ${sheetHeader('选择模型', `${agentTitle} · 当前使用 ${chat.modelLabel}`)}${list}</section>`);
+  if (modelSheetBusy) {
+    overlay.querySelector('header [data-action="dismiss"]').disabled = true;
+  }
 }
 
 function selectChatModel(modelId) {
@@ -2426,7 +2616,28 @@ const actions = {
   },
   'lightbox-close-menu': closeLightboxMenu,
   'lightbox-save-gallery': saveLightboxImageToGallery,
-  'open-file': fileId => navigate({ page: 'preview', hostId: route.hostId, sessionId: route.sessionId, fileId }),
+  'open-file': fileId => {
+    if (documentPreviewIds.includes(fileId)) {
+      clearTimeout(toastTimer);
+      toastRegion.textContent = '';
+    }
+    navigate({ page: 'preview', hostId: route.hostId, sessionId: route.sessionId, fileId });
+    if (documentPreviewIds.includes(fileId) && fileDownloadScenario === 'demo') retryDocumentPreview();
+  },
+  'workbook-sheet': selectWorkbookSheet,
+  'document-retry': retryDocumentPreview,
+  'document-actions': openDocumentActions,
+  'download-original': downloadOriginal,
+  'download-confirm': () => {
+    const error = overlay.querySelector('#download-error');
+    if (fileDownloadScenario === 'save-error' && error.hidden) {
+      error.hidden = false;
+      return;
+    }
+    const folder = overlay.querySelector('[name="download-folder"]:checked').value;
+    closeSheet();
+    toast(`已保存到「${folder}」`);
+  },
   'retry-inline-svg': key => {
     if (!Object.hasOwn(inlineSvgStates, key)) return;
     inlineSvgStates[key] = 'loading';

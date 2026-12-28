@@ -32,7 +32,8 @@ import {
   PendingLocalAttachment
 } from '../services/OrcaModels';
 import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
-import { FilePreviewService } from '../services/FilePreviewService';
+import { FilePreviewService, ParsedFileLink } from '../services/FilePreviewService';
+import { DocumentTransferService } from '../services/DocumentTransferService';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import {
   AgentSendReceipt, AgentStatusUpdate, AgentTargetSelection, createClientOperationId, OrcaNativeService, SendAgentResult
@@ -45,6 +46,8 @@ import { InlineVisualCache } from '../services/InlineVisualCache';
 import { TerminalTextSegment, TerminalTranscriptParser } from '../services/TerminalTranscriptParser';
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
+import { DocumentFileActions } from '../components/DocumentFileActions';
+import { DocumentFileCard } from '../components/DocumentFileCard';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
 import { V2HiddenItemsSheet } from '../components/V2HiddenItemsSheet';
 import { V2BotReviewCards } from '../components/V2BotReviewCards';
@@ -252,6 +255,9 @@ struct NativeChatPage {
   @State fullScreenImageError: string = '';
   @State showLightboxActionSheet: boolean = false;
   @State savingLightboxImage: boolean = false;
+  @State showDocumentActions: boolean = false;
+  @State documentActionTarget: ParsedFileLink | null = null;
+  private savingChatDocument: boolean = false;
   private lightboxLongPressOpenedAt: number = 0;
   @State lightboxScale: number = 1;
   @State lightboxOffsetX: number = 0;
@@ -5472,7 +5478,7 @@ struct NativeChatPage {
       this.openImageViewer(url, '', label || parsed.displayTitle);
       return;
     }
-    if (!parsed.supported) {
+    if (!parsed.supported && !DocumentTransferService.isDocumentLink(parsed)) {
       this.showToast('暂不支持预览该类型链接');
       return;
     }
@@ -5513,12 +5519,64 @@ struct NativeChatPage {
       label,
       tableMarkdown
     };
+    const destination = tableMarkdown === undefined &&
+      DocumentTransferService.isDocumentLink(FilePreviewService.parseLink(url, label, this.worktreePath))
+      ? 'pages/DocumentPreviewPage' : 'pages/FilePreviewPage';
     router.pushUrl({
-      url: 'pages/FilePreviewPage',
+      url: destination,
       params: routeParams
     }).catch((err: Error) => {
       this.showToast(`打开预览失败：${err.message}`);
     });
+  }
+
+  private openDocumentActions(url: string, label: string): void {
+    if (this.savingChatDocument) {
+      return;
+    }
+    const parsed = FilePreviewService.parseLink(url, label, this.worktreePath);
+    if (DocumentTransferService.isDocumentLink(parsed)) {
+      this.documentActionTarget = parsed;
+      this.showDocumentActions = true;
+    }
+  }
+
+  private async saveChatDocument(): Promise<void> {
+    const target = this.documentActionTarget;
+    const rpc = this.rpcClient;
+    this.showDocumentActions = false;
+    if (!target || this.savingChatDocument) {
+      return;
+    }
+    if (!rpc || rpc.getSnapshot().state !== 'connected') {
+      this.showToast('连接桌面主机后可保存文件');
+      return;
+    }
+    const hostId = this.hostId;
+    const sessionId = this.sessionId;
+    this.savingChatDocument = true;
+    try {
+      this.showToast('正在读取原文件…');
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const file = await DocumentTransferService.download(context, rpc, target, this.worktreeSelector, this.worktreePath);
+      if (hostId === this.hostId && sessionId === this.sessionId && await DocumentTransferService.save(context, file)) {
+        this.showToast('已保存到手机');
+      }
+    } catch (error) {
+      this.showToast(`保存失败：${(error as Error).message || '请重试'}`);
+    } finally {
+      this.savingChatDocument = false;
+    }
+  }
+
+  @Builder
+  private buildChatDocumentActions() {
+    DocumentFileActions({
+      fileName: this.documentActionTarget?.displayTitle || '',
+      detail: this.documentActionTarget ? DocumentTransferService.formatName(this.documentActionTarget.extension) : '',
+      onSave: () => { this.saveChatDocument(); },
+      onClose: () => { this.showDocumentActions = false; }
+    })
   }
 
   private formatMsgTime(ts: number): string {
@@ -5667,36 +5725,48 @@ struct NativeChatPage {
   private buildFileChips(files: ChatAttachmentChip[], onDarkBlue: boolean) {
     Column({ space: 6 }) {
       ForEach(files, (chip: ChatAttachmentChip, idx: number) => {
-        Row({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.paperclip'))
-            .fontSize(16)
-            .fontColor([onDarkBlue ? '#E6F1FF' : this.theme().textMuted])
+        if (!onDarkBlue && DocumentTransferService.isDocumentLink(
+          FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath))) {
+          DocumentFileCard({
+            fileName: chip.name || FilePreviewService.extractBasename(chip.path),
+            format: DocumentTransferService.formatName(
+              FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath).extension),
+            detail: chip.byteLength > 0 ? formatFileSize(chip.byteLength) : '',
+            onOpen: () => this.openFilePreview(chip.path, chip.name),
+            onActions: () => this.openDocumentActions(chip.path, chip.name)
+          })
+        } else {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.paperclip'))
+              .fontSize(16)
+              .fontColor([onDarkBlue ? '#E6F1FF' : this.theme().textMuted])
 
-          Column({ space: 2 }) {
-            Text(chip.name)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(onDarkBlue ? '#FFFFFF' : this.theme().textPrimary)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (chip.byteLength > 0) {
-              Text(formatFileSize(chip.byteLength))
-                .fontSize(10)
-                .fontColor(onDarkBlue ? '#D0E4FF' : this.theme().textMuted)
+            Column({ space: 2 }) {
+              Text(chip.name)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(onDarkBlue ? '#FFFFFF' : this.theme().textPrimary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (chip.byteLength > 0) {
+                Text(formatFileSize(chip.byteLength))
+                  .fontSize(10)
+                  .fontColor(onDarkBlue ? '#D0E4FF' : this.theme().textMuted)
+              }
             }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
           }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(onDarkBlue ? this.theme().userFileChipBg : this.theme().subCardBg)
+          .borderRadius(10)
+          .constraintSize({ maxWidth: 240 })
+          .onClick(() => {
+            if (chip.path.length > 0) {
+              this.openFilePreview(chip.path, chip.name);
+            }
+          })
         }
-        .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-        .backgroundColor(onDarkBlue ? this.theme().userFileChipBg : this.theme().subCardBg)
-        .borderRadius(10)
-        .constraintSize({ maxWidth: 240 })
-        .onClick(() => {
-          if (chip.path.length > 0) {
-            this.openFilePreview(chip.path, chip.name);
-          }
-        })
       }, (chip: ChatAttachmentChip, idx: number) => `${chip.name}_${idx}_${this.colorScheme}`)
     }
   }
@@ -6341,6 +6411,9 @@ struct NativeChatPage {
               visualCacheRevision: this.visualCacheRevision,
               onLinkClick: (url: string, label: string) => {
                 this.openChatMarkdownLink(url, label);
+              },
+              onDocumentActions: (url: string, label: string) => {
+                this.openDocumentActions(url, label);
               },
               onTablePreview: (markdown: string) => {
                 this.openPreviewPage('', '表格', markdown);
@@ -8988,52 +9061,25 @@ struct NativeChatPage {
         .alignItems(HorizontalAlign.Center)
       } else {
         Scroll() {
-          Column({ space: 8 }) {
+          Column() {
             ForEach(this.availableModels, (opt: AgentModelOption) => {
               Row({ space: 12 }) {
-                Column({ space: 3 }) {
-                  Row({ space: 6 }) {
-                    Text(opt.label)
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.theme().textPrimary)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    if (opt.isDefault) {
-                      Text('默认')
-                        .fontSize(10)
-                        .fontColor(this.theme().accentSoftText)
-                        .backgroundColor(this.theme().accentSoftBg)
-                        .borderRadius(5)
-                        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                    }
-                  }
-                  if (opt.detail.length > 0) {
-                    Text(opt.detail)
-                      .fontSize(12)
-                      .fontColor(this.theme().textMuted)
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
+                Text(opt.label)
+                  .fontSize(15)
+                  .fontWeight(opt.id === this.currentModelId ? 600 : 400)
+                  .fontColor(this.theme().textPrimary)
+                  .layoutWeight(1)
 
                 if (opt.id === this.currentModelId) {
                   Text('✓')
                     .fontSize(15)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.theme().accentSoftText)
+                    .fontColor(this.theme().textPrimary)
                 }
               }
               .width('100%')
-              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-              .backgroundColor(opt.id === this.currentModelId ? this.theme().accentSoftBg : this.theme().glassCardBg)
-              .borderRadius(14)
-              .border({
-                width: 1,
-                color: opt.id === this.currentModelId ? this.theme().accent : this.theme().glassBorder
-              })
+              .constraintSize({ minHeight: 48 })
+              .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+              .accessibilityText(opt.id === this.currentModelId ? `${opt.label}，当前使用` : opt.label)
               .enabled(!this.switchingModel)
               .onClick(() => {
                 this.handleSelectModel(opt);
@@ -10559,6 +10605,17 @@ struct NativeChatPage {
         .width(0)
         .height(0)
         .bindSheet($$this.showContextMenu, this.buildV2ContextMenuSheet(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          preferType: SheetType.BOTTOM,
+          systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
+        })
+
+      Row()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showDocumentActions, this.buildChatDocumentActions(), {
           height: SheetSize.FIT_CONTENT,
           dragBar: true,
           showClose: false,

@@ -9,6 +9,7 @@
     "pages/SettingsPage",
     "pages/AgentUsagePage",
     "pages/FilePreviewPage",
+    "pages/DocumentPreviewPage",
     "pages/BotItemPage"
   ]
 }

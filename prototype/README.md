@@ -8,6 +8,8 @@
 
 **已审核 · 扫码配对后直达新会话**　[三屏对照](index.html?view=pair) · [审核步骤](#扫码配对后直达新会话)
 
+**已审核 · 平铺模型列表**　[三屏对照](index.html?view=models) · [审核步骤](#平铺模型列表)
+
 **待审核 · 上架前的隐私与协议**　[三屏对照](index.html?view=privacy) · [首次使用](first-run.html?start=privacy) · [设置与撤回](horca.html?theme=light#settings) · [审核步骤](horca/DESIGN.md#隐私与协议待审核) · [应用市场预览](../appgallery/preview.html)
 
 **已审核 · 隐藏与恢复**　[三屏对照](index.html?view=hidden) · [从抽屉开始](horca.html?theme=light&start=drawer&hidden=demo#chat/mac/chinese-greeting) · [审核步骤](#隐藏与恢复)
@@ -19,6 +21,44 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 平铺模型列表
+
+打开[模型选择](index.html?view=models)，对照 DSH 和 Codex。模型名左对齐，DSH 保留区分账号的后缀。模型行共享弹层背景，右侧勾选表示当前使用的模型。
+
+| 状态 | 审核步骤 |
+| --- | --- |
+| 正常 | 点另一个模型，核对弹层关闭、输入栏显示新名称。再次打开时核对新模型已勾选。 |
+| 切换失败 | 从第三屏点另一个模型，核对失败提示和原有勾选。弹层保持打开，可再次选择。 |
+| [加载中](horca.html?start=models&modelReview=dsh&scenario=model-loading#chat/mac/codex) | 看到读取提示，随后显示模型名称。 |
+| [空列表](horca.html?start=models&modelReview=dsh&scenario=model-empty#chat/mac/codex) | 看到桌面默认配置提示。 |
+
+### ArkTS 交付验证
+
+- 需求方确认了[平铺列表原型](index.html?view=models)。从会话输入栏打开模型选择，在 320 px 宽度核对了 DSH 和 Codex 的名称、选中状态、切换、加载和空列表。
+- DevEco 构建通过。以模拟连接执行编译生成的列表和切换逻辑，核对了直接切换和失败时保留当前模型。用桌面端的操作编号校验验证了新请求，并确认两个 DSH 账号的模型标识均完整传递。
+- 用与手机已安装版本匹配的调试签名覆盖安装 KoraDeck 1.0.1，覆盖前后的主机配对与应用偏好一致。以深色模式打开真机的「会话输入栏 → 模型选择」，确认 DSH 和 Codex 均只显示模型名称、共享弹层背景，并在当前项右侧显示勾选。用临时 DSH 会话点选 DeepSeek-V4-Pro (DeepSeek) 和 DeepSeek-V4.1-Flash (DeepSeek Account)，桌面主机均保存了所选模型。核对勾选后恢复测试会话的初始模型、清理空测试会话，再回到原演示会话。
+
+## Excel、PDF、Word 预览与保存
+
+打开[文档预览与保存原型](index.html?view=files)。点文件名进入 KoraDeck 的预览页，右上角「…」→「保存为本地文件」会打开系统文件选择器。保存或取消后回到当前预览位置。会话文件卡片的「…」也可以直接保存。Excel（`.xlsx`、`.xls`）、PDF（`.pdf`）和 Word（`.docx`、`.doc`）共用这套交互，原型使用示例内容。
+
+| 状态 | 审核步骤 |
+| --- | --- |
+| 正常预览 | 从[示例会话](horca.html?fileDownload=demo#chat/mac/codex)分别点 Excel、PDF、Word 文件名，核对切换工作表、滚动翻页、阅读正文。关闭后核对原会话。 |
+| 保存到手机 | 从 Excel、PDF 或 Word 预览页点右上角「…」→「保存为本地文件」，核对原文件名和后缀。确认或取消后，检查工作表、页码或正文位置仍与之前一致。会话卡片的保存入口回到会话。 |
+| [读取中](horca.html?fileDownload=loading#preview/mac/codex/reportPdf) | 核对「正在读取原文件…」。 |
+| [读取失败](horca.html?fileDownload=error#preview/mac/codex/reportDocx) | 点「重试」，核对读完后直接显示正文。 |
+| [文件不存在](horca.html?fileDownload=missing#preview/mac/codex/reportPdf) | 点「重试」，若主机仍找不到文件，继续显示「找不到文件」。 |
+| [空工作表](horca.html?fileDownload=empty#preview/mac/codex/workbook) | 核对空表提示。右上角仍可保存。 |
+| [无法渲染文档](horca.html?fileDownload=unsupported#preview/mac/codex/reportDocx) | 已读取到原文件时，右上角和提示页均可打开保存入口。 |
+| [保存失败](horca.html?fileDownload=save-error#preview/mac/codex/reportPdf) | 从右上角打开保存位置。失败后可换位置或再次点「保存」。 |
+
+### ArkTS 交付验证
+
+- 需求方确认了[带右上角操作按钮的文档原型](index.html?view=files)。鸿蒙实现保留预览页和会话卡片的保存入口。PDF 用原生 PdfView，Excel 和 Word 使用应用内的离线预览。旧版 `.doc` 在应用内显示正文，可从菜单使用系统预览查看原版式。保存通过系统文件选择器写出原始文件。
+- DevEco 构建通过。实际打包的 Web 资源已在手机宽度的浏览器中验证真实销售 Excel 的六张工作表、`.xls`、`.docx` 和 `.doc`。另用带柱状图、折线图和饼图的工作簿核对了图形、标签与图例。模拟主机验证了工作区、已授权绝对路径及会话附件的分段读取和原件保存，覆盖文件变化及不完整数据。
+- 在编译生成的代码中核对了真实会话 Excel 链接的卡片和路由、PDF 控制器生命周期，以及保存后保留预览状态。用原签名覆盖安装 KoraDeck 1.0.1 后，核对了配对和应用偏好。真机打开销售报告演示会话中的原 Excel，确认 ArkWeb 显示工作表数据且右上角「保存为本地文件」能打开系统文件选择器。真机文件写入、PDF 和 Word 预览待自测。
 
 ## 扫码配对后直达新会话
 

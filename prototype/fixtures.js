@@ -222,6 +222,15 @@ const pelicanVisualHtml = [
 const demoFiles = {
   readme: { name: 'README.md', path: 'README.md', kind: 'markdown', source: readmeSource },
   html: { name: 'preview.html', path: 'preview.html', kind: 'html', source: htmlSource },
+  reportPdf: { name: '月度销售报告.pdf', kind: 'document', label: 'PDF', size: '126 KB', title: '12 月销售报告',
+    sections: [['销售概况', '本月签订经销订单 15 笔，销售额合计 118,560 元。制动件是销售额最高的品类。'],
+      ['库存与发货', '已完成当月出库核对。下月优先补充常用刹车片和机油滤芯。'],
+      ['下月安排', '结合分品类销量更新采购清单，并持续跟踪重点客户的交付进度。']] },
+  reportDocx: { name: '月度销售说明.docx', kind: 'document', label: 'Word', size: '24.8 KB', title: '12 月销售说明',
+    sections: [['一、统计范围', '本说明适用于 12 月已登记出库的汽车配件订单。金额以订单明细为准。'],
+      ['二、核对事项', '按客户汇总订单，逐笔核对品类、数量及应收金额。'],
+      ['三、后续安排', '将补货需求同步给采购负责人，并保留本月原始销售表用于对账。']] },
+  workbook: { name: '汽车配件销售明细.xlsx', kind: 'workbook', size: '41.0 KB' },
   pelicanSvg: { name: 'pelican-bicycle.svg', path: 'pelican-bicycle.svg', kind: 'svg', source: pelicanSvgSource },
   pelicanVisual: { name: 'pelican-bicycle-a7f2.html', path: 'pelican-bicycle-a7f2.html', kind: 'html', source: pelicanVisualHtml },
   emptySvg: { name: 'empty-diagram.svg', path: 'docs/empty-diagram.svg', kind: 'svg', source: '<!-- empty svg placeholder -->' },
@@ -231,6 +240,24 @@ const demoFiles = {
 
 const sampleImage = { name: 'orca-icon.png', kind: 'image', url: `${mediaPath}startIcon.png`, size: '12 KB' };
 const sampleFile = { name: 'README.md', kind: 'file', fileId: 'readme', size: '463 B' };
+
+const workbookExampleSales = [
+  ['12-03', '滤清器', '保养件', '安途汽修', 60, 5400],
+  ['12-04', '前刹车片', '制动件', '安途汽修', 48, 12480],
+  ['12-05', 'LED 大灯', '电气件', '明远汽配', 32, 8960],
+  ['12-07', '空气滤芯', '保养件', '顺行汽修', 120, 7200],
+  ['12-09', '传感器', '电气件', '合众汽配', 44, 7920],
+  ['12-10', '后刹车片', '制动件', '明远汽配', 50, 10500],
+  ['12-12', '悬架摆臂', '底盘件', '合众汽配', 22, 5720],
+  ['12-14', '雨刷片', '保养件', '顺行汽修', 180, 6300],
+  ['12-16', '转向拉杆', '底盘件', '明远汽配', 28, 5460],
+  ['12-18', '制动盘', '制动件', '安途汽修', 36, 11520],
+  ['12-20', '点火线圈', '电气件', '顺行汽修', 60, 8700],
+  ['12-22', '减震器', '底盘件', '合众汽配', 24, 6840],
+  ['12-24', '机油滤芯', '保养件', '安途汽修', 150, 6750],
+  ['12-26', '前刹车片', '制动件', '合众汽配', 40, 10400],
+  ['12-28', '雨刷片', '保养件', '顺行汽修', 126, 4410]
+];
 
 const terminalActions = {
   interrupt: ['中止 Ctrl+C', '^C'], escape: ['Esc', '已发送 Esc'], mode: ['切模式 Shift+Tab', '已切换 Agent 模式'],
@@ -251,6 +278,30 @@ const demoModelsByAgent = {
     { id: 'kimi-k2', label: 'Kimi K2', detail: '多步骤任务与日常开发协作', badge: '默认' },
     { id: 'kimi-k2-thinking', label: 'Kimi K2 Thinking', detail: '复杂排错与深度推理' }
   ]
+};
+
+const demoModelPickerReview = {
+  dsh: {
+    agentTitle: 'DeepSeek Harness',
+    currentModelId: '["deepseek-official","deepseek-flash"]',
+    models: [
+      { id: '["deepseek-official","deepseek-flash"]', label: 'DeepSeek-V4.1-Flash (DeepSeek)' },
+      { id: '["deepseek-official","deepseek-v4-pro"]', label: 'DeepSeek-V4-Pro (DeepSeek)' },
+      { id: '["deepseek-account","deepseek-flash"]', label: 'DeepSeek-V4.1-Flash (DeepSeek Account)' },
+      { id: '["deepseek-account","deepseek-v4-pro"]', label: 'DeepSeek-V4-Pro (DeepSeek Account)' }
+    ]
+  },
+  codex: {
+    agentTitle: 'Codex',
+    currentModelId: 'gpt-6.1-sol',
+    models: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' }
+    ]
+  }
 };
 
 const demoVoiceSnippets = [

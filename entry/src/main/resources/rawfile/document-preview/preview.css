@@ -1,0 +1,65 @@
+:root {
+  color-scheme: light;
+  --canvas: #f5f8fe;
+  --surface: #fff;
+  --ink: #192840;
+  --muted: #54647d;
+  --grid: #d9e3f1;
+  --header: #edf2f8;
+  --accent: #2558a1;
+  --active: #e6efff;
+  --heading-z: 3;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #0e192a;
+  --surface: #17263c;
+  --ink: #f2f6ff;
+  --muted: #adbed8;
+  --grid: #33435a;
+  --header: #152032;
+  --accent: #a5c8fc;
+  --active: #293c57;
+}
+* { box-sizing: border-box; }
+html, body, #document-view { height: 100%; }
+body { margin: 0; background: var(--canvas); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+#preview-status { position: absolute; inset: 50% 16px auto; transform: translateY(-50%); margin: 0; text-align: center; color: var(--muted); }
+#document-view { display: flex; flex-direction: column; overflow: hidden; }
+.office-scroll { overflow: auto; flex: 1; min-height: 0; overscroll-behavior: contain; }
+.word-canvas { padding: 12px; }
+.word-canvas .orca-docx-wrapper { padding: 0 !important; background: transparent !important; display: block !important; }
+.word-canvas .orca-docx-wrapper > section, .legacy-word {
+  width: 100% !important; min-width: 0; padding: clamp(16px, 5vw, 34px) !important; margin: 0 0 12px !important;
+  overflow: auto; background: #fff !important; color: #192840; border-radius: 5px; overflow-wrap: anywhere;
+}
+.word-canvas img { max-width: 100%; object-fit: contain; }
+.legacy-word p { white-space: pre-wrap; }
+.legacy-word .legacy-note { color: #54647d; font-size: 12px; }
+.sheet-scroll { position: relative; background: var(--surface); scroll-padding: 34px 6px 8px 41px; }
+.sheet-stage { position: relative; font-variant-numeric: tabular-nums; }
+.sheet-layer { position: absolute; inset: 0; pointer-events: none; }
+.sheet-cell {
+  position: absolute; display: flex; align-items: center; overflow: hidden; padding: 3px 8px;
+  border: solid var(--grid); border-width: 0 1px 1px 0; white-space: pre; background: var(--surface); font-size: 13px;
+}
+.sheet-heading {
+  justify-content: center; z-index: var(--heading-z); background: var(--header);
+  color: var(--muted); font-size: 11px; font-weight: 600;
+}
+.sheet-corner { z-index: calc(var(--heading-z) + 1); }
+.sheet-tabs {
+  display: flex; overflow-x: auto; flex: none; gap: 4px; padding: 5px 12px; min-height: 50px;
+  background: var(--header); border-top: 1px solid var(--grid);
+}
+.sheet-tabs button {
+  flex: none; border: 0; border-radius: 10px; background: transparent;
+  color: var(--ink); font: inherit; min-height: 40px; padding: 0 12px; white-space: nowrap;
+}
+.sheet-tabs button[aria-pressed="true"] { color: var(--accent); background: var(--active); font-weight: 650; }
+.sheet-message { padding: 30px 16px; text-align: center; color: var(--muted); }
+.sheet-chart {
+  position: absolute; z-index: 2; margin: 0; background: var(--surface);
+  border: 1px solid var(--grid); border-radius: 6px; padding: 12px; overflow: hidden;
+}
+.sheet-chart canvas { display: block; max-width: 100%; }

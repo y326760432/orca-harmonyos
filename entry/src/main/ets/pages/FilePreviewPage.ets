@@ -12,6 +12,7 @@ import {
   PreloadedHtmlAsset
 } from '../services/FilePreviewService';
 import { formatFileSize } from '../services/FileTransferService';
+import { DocumentTransferService } from '../services/DocumentTransferService';
 import { CodeSyntaxHighlighter, SyntaxToken } from '../components/CodeSyntaxHighlighter';
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
@@ -445,7 +446,7 @@ struct FilePreviewPage {
       }
       return;
     }
-    if (!parsed.supported) {
+    if (!parsed.supported && (this.isolatedReview || !DocumentTransferService.isDocumentLink(parsed))) {
       this.showToast('暂不支持预览该类型链接');
       return;
     }
@@ -458,7 +459,7 @@ struct FilePreviewPage {
       label
     };
     router.pushUrl({
-      url: 'pages/FilePreviewPage',
+      url: DocumentTransferService.isDocumentLink(parsed) ? 'pages/DocumentPreviewPage' : 'pages/FilePreviewPage',
       params: nextParams
     }).catch((err: Error) => {
       this.showToast(`打开链接失败：${err.message}`);
