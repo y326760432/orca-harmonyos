@@ -5573,7 +5573,7 @@ struct NativeChatPage {
   private buildChatDocumentActions() {
     DocumentFileActions({
       fileName: this.documentActionTarget?.displayTitle || '',
-      detail: this.documentActionTarget ? DocumentTransferService.formatName(this.documentActionTarget.extension) : '',
+      format: this.documentActionTarget ? DocumentTransferService.formatName(this.documentActionTarget.extension) : '',
       onSave: () => { this.saveChatDocument(); },
       onClose: () => { this.showDocumentActions = false; }
     })

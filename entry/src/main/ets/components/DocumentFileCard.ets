@@ -1,4 +1,5 @@
 import { getTheme } from '../theme/AppTheme';
+import { DocumentFormatIcon } from './DocumentFormatIcon';
 
 @Component
 export struct DocumentFileCard {
@@ -12,17 +13,7 @@ export struct DocumentFileCard {
   build() {
     Row({ space: 8 }) {
       Row({ space: 9 }) {
-        Text(this.format === 'Excel' ? 'XLS' : (this.format === 'Word' ? 'DOC' : 'PDF'))
-          .width(37)
-          .height(34)
-          .textAlign(TextAlign.Center)
-          .fontSize(10)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.format === 'PDF' ? getTheme(this.colorScheme).dangerSoftText :
-            getTheme(this.colorScheme).accentSoftText)
-          .borderRadius(8)
-          .backgroundColor(this.format === 'PDF' ? getTheme(this.colorScheme).dangerSoftBg :
-            getTheme(this.colorScheme).accentSoftBg)
+        DocumentFormatIcon({ format: this.format })
         Column({ space: 3 }) {
           Text(this.fileName)
             .fontSize(14)

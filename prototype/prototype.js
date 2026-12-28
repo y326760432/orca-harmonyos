@@ -1679,8 +1679,10 @@ function retryDocumentPreview() {
 }
 
 function documentIdentity(file) {
-  return `<span class="workbook-icon ${file.label === 'PDF' ? 'pdf' : file.label === 'Word' ? 'word' : ''}">
-    ${glyph(file.kind === 'workbook' ? 'workbook' : 'document')}</span>
+  const icon = file.kind === 'workbook' ? 'excel' : (file.label === 'Word' ? 'word' : 'pdf');
+  const mark = { excel: '', word: 'W', pdf: 'PDF' }[icon];
+  return `<span class="document-format-icon ${icon}" aria-hidden="true">
+    <span class="document-format-mark">${mark}</span></span>
     <span class="grow"><strong class="ellipsis">${escapeHtml(file.name)}</strong><small>${file.label || 'Excel'} · ${file.size}</small></span>`;
 }
 
@@ -2131,8 +2133,6 @@ const icons = {
   camera: '<path d="M8 5l1.5-2h5L16 5h3a2 2 0 012 2v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2z"/><circle cx="12" cy="12" r="3.5"/>',
   media: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="M3 16l5-4 4 4 4-6 5 6"/>',
   file: '<path d="M8 13l6.5-6.5a2.1 2.1 0 113 3L10 17a3.8 3.8 0 01-5.4-5.4l8-8a5 5 0 017 7l-7.3 7.3"/>',
-  workbook: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M4 9h16m-16 6h16M12 9v12"/>',
-  document: '<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8m-8 4h8"/>',
   more: '<path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="3"/>',
   folder: '<path d="M3 7a2 2 0 012-2h5l2 2h7a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
   voice: '<circle cx="6.5" cy="12" r="1.35" fill="currentColor" stroke="none"/><path d="M10.2 9.2a4.1 4.1 0 010 5.6"/><path d="M13.6 6.4a8 8 0 010 11.2"/>',

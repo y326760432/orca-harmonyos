@@ -302,6 +302,7 @@ struct DocumentPreviewPage {
   private buildActions() {
     DocumentFileActions({
       fileName: this.title,
+      format: this.extension ? DocumentTransferService.formatName(this.extension) : '',
       detail: this.details(),
       allowSystemPreview: true,
       onSave: () => { this.saveDocument(); },

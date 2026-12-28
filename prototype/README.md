@@ -54,6 +54,10 @@
 | [无法渲染文档](horca.html?fileDownload=unsupported#preview/mac/codex/reportDocx) | 已读取到原文件时，右上角和提示页均可打开保存入口。 |
 | [保存失败](horca.html?fileDownload=save-error#preview/mac/codex/reportPdf) | 从右上角打开保存位置。失败后可换位置或再次点「保存」。 |
 
+### 文件格式图标
+
+打开[示例会话](horca.html?fileDownload=demo#chat/mac/codex)，核对三种文件卡片。Excel 显示绿色表格，Word 显示蓝色 W，PDF 显示红色 PDF。分别点卡片右侧的「…」或进入预览后点「…」，文件操作面板会显示与卡片相同的格式图标。需求方已确认图标样式。原型已在 320 px 浅色与 390 px 深色下核对。鸿蒙端两处共用同一个图标组件，三项资源均已通过 DevEco 构建并打包。
+
 ### ArkTS 交付验证
 
 - 需求方确认了[带右上角操作按钮的文档原型](index.html?view=files)。鸿蒙实现保留预览页和会话卡片的保存入口。PDF 用原生 PdfView，Excel 和 Word 使用应用内的离线预览。旧版 `.doc` 在应用内显示正文，可从菜单使用系统预览查看原版式。保存通过系统文件选择器写出原始文件。

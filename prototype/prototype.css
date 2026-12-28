@@ -119,13 +119,53 @@ small { font-size: 12px; }
 .workbook-file > a { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; color: inherit; text-decoration: none; }
 .workbook-file .btn.icon { display: grid; flex: none; place-items: center; width: 40px; height: 40px; }
 .workbook-file .btn.icon svg, .document-preview-more svg { width: 20px; height: 20px; }
-.workbook-icon {
-  display: grid; place-items: center; width: 36px; height: 36px; flex: none;
-  background: var(--green-soft); color: var(--green-ink); border-radius: 9px;
+.document-format-icon {
+  position: relative;
+  display: grid;
+  place-items: end center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 40px;
+  padding-bottom: 6px;
+  border-radius: 6px;
+  clip-path: polygon(0 0, 68% 0, 100% 27%, 100% 100%, 0 100%);
+  background: var(--file-color);
+  color: #fff;
 }
-.workbook-icon.pdf { background: var(--danger-soft); color: var(--danger-ink); }
-.workbook-icon.word { background: var(--question); color: var(--syn-type); }
-.workbook-icon svg { width: 21px; height: 21px; }
+.document-format-icon::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 11px;
+  height: 11px;
+  border-radius: 0 0 0 3px;
+  background: var(--file-fold);
+}
+.document-format-icon.excel { --file-color: #18724d; --file-fold: #8fd0af; }
+.document-format-icon.word { --file-color: #2056a5; --file-fold: #9bbfee; }
+.document-format-icon.pdf { --file-color: #ba302d; --file-fold: #f4a4a0; }
+.document-format-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 20px;
+  line-height: 1;
+  font-weight: 700;
+  font-family: system-ui, sans-serif;
+}
+.excel .document-format-mark {
+  width: 19px;
+  height: 16px;
+  margin-bottom: 2px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  background:
+    linear-gradient(90deg, transparent calc(40% - 0.5px), #fff calc(40% - 0.5px) calc(40% + 0.5px), transparent calc(40% + 0.5px)),
+    linear-gradient(transparent calc(33% - 0.5px), #fff calc(33% - 0.5px) calc(33% + 0.5px), transparent calc(33% + 0.5px) calc(67% - 0.5px), #fff calc(67% - 0.5px) calc(67% + 0.5px), transparent calc(67% + 0.5px));
+}
+.word .document-format-mark { font-size: 19px; }
+.pdf .document-format-mark { font-size: 10px; letter-spacing: .15px; }
 .document-preview { padding: 12px 12px calc(var(--nav-height) + 10px); background: var(--sub-card); }
 .document-paper {
   display: flex; flex-direction: column; gap: 17px; width: 100%; min-height: 430px; margin-bottom: 12px; padding: 25px 20px 16px;
