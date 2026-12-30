@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**已审核 · 代码预览默认横滚**　[三屏对照](index.html?view=code-preview) · [默认横滚（浅色）](horca.html?theme=light#preview/mac/codex/code) · [默认横滚（深色）](horca.html?theme=dark#preview/mac/codex/code) · [审核步骤](#代码预览默认横滚)
+
 **已审核 · 网络代理（1.0.2，含收尾关闭保留配置与读取保护）**　[收尾三屏对照](index.html?view=proxy-release) · [完整代理三屏](index.html?view=proxy) · [审核步骤](#网络代理)
 
 **已审核 · 聊天任务链接**　[交互原型](item-link.html) · [审核步骤](#聊天任务链接)
@@ -23,6 +25,25 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 代码预览默认横滚
+
+打开[代码预览三屏对照](index.html?view=code-preview)（顶部可切换浅色/深色），对照默认横滚、手动切换行与对话内 Markdown 代码块三种场景。代码预览页默认不自动折行，横向滚动时左侧行号列保持固定；去掉页面缩放控件与双指缩放手势，信息栏保持简洁。
+
+| 状态 | 审核入口与步骤 |
+| --- | --- |
+| 默认横滚与固定行号（正常态） | 打开[代码预览（浅色）](horca.html?theme=light#preview/mac/codex/code)或[深色](horca.html?theme=dark#preview/mac/codex/code)，核对默认不自动折行、右上角按钮显示「换行」、信息栏仅显示语言标签/行数与「定位 L18–L22」（无缩放控件）；横向滑动第 18–22 行超长代码，核对左侧行号列固定不随代码滚走、高亮行与行号对齐；点「定位 L18–L22」核对能平滑滚至目标行。 |
+| 手动切换自动换行 | 点右上角「换行」（或打开[换行态](horca.html?theme=light&codeWrap=1#preview/mac/codex/code)），核对切换为自动折行且右上角按钮变为「横滚」；再次点击切回默认横滚。 |
+| 对话内 Markdown 代码块 | 打开[会话内容](horca.html?theme=light#chat/mac/codex)，核对消息里的 ArkTS 代码块保持单行不折行且可横向滚动。 |
+| 空态 | 打开[空代码文件](horca.html?theme=light#preview/mac/codex/emptyCode)，核对信息栏显示 `0 行`，正文居中显示「文件为空」。 |
+| 加载态 | 打开[读取中](horca.html?theme=light&codeState=loading#preview/mac/codex/code)，核对居中加载动画与「正在读取文件内容...」，顶部仅保留返回按钮。 |
+| 失败态 | 打开[读取失败](horca.html?theme=dark#preview/mac/codex/missing)，核对显示「无法打开文件预览」、错误详情以及「重试」「复制路径」按钮，点击「重试」可重新进入加载态。 |
+
+### ArkTS 交付验证
+
+- 需求方已确认[代码预览三屏原型](index.html?view=code-preview)（移除缩放控件与双指缩放手势，仅保留默认横滚与固定行号）。
+- 已更新 [FilePreviewPage.ets](../entry/src/main/ets/pages/FilePreviewPage.ets)（默认不换行横滚、左侧行号列固定、横滚模式目标行定位、保留右上角换行切换）和 [MarkdownView.ets](../entry/src/main/ets/components/MarkdownView.ets)（对话内 Markdown 代码块逐行单行渲染 + 横向滚动）。
+- DevEco Studio（HarmonyOS SDK 26.0.1）编译签名打包通过（`entry-default-signed.hap`），并已通过 `hdc` 安装至真机 `VYG-AL00`（`62T0225B18049052`）。
 
 ## 网络代理
 

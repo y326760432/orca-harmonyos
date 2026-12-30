@@ -28,6 +28,10 @@ const REVIEW_VIRTUAL_ORIGIN = 'https://horca-review.invalid';
 const REVIEW_PREVIEW_POLICY = "sandbox allow-scripts allow-same-origin; default-src 'none'; " +
   "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; " +
   "media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+const CODE_FONT_SIZE: number = 12.5;
+const CODE_LINE_HEIGHT: number = 21;
+const CODE_ROW_HEIGHT: number = 23;
+const GUTTER_FONT_SIZE: number = 11;
 
 interface CodeLineItem {
   num: number;
@@ -63,7 +67,7 @@ struct FilePreviewPage {
   @State truncated: boolean = false;
   @State byteLength: number = 0;
   @State showSource: boolean = false;
-  @State wrapLines: boolean = true;
+  @State wrapLines: boolean = false;
   @State webLoadingProgress: number = 0;
   @State webEntryUrl: string = '';
   @State imageCacheRevision: number = 0;
@@ -74,6 +78,7 @@ struct FilePreviewPage {
   private htmlEntryVirtualPath: string = '__preview__.html';
   private htmlAssetMap: Map<string, PreloadedHtmlAsset> = new Map();
   private codeScroller: Scroller = new Scroller();
+  private codeVerticalScroller: Scroller = new Scroller();
   private parsedLink: ParsedFileLink | null = null;
   private navStack: NavPathStack = new NavPathStack();
 
@@ -327,7 +332,16 @@ struct FilePreviewPage {
     const targetIdx = Math.max(0, Math.min(this.codeLines.length - 1, this.startLine - 3));
     setTimeout(() => {
       try {
-        this.codeScroller.scrollToIndex(targetIdx, false, ScrollAlign.START);
+        if (this.wrapLines) {
+          this.codeScroller.scrollToIndex(targetIdx, false, ScrollAlign.START);
+        } else {
+          const yOffset = 8 + targetIdx * CODE_ROW_HEIGHT;
+          this.codeVerticalScroller.scrollTo({
+            xOffset: 0,
+            yOffset,
+            animation: { duration: 180, curve: Curve.EaseOut }
+          });
+        }
       } catch {
         // ignore
       }
@@ -538,9 +552,9 @@ struct FilePreviewPage {
             .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
         }, (_tok: SyntaxToken, idx: number) => `${line.num}_${idx}_${this.colorScheme}`)
       }
-      .fontSize(12.5)
+      .fontSize(CODE_FONT_SIZE)
       .fontFamily('monospace')
-      .lineHeight(21)
+      .lineHeight(CODE_LINE_HEIGHT)
       .layoutWeight(1)
       .padding({ left: 12, right: 14, top: 1, bottom: 1 })
       .wordBreak(WordBreak.BREAK_WORD)
@@ -554,11 +568,11 @@ struct FilePreviewPage {
             .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
         }, (_tok: SyntaxToken, idx: number) => `h_${line.num}_${idx}_${this.colorScheme}`)
       }
-      .fontSize(12.5)
+      .fontSize(CODE_FONT_SIZE)
       .fontFamily('monospace')
-      .lineHeight(21)
+      .lineHeight(CODE_LINE_HEIGHT)
       .maxLines(1)
-      .padding({ left: 12, right: 18, top: 1, bottom: 1 })
+      .padding({ left: 12, right: 18 })
       .copyOption(CopyOptions.LocalDevice)
     }
   }
@@ -568,19 +582,19 @@ struct FilePreviewPage {
     Row({ space: 0 }) {
       Text(`${line.num}`)
         .width(this.gutterWidthVp())
-        .fontSize(11)
+        .fontSize(GUTTER_FONT_SIZE)
         .fontFamily('monospace')
         .fontWeight(this.isHighlightedLine(line.num) ? FontWeight.Bold : FontWeight.Normal)
         .fontColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftText : this.theme().codeGutterText)
-        .lineHeight(21)
+        .lineHeight(CODE_LINE_HEIGHT)
         .textAlign(TextAlign.End)
         .padding({ left: 4, right: 10, top: 1, bottom: 1 })
         .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftBg : this.theme().codeGutterBg)
         .border({ width: { right: 1 }, color: this.theme().divider })
 
-      this.buildHighlightedCodeText(line, this.wrapLines)
+      this.buildHighlightedCodeText(line, true)
     }
-    .width(this.wrapLines ? '100%' : undefined)
+    .width('100%')
     .border({
       width: { left: 3 },
       color: this.isHighlightedLine(line.num) ? this.theme().accent : Color.Transparent
@@ -717,7 +731,7 @@ struct FilePreviewPage {
                   .fontColor('#D29922')
               }
               Blank()
-              if (this.startLine > 0 && this.isShowingCodeView()) {
+              if (this.startLine > 0 && this.isShowingCodeView() && this.codeLines.length > 0) {
                 Text(`定位 ${this.lineRangeBadgeText()}`)
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
@@ -945,23 +959,63 @@ struct FilePreviewPage {
         .backgroundColor(this.theme().codeBlockBg)
         .padding({ top: 8, bottom: Math.max(20, this.navBarHeightVp + 12) })
       } else {
-        // Line-numbered Code / Text viewer (horizontal scroll mode for wide code lines)
-        Scroll() {
-          Scroll() {
-            Column() {
+        // Line-numbered Code / Text viewer (default horizontal scroll mode with pinned left gutter)
+        Scroll(this.codeVerticalScroller) {
+          Row({ space: 0 }) {
+            Column({ space: 0 }) {
               ForEach(this.codeLines, (line: CodeLineItem) => {
-                this.buildCodeLineRow(line)
-              }, (line: CodeLineItem) => `h_${line.num}_${line.text.length}_${this.isHighlightedLine(line.num) ? '1' : '0'}_${this.colorScheme}`)
+                Row() {
+                  Text(`${line.num}`)
+                    .width(this.gutterWidthVp())
+                    .height(CODE_ROW_HEIGHT)
+                    .fontSize(GUTTER_FONT_SIZE)
+                    .fontFamily('monospace')
+                    .fontWeight(this.isHighlightedLine(line.num) ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftText : this.theme().codeGutterText)
+                    .lineHeight(CODE_LINE_HEIGHT)
+                    .textAlign(TextAlign.End)
+                    .padding({ left: 4, right: 10 })
+                    .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().accentSoftBg : this.theme().codeGutterBg)
+                    .border({
+                      width: { left: 3, right: 1 },
+                      color: {
+                        left: this.isHighlightedLine(line.num) ? this.theme().accent : Color.Transparent,
+                        right: this.theme().divider
+                      }
+                    })
+                }
+                .height(CODE_ROW_HEIGHT)
+                .alignItems(VerticalAlign.Center)
+              }, (line: CodeLineItem) => `g_${line.num}_${this.isHighlightedLine(line.num) ? '1' : '0'}_${this.colorScheme}`)
             }
-            .constraintSize({ minWidth: '100%' })
             .alignItems(HorizontalAlign.Start)
-            .padding({ top: 8, bottom: Math.max(20, this.navBarHeightVp + 12) })
+
+            Scroll() {
+              Column({ space: 0 }) {
+                ForEach(this.codeLines, (line: CodeLineItem) => {
+                  Row() {
+                    this.buildHighlightedCodeText(line, false)
+                  }
+                  .height(CODE_ROW_HEIGHT)
+                  .constraintSize({ minWidth: '100%' })
+                  .backgroundColor(this.isHighlightedLine(line.num) ? this.theme().codeMarkBg : Color.Transparent)
+                  .alignItems(VerticalAlign.Center)
+                }, (line: CodeLineItem) => `h_${line.num}_${line.text.length}_${this.isHighlightedLine(line.num) ? '1' : '0'}_${this.colorScheme}`)
+              }
+              .constraintSize({ minWidth: '100%' })
+              .alignItems(HorizontalAlign.Start)
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Auto)
+            .layoutWeight(1)
+            .align(Alignment.TopStart)
           }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Auto)
-          .align(Alignment.TopStart)
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+          .padding({ top: 8, bottom: Math.max(20, this.navBarHeightVp + 12) })
         }
         .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Auto)
         .width('100%')
         .layoutWeight(1)
         .backgroundColor(this.theme().codeBlockBg)

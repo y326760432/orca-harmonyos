@@ -659,16 +659,17 @@ dialog[data-sheet='session-rename'], dialog[data-sheet='session-delete'], dialog
 @keyframes lightbox-sheet-up { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
 .preview-render { padding: 14px 16px calc(var(--nav-height) + 16px); background: var(--card); }
 .preview-strip { min-height: 34px; gap: 8px; background: var(--sub-card); border-bottom: 1px solid var(--divider); padding: 5px 12px; font-size: 11px; }
-.preview-lang { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 6px; background: var(--blue-soft); color: var(--blue-ink); font: 600 11px/16px var(--mono); }
-.preview-meta { color: var(--muted); font-size: 11px; }
+.preview-lang { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 6px; background: var(--blue-soft); color: var(--blue-ink); font: 600 11px/16px var(--mono); flex: none; }
+.preview-meta { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .preview-warn { color: #d29922; font-size: 11px; }
 .code-view { background: var(--code); padding: 6px 0 calc(var(--nav-height) + 16px); }
 .code-lines { min-width: 100%; }
 .code-view.no-wrap .code-lines { width: max-content; }
 .code-line { display: grid; grid-template-columns: 44px minmax(0, 1fr); border-left: 3px solid transparent; font: 12.5px/21px var(--mono); min-height: 23px; color: var(--code-text); }
 .code-line .number { padding: 1px 10px 1px 4px; background: var(--code-gutter); border-right: 1px solid var(--divider); color: var(--code-gutter-text); font-size: 11px; font-variant-numeric: tabular-nums; text-align: right; user-select: none; }
+.code-view.no-wrap .code-line .number { position: sticky; left: 0; z-index: 1; }
 .code-line .line-text { padding: 1px 14px 1px 12px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
-.code-view.no-wrap .line-text { white-space: pre; }
+.code-view.no-wrap .line-text { white-space: pre; overflow-wrap: normal; }
 .code-line.marked { background: var(--code-mark-bg); border-color: var(--accent); }
 .code-line.marked .number { background: var(--blue-soft); color: var(--blue-ink); font-weight: 600; }
 .tok-keyword { color: var(--syn-keyword); font-weight: 500; }

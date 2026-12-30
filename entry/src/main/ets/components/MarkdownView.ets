@@ -73,21 +73,18 @@ export struct MarkdownView {
     return 15;
   }
 
-  private buildCodeBlockTokens(rawText: string, language: string): SyntaxToken[] {
+  private buildCodeBlockLines(rawText: string, language: string): SyntaxToken[][] {
     const lines = rawText.replace(/\r\n/g, '\n').split('\n');
-    const out: SyntaxToken[] = [];
+    const out: SyntaxToken[][] = [];
     for (let i = 0; i < lines.length; i++) {
-      if (i > 0) {
-        out.push({ kind: 'plain', text: '\n' });
-      }
       if (lines[i].length > 0) {
         const lineToks = CodeSyntaxHighlighter.tokenizeLine(lines[i], language);
-        for (let j = 0; j < lineToks.length; j++) {
-          out.push(lineToks[j]);
-        }
+        out.push(lineToks.length > 0 ? lineToks : [{ kind: 'plain', text: ' ' }]);
+      } else {
+        out.push([{ kind: 'plain', text: ' ' }]);
       }
     }
-    return out.length > 0 ? out : [{ kind: 'plain', text: ' ' }];
+    return out.length > 0 ? out : [[{ kind: 'plain', text: ' ' }]];
   }
 
   private standaloneDocument(block: MarkdownBlock): boolean {
@@ -636,23 +633,30 @@ export struct MarkdownView {
             .alignItems(VerticalAlign.Center)
 
             Scroll() {
-              Text() {
-                ForEach(this.buildCodeBlockTokens(block.rawText, block.language), (tok: SyntaxToken, tIdx: number) => {
-                  Span(tok.text)
-                    .fontColor(CodeSyntaxHighlighter.colorForToken(tok.kind, this.theme()))
-                    .fontWeight(tok.kind === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
-                    .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
-                }, (_tok: SyntaxToken, tIdx: number) => `cb_${bIdx}_${tIdx}_${this.colorScheme}`)
+              Column({ space: 0 }) {
+                ForEach(this.buildCodeBlockLines(block.rawText, block.language), (lineTokens: SyntaxToken[], lIdx: number) => {
+                  Text() {
+                    ForEach(lineTokens, (tok: SyntaxToken, tIdx: number) => {
+                      Span(tok.text)
+                        .fontColor(CodeSyntaxHighlighter.colorForToken(tok.kind, this.theme()))
+                        .fontWeight(tok.kind === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
+                        .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
+                    }, (_tok: SyntaxToken, tIdx: number) => `cb_${bIdx}_${lIdx}_${tIdx}_${this.colorScheme}`)
+                  }
+                  .fontSize(12.5)
+                  .fontFamily('monospace')
+                  .lineHeight(20)
+                  .maxLines(1)
+                  .copyOption(CopyOptions.LocalDevice)
+                }, (_line: SyntaxToken[], lIdx: number) => `cbl_${bIdx}_${lIdx}_${this.colorScheme}`)
               }
-              .fontSize(12.5)
-              .fontFamily('monospace')
-              .lineHeight(20)
-              .copyOption(CopyOptions.LocalDevice)
+              .constraintSize({ minWidth: '100%' })
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             }
             .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
+            .scrollBar(BarState.Auto)
             .width('100%')
-            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
             .align(Alignment.TopStart)
           }
           .width('100%')

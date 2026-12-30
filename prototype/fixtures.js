@@ -110,8 +110,10 @@ const htmlSource = [
 ].join('\n');
 
 const codeSource = [
-  '// 原生对话页输入栏与发送按钮控制',
-  'import { router } from "@kit.ArkUI";',
+  '// 原生对话页输入栏与发送按钮控制（默认横向滚动，不自动折行）',
+  'import { LengthMetrics, promptAction, router } from "@kit.ArkUI";',
+  'import { HostSessionManager } from "../transport/rpc/HostSessionManager";',
+  'import { ProxyRoutingPolicy } from "../transport/proxy/ProxyRoutingPolicy";',
   '',
   '@Entry',
   '@Component',
@@ -125,15 +127,27 @@ const codeSource = [
   '    return this.isWorking || (trimmed.length > 0 && trimmed.length <= this.maxDraftLength);',
   '  }',
   '',
+  '  private async submitDraftMessage(hostId: string, sessionId: string, draftText: string): Promise<boolean> {',
+  '    const rpc = await HostSessionManager.getInstance().ensureConnected(hostId, { allowProxyFallback: true });',
+  '    const routeDecision = ProxyRoutingPolicy.getInstance().resolveRouteForHost(hostId, rpc.getActiveEndpoint());',
+  '    if (!routeDecision.allowed || draftText.trim().length === 0) {',
+  '      promptAction.showToast({ message: "当前网络不可用，请检查代理或主机连接状态", duration: 2200 });',
+  '      return false;',
+  '    }',
+  '    return await rpc.sendChatMessage(sessionId, draftText.trim());',
+  '  }',
+  '',
   '  build() {',
   '    Column() {',
   '      Row({ space: 8 }) {',
   '        Button("+")',
   '        TextArea({ placeholder: "发消息给 Agent...", text: this.inputText })',
+  '          .layoutWeight(1)',
   '        Button(this.isWorking && !this.inputText.trim() ? "停止" : "发送")',
   '          .enabled(this.canSubmit())',
   '      }',
   '      .width("100%")',
+  '      .padding({ left: 12, right: 12, top: 8, bottom: 8 })',
   '    }',
   '  }',
   '}',
@@ -235,6 +249,7 @@ const demoFiles = {
   pelicanVisual: { name: 'pelican-bicycle-a7f2.html', path: 'pelican-bicycle-a7f2.html', kind: 'html', source: pelicanVisualHtml },
   emptySvg: { name: 'empty-diagram.svg', path: 'docs/empty-diagram.svg', kind: 'svg', source: '<!-- empty svg placeholder -->' },
   code: { name: 'NativeChatPage.ets', path: 'entry/src/main/ets/pages/NativeChatPage.ets', kind: 'code', source: codeSource, lines: [18, 22] },
+  emptyCode: { name: 'empty.ets', path: 'entry/src/main/ets/pages/empty.ets', kind: 'code', source: '' },
   missing: { name: 'missing.md', path: 'docs/missing.md', kind: 'error' }
 };
 

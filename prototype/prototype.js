@@ -63,7 +63,14 @@ let voiceSeq = 0;
 let modelSheetBusy = false;
 let modelSheetLoading = params.get('scenario') === 'model-loading';
 let pair = newPair();
-let previewState = { source: false, wrap: true };
+function defaultPreviewState() {
+  return {
+    source: false,
+    wrap: params.get('codeWrap') === '1',
+    loading: params.get('codeState') === 'loading'
+  };
+}
+let previewState = defaultPreviewState();
 const fileDownloadScenario = params.get('fileDownload');
 const initialDocumentPhase = ['loading', 'error', 'missing', 'empty', 'unsupported'].includes(fileDownloadScenario)
   ? fileDownloadScenario : 'ready';
@@ -192,7 +199,7 @@ function rememberView() {
 function prepareRoute(next) {
   if (next.page === 'pair' && route.page !== 'pair') pair = newPair();
   if (next.page === 'preview' && routePath(next) !== routePath()) {
-    previewState = { source: false, wrap: true };
+    previewState = defaultPreviewState();
     documentView = { phase: initialDocumentPhase, sheet: 'summary', offsets: {} };
   }
   if (next.page === 'settings' && route.page !== 'settings') notificationHint = '';
@@ -1780,7 +1787,13 @@ function renderFilePreview() {
     ${button('重试', 'preview-retry', 'primary md')}${button('复制路径', 'preview-path', 'md')}</div></div>`;
   if (isCode) {
     const ext = fileExtension(file.name);
-    const rawLines = file.source.split('\n');
+    const hasContent = typeof file.source === 'string' && file.source.length > 0;
+    const rawLines = hasContent ? file.source.split('\n') : [];
+    if (!hasContent) {
+      return `${header}<div class="row preview-strip"><span class="preview-lang">${escapeHtml(languageLabelFor(file.name))}</span>
+        <span class="preview-meta grow">0 行</span></div>
+        <div class="center-state code-view"><p class="muted">文件为空</p></div>`;
+    }
     const lines = rawLines.map((line, i) => {
       const number = i + 1;
       const marked = file.lines && number >= file.lines[0] && number <= file.lines[1];

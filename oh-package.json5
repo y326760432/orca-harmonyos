@@ -3,7 +3,7 @@
   "description": "Please describe the basic information.",
   "dependencies": {},
   "devDependencies": {
-    "@ohos/hypium": "^1.0.30"
+    "@ohos/hypium": "1.0.29"
   },
   "dynamicDependencies": {}
 }
