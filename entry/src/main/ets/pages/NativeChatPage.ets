@@ -6,6 +6,8 @@ import { HostStore, PairedHostRecord } from '../storage/HostStore';
 import { V2_DEFAULT_GROUP_ID, V2_DEFAULT_GROUP_NAME, V2DrawerStore, V2HiddenSession } from '../storage/V2DrawerStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from '../transport/rpc/OrcaRpcClient';
+import { isProxyConfigUsable, ProxyError } from '../transport/proxy/ProxyConfig';
+import { ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
 import {
   AgentModelOption,
   AgentSessionCursor,
@@ -128,8 +130,12 @@ struct NativeChatPage {
   @State v2Hosts: PairedHostRecord[] = [];
   @State v2HostName: string = '未选择主机';
   @State v2ActivePath: string = 'lan';
+  @State v2ViaProxy: boolean = false;
+  @State v2EndpointScope: 'private' | 'public' = 'private';
   @State v2HostStageText: string = '正在建立加密连接...';
   @State v2HostErrorMessage: string = '';
+  @State v2LastConnectErrorCode: string = '';
+  private lastConsumedProxyHomeNonce: number = 0;
   @State v2IsRefreshingHost: boolean = false;
   @State v2RecentSessions: NativeSessionSummary[] = [];
   @State v2DrawerGroups: V2DrawerGroup[] = [];
@@ -406,6 +412,14 @@ struct NativeChatPage {
       this.bootV2Home();
       return;
     }
+    const proxyHomeNonce = AppStorage.get<number>('proxySavedForHomeNonce') ?? 0;
+    if (proxyHomeNonce > 0 && proxyHomeNonce !== this.lastConsumedProxyHomeNonce) {
+      this.lastConsumedProxyHomeNonce = proxyHomeNonce;
+      if (this.hostId.length > 0 && this.v2HomeState === 'host-offline') {
+        this.selectAndConnectHost(this.hostId, false);
+        return;
+      }
+    }
     if (this.v2HostConnectionInFlight) {
       return;
     }
@@ -422,6 +436,9 @@ struct NativeChatPage {
       const snap = this.rpcClient.getSnapshot();
       this.connectionState = snap.state;
       this.v2ActivePath = snap.activePath;
+      this.v2ViaProxy = snap.viaProxy;
+      this.v2EndpointScope = snap.endpointScope;
+      this.v2LastConnectErrorCode = HostSessionManager.getInstance().getLastConnectErrorCode(this.hostId) ?? '';
       this.rpcClient.probeOrReconnect();
       if (snap.state === 'connected') {
         if (snap.generation !== this.v2LastConnectedGeneration) {
@@ -1305,6 +1322,9 @@ struct NativeChatPage {
     const snap = rpc.getSnapshot();
     this.connectionState = snap.state;
     this.v2ActivePath = snap.activePath;
+    this.v2ViaProxy = snap.viaProxy;
+    this.v2EndpointScope = snap.endpointScope;
+    this.v2LastConnectErrorCode = '';
     this.v2LastConnectedGeneration = snap.generation;
     if (snap.state === 'connected') {
       this.loadBotsCatalog(rpc);
@@ -1318,6 +1338,13 @@ struct NativeChatPage {
         const prev = this.connectionState;
         this.connectionState = s.state;
         this.v2ActivePath = s.activePath;
+        this.v2ViaProxy = s.viaProxy;
+        this.v2EndpointScope = s.endpointScope;
+        if (s.lastErrorCode) {
+          this.v2LastConnectErrorCode = s.lastErrorCode;
+        } else if (s.state === 'connected') {
+          this.v2LastConnectErrorCode = '';
+        }
         if (s.state === 'connected') {
           const reconnected = prev !== 'connected' || s.generation !== this.v2LastConnectedGeneration;
           if (reconnected) {
@@ -1497,8 +1524,12 @@ struct NativeChatPage {
         return;
       }
       const msg = (e as Error).message || '连接桌面主机失败';
+      const errCode = e instanceof ProxyError
+        ? e.code
+        : (HostSessionManager.getInstance().getLastConnectErrorCode(targetHostId) ?? '');
       this.connectionState = 'disconnected';
       this.v2HostErrorMessage = msg;
+      this.v2LastConnectErrorCode = errCode;
       if (preserveDraft) {
         this.showToast(`切换主机连接失败：${msg}`);
       } else {
@@ -2865,7 +2896,49 @@ struct NativeChatPage {
     if (state === 'offline') {
       return '离线';
     }
-    return this.v2ActivePath === 'relay' ? 'Cloud Relay · 在线' : '局域网 · 在线';
+    if (this.v2ActivePath === 'relay') {
+      return this.v2ViaProxy ? 'Cloud Relay（代理） · 在线' : 'Cloud Relay · 在线';
+    }
+    if (this.v2EndpointScope === 'public') {
+      return this.v2ViaProxy ? '远程主机（代理） · 在线' : '远程主机 · 在线';
+    }
+    return '局域网 · 在线';
+  }
+
+  private isProxySpecificOfflineError(): boolean {
+    if (!isProxyConfigUsable(ProxyRoutingPolicy.getInstance().getConfig())) {
+      return false;
+    }
+    return this.v2LastConnectErrorCode === 'proxy_auth_failed' ||
+      this.v2LastConnectErrorCode === 'proxy_unreachable' ||
+      this.v2LastConnectErrorCode === 'proxy_protocol_error' ||
+      this.v2LastConnectErrorCode === 'target_unreachable_via_proxy';
+  }
+
+  private proxyOfflineErrorTitle(): string {
+    if (this.v2LastConnectErrorCode === 'proxy_auth_failed') {
+      return '代理身份验证失败';
+    }
+    if (this.v2LastConnectErrorCode === 'proxy_protocol_error') {
+      return '代理协议握手异常';
+    }
+    if (this.v2LastConnectErrorCode === 'target_unreachable_via_proxy') {
+      return '中继服务器经代理不可达';
+    }
+    return '无法连接到代理服务器';
+  }
+
+  private proxyOfflineErrorDesc(): string {
+    if (this.v2LastConnectErrorCode === 'proxy_auth_failed') {
+      return '代理用户名或密码有误，请检查凭据后重试。';
+    }
+    if (this.v2LastConnectErrorCode === 'proxy_protocol_error') {
+      return '请核对协议类型（HTTP / HTTPS / SOCKS5）及代理服务器证书配置。';
+    }
+    if (this.v2LastConnectErrorCode === 'target_unreachable_via_proxy') {
+      return '代理服务器已连通，但无法访问中继服务，请切换节点或稍后重试。';
+    }
+    return '请检查代理地址、端口或当前网络是否可用。';
   }
 
   private getDisplayedRecentSessions(): NativeSessionSummary[] {
@@ -7229,18 +7302,73 @@ struct NativeChatPage {
             action: () => { router.pushUrl({ url: 'pages/PairPage' }).catch(() => {}); }
           }).margin({ top: 34 })
         } else if (this.v2HomeState === 'host-offline') {
-          HOrcaHero({ title: '主机已离线', subtitle: '请检查电脑端客户端是否正在运行。', pairing: true })
-          HOrcaAction({
-            label: '重新连接',
-            action: () => { this.selectAndConnectHost(this.hostId, false); }
-          }).margin({ top: 34 })
-          HOrcaAction({
-            label: '选择其他主机', primary: false,
-            action: () => {
-              this.hostManageMode = false;
-              this.showHostPickerSheet = true;
+          if (this.isProxySpecificOfflineError()) {
+            HOrcaHero({ title: '连接未完成', subtitle: '', pairing: true })
+            Column({ space: 8 }) {
+              Text(this.proxyOfflineErrorTitle())
+                .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme().textPrimary)
+              Text(this.proxyOfflineErrorDesc())
+                .fontSize(13.5).lineHeight(20).fontColor(this.theme().textSecondary)
+              Row({ space: 10 }) {
+                Button('检查代理设置')
+                  .height(42).layoutWeight(1)
+                  .fontSize(14).fontColor(this.theme().textPrimary)
+                  .backgroundColor(this.theme().glassCardBg)
+                  .border({ width: 1, color: this.theme().glassBorder })
+                  .borderRadius(21)
+                  .onClick(() => {
+                    router.pushUrl({ url: 'pages/ProxySettingsPage', params: { from: 'home' } }).catch(() => {});
+                  })
+                Button('重新测试')
+                  .height(42).layoutWeight(1)
+                  .fontSize(14).fontWeight(FontWeight.Medium)
+                  .fontColor(this.theme().buttonPrimaryText)
+                  .backgroundColor(this.theme().accent)
+                  .borderRadius(21)
+                  .onClick(() => {
+                    router.pushUrl({
+                      url: 'pages/ProxySettingsPage',
+                      params: { from: 'home', autoTest: true }
+                    }).catch(() => {});
+                  })
+              }.width('100%').margin({ top: 6 })
             }
-          })
+            .alignItems(HorizontalAlign.Start)
+            .width('100%')
+            .padding(16)
+            .borderRadius(24)
+            .backgroundColor(this.theme().glassCardBg)
+            .border({ width: 1, color: this.theme().glassBorder })
+            .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
+
+            HOrcaAction({
+              label: '重新连接', primary: false,
+              action: () => { this.selectAndConnectHost(this.hostId, false); }
+            })
+          } else {
+            HOrcaHero({ title: '主机已离线', subtitle: '请检查电脑端客户端是否正在运行。', pairing: true })
+            HOrcaAction({
+              label: '重新连接',
+              action: () => { this.selectAndConnectHost(this.hostId, false); }
+            }).margin({ top: 34 })
+            HOrcaAction({
+              label: '选择其他主机', primary: false,
+              action: () => {
+                this.hostManageMode = false;
+                this.showHostPickerSheet = true;
+              }
+            })
+            Button(isProxyConfigUsable(ProxyRoutingPolicy.getInstance().getConfig())
+              ? '检查网络代理设置'
+              : '无法连接？配置网络代理')
+              .fontSize(14)
+              .height(40)
+              .backgroundColor(Color.Transparent)
+              .fontColor(this.theme().accent)
+              .onClick(() => {
+                router.pushUrl({ url: 'pages/ProxySettingsPage', params: { from: 'home' } }).catch(() => {});
+              })
+          }
         } else {
           HOrcaHero()
           HOrcaAction({

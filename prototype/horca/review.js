@@ -1,5 +1,7 @@
 'use strict';
 const groups = {
+  proxy: ['网络代理', ['设置与配置', 'proxy=demo#proxy'], ['分层测试结果', 'proxy=test-ok#proxy'], ['失败引导', 'scenario=offline&proxy=offline-unconfigured']],
+  'proxy-release': ['代理收尾', ['已配置（关闭保留）', 'proxy=demo#proxy'], ['加载中锁定', 'proxy=loading#proxy'], ['凭据读取失败', 'proxy=cred-error#proxy']],
   privacy: ['隐私托管', ['设置入口', 'privacy=hub#settings'], ['读取托管政策', 'privacy=ready#settings'], ['读取失败重试', 'privacy=error#settings']],
   brand: ['品牌与启动', ['应用图标', 'start=icon'], ['启动页直入', 'start=launch'], ['启动失败重试', 'start=error']],
   main: ['核心页面', ['空会话', 'start=welcome'], ['配对主机', '#pair'], ['设置', '#settings']],

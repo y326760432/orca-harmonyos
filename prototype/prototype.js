@@ -164,7 +164,7 @@ function isMarkdownTablePreview(sessionId, fileId) {
 
 function routeFromLocation() {
   const [page, hostId, sessionId, fileId] = location.hash.slice(1).split('/');
-  if (page === 'settings' || page === 'pair' || page === 'usage') return { page };
+  if (page === 'settings' || page === 'pair' || page === 'usage' || page === 'proxy') return { page };
   if (['workspace', 'chat', 'preview'].includes(page) && hosts.some(host => host.id === hostId)) {
     if (page === 'workspace') return { page, hostId };
     const workspace = getWorkspace(hostId);
@@ -219,7 +219,7 @@ function goBack() {
   }
   const { page, hostId, sessionId } = route;
   if (page === 'preview') navigate({ page: 'chat', hostId, sessionId }, true);
-  else if (page === 'usage') navigate({ page: 'settings' }, true);
+  else if (page === 'usage' || page === 'proxy') navigate({ page: 'settings' }, true);
   else if (page === 'chat') navigate({ page: 'workspace', hostId }, true);
   else if (page !== 'hosts') navigate({ page: 'hosts' }, true);
 }

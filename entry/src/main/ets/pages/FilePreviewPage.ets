@@ -1,6 +1,7 @@
 import { LengthMetrics, promptAction, router } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
+import { ArkWebProxyManager } from '../transport/proxy/ArkWebProxyManager';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { utf8Encode } from '../transport/crypto/CryptoPrimitives';
@@ -844,8 +845,24 @@ struct FilePreviewPage {
             .width('100%')
             .layoutWeight(1)
             .onInterceptRequest((event) => {
-              if (event && this.previewKind === 'html') {
-                return this.handleWebInterceptRequest(event.request);
+              if (event) {
+                const reqUrl = event.request.getRequestUrl();
+                if (this.previewKind === 'html') {
+                  const localResp = this.handleWebInterceptRequest(event.request);
+                  if (localResp) {
+                    return localResp;
+                  }
+                }
+                if (ArkWebProxyManager.getInstance().shouldBlockPublicWebRequest(reqUrl)) {
+                  const blocked = new WebResourceResponse();
+                  blocked.setResponseCode(403);
+                  blocked.setReasonMessage('Blocked by strict proxy policy');
+                  blocked.setResponseMimeType('text/plain');
+                  blocked.setResponseEncoding('utf-8');
+                  blocked.setResponseData('Blocked by strict proxy policy');
+                  blocked.setResponseIsReady(true);
+                  return blocked;
+                }
               }
               return null;
             })

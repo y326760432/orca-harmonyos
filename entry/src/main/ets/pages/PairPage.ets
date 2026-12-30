@@ -5,6 +5,8 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { parsePairingCode, PairingOffer } from '../transport/pairing/PairingParser';
 import { ConnectionListener, OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
+import { isProxyConfigUsable, PairingInviteGuard } from '../transport/proxy/ProxyConfig';
+import { ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
 import { HostStore, PairedHostRecord } from '../storage/HostStore';
 import { V2DrawerStore } from '../storage/V2DrawerStore';
 import { PairedHostChatRoute } from '../services/OrcaModels';
@@ -47,9 +49,16 @@ struct PairPage {
   @State addressOpen: boolean = false;
   @State detailsOpen: boolean = false;
   @State errorText: string = '';
+  @State proxyNoticeText: string = '';
+  @State showProxyGuidance: boolean = false;
   @State logs: string[] = [];
   private navStack: NavPathStack = new NavPathStack();
   private activePairing: PairingAttempt | null = null;
+  private pendingOffer: PairingOffer | null = null;
+  private pendingEndpoint: string = '';
+  private pendingOfferAuthSubmitted: boolean = false;
+  private readonly inviteGuard: PairingInviteGuard = new PairingInviteGuard();
+  private lastConsumedProxyPairNonce: number = 0;
   private scanGeneration: number = 0;
   private savedHostId: string = '';
 
@@ -66,7 +75,87 @@ struct PairPage {
 
   aboutToDisappear(): void {
     this.scanGeneration++;
+    this.pendingOffer = null;
+    this.pendingEndpoint = '';
+    this.pendingOfferAuthSubmitted = false;
+    this.inviteGuard.clear();
     this.closePairingConnection();
+  }
+
+  onPageShow(): void {
+    const savedNonce = AppStorage.get<number>('proxySavedForPairNonce') ?? 0;
+    if (savedNonce > 0 && savedNonce !== this.lastConsumedProxyPairNonce) {
+      this.lastConsumedProxyPairNonce = savedNonce;
+      this.handleReturnFromProxySettings();
+    }
+  }
+
+  private isPendingOfferExpired(): boolean {
+    const expiresAt = this.pendingOffer?.relay?.inviteExpiresAt;
+    if (typeof expiresAt !== 'number' || expiresAt <= 0) {
+      return false;
+    }
+    return Date.now() >= expiresAt - 5000;
+  }
+
+  private handleReturnFromProxySettings(): void {
+    if (!this.pendingOffer || (this.mode !== 'confirm' && this.mode !== 'manual')) {
+      return;
+    }
+    const pendingToken = this.pendingOffer.relay?.inviteToken;
+    if (this.isPendingOfferExpired() || this.pendingOfferAuthSubmitted || this.inviteGuard.isSubmitted(pendingToken)) {
+      this.needsRescan = true;
+      if (this.mode === 'confirm') {
+        this.lookupPhase = 'error';
+      }
+      this.showProxyGuidance = false;
+      this.errorText = '当前配对码已过期或已使用，请重新扫码或重新复制配对码。';
+      this.proxyNoticeText = '新代理配置已保存，但刚才的配对码已过期或不可重复提交，请重新扫码。';
+      return;
+    }
+    this.errorText = '';
+    this.proxyNoticeText = '';
+    this.showProxyGuidance = false;
+    this.needsRescan = false;
+
+    if (this.mode === 'manual') {
+      this.startPairing();
+      return;
+    }
+
+    this.lookupPhase = 'loading';
+    const attempt = this.openPairingConnection(this.pendingOffer, this.pendingEndpoint || this.pendingOffer.endpoint);
+    this.readHostStatus(attempt).then(() => {
+      if (this.activePairing === attempt && attempt.status) {
+        const host = attempt.rpc.getHost();
+        this.scannedHostName = this.statusText(attempt.status, 'machineName');
+        this.scannedPlatform = this.platformLabel(host.lastKnownHostPlatform ?? '');
+        const snapshot = attempt.rpc.getSnapshot();
+        if (snapshot.state !== 'connected') {
+          this.lookupPhase = 'error';
+          this.showProxyGuidance = attempt.rpc.getLastErrorCode() !== 'credential_rejected';
+          this.closePairingConnection();
+          return;
+        }
+        this.scannedConnection = this.connectionLabel(snapshot.activePath, snapshot.viaProxy);
+        this.lookupPhase = 'ready';
+      }
+    }).catch(() => {
+      if (this.activePairing === attempt) {
+        const errCode = attempt.rpc.getLastErrorCode();
+        this.lookupPhase = 'error';
+        this.showProxyGuidance = errCode !== 'credential_rejected';
+        if (errCode === 'credential_rejected') {
+          this.errorText = '主机或中继拒绝了配对凭据，请重新扫码。';
+        }
+        this.closePairingConnection();
+      }
+    });
+  }
+
+  private openProxySettingsFromPair(): void {
+    this.closePairingConnection();
+    router.pushUrl({ url: 'pages/ProxySettingsPage', params: { from: 'pair' } }).catch(() => {});
   }
 
   private appendLog(line: string): void {
@@ -137,6 +226,10 @@ struct PairPage {
     const attempt = this.activePairing;
     this.activePairing = null;
     if (attempt) {
+      if (attempt.rpc.wasInviteAuthSubmitted()) {
+        this.pendingOfferAuthSubmitted = true;
+        this.inviteGuard.markSubmitted(attempt.rpc.getHost().relay?.resumeToken);
+      }
       attempt.rpc.removeListener(attempt.listener);
       attempt.rpc.disconnect();
     }
@@ -168,13 +261,14 @@ struct PairPage {
         : undefined
     };
 
-    const rpc = new OrcaRpcClient(initialHost);
+    const rpc = new OrcaRpcClient(initialHost, true);
     const listener: ConnectionListener = {
       onStateChange: (snapshot) => {
         const active = this.activePairing;
         if (active?.rpc === rpc && !active.finalizedHost && this.mode === 'confirm' &&
           this.lookupPhase === 'ready' && !this.isPairing && snapshot.state !== 'connected') {
           this.needsRescan = true;
+          this.showProxyGuidance = !rpc.wasInviteAuthSubmitted() && snapshot.lastErrorCode !== 'credential_rejected';
           this.errorText = '连接已断开，请重新扫码。';
           this.closePairingConnection();
         }
@@ -218,6 +312,8 @@ struct PairPage {
 
   private prepareManualPairing(): PairingAttempt | null {
     this.logs = [];
+    this.showProxyGuidance = false;
+    this.proxyNoticeText = '';
     this.appendLog('正在解析配对码...');
     let offer: PairingOffer;
     try {
@@ -232,7 +328,20 @@ struct PairPage {
       this.addressOpen = true;
       return null;
     }
-    return this.openPairingConnection(offer, endpoint || offer.endpoint);
+    const targetEndpoint = endpoint || offer.endpoint;
+    const inviteToken = offer.relay?.inviteToken;
+    if (this.inviteGuard.isSubmitted(inviteToken)) {
+      this.pendingOffer = offer;
+      this.pendingEndpoint = targetEndpoint;
+      this.pendingOfferAuthSubmitted = true;
+      this.errorText = '当前配对码已提交过且可能已失效，请在电脑端重新生成配对码后再试。';
+      this.showProxyGuidance = false;
+      return null;
+    }
+    this.pendingOffer = offer;
+    this.pendingEndpoint = targetEndpoint;
+    this.pendingOfferAuthSubmitted = false;
+    return this.openPairingConnection(offer, targetEndpoint);
   }
 
   private async startPairing(): Promise<void> {
@@ -283,18 +392,27 @@ struct PairPage {
       }
       V2DrawerStore.getInstance().setLastSelectedHostId(finalized.id);
       this.savedHostId = finalized.id;
+      this.pendingOffer = null;
+      this.pendingEndpoint = '';
+      this.pendingOfferAuthSubmitted = false;
       this.closePairingConnection();
       this.appendLog('配对完成，正在进入工作区...');
       await this.openHostChat(finalized.id, scanned);
     } catch {
       if (this.activePairing === attempt) {
+        const errCode = attempt.rpc.getLastErrorCode();
         this.appendLog('连接未完成');
+        this.showProxyGuidance = errCode !== 'credential_rejected';
         if (scanned && !attempt.finalizedHost) {
           this.needsRescan = true;
-          this.errorText = '配对未完成，请重新扫码。';
+          this.errorText = errCode === 'credential_rejected'
+            ? '配对凭据被拒绝，请重新扫码。'
+            : '配对未完成，请重新扫码。';
           this.closePairingConnection();
         } else {
-          this.errorText = '配对失败，请检查电脑连接和配对码后重试。';
+          this.errorText = errCode === 'credential_rejected'
+            ? '配对凭据无效或已过期，请重新生成配对码。'
+            : '配对失败，请检查电脑连接和配对码后重试。';
         }
       }
     } finally {
@@ -360,7 +478,18 @@ struct PairPage {
     this.scannedAddress = this.displayAddress(offer.endpoint);
     this.scannedConnection = offer.relay ? 'Cloud Relay' : '局域网连接';
     this.errorText = '';
+    this.proxyNoticeText = '';
+    this.showProxyGuidance = false;
     this.logs = [];
+    this.pendingOffer = offer;
+    this.pendingEndpoint = offer.endpoint;
+    this.pendingOfferAuthSubmitted = this.inviteGuard.isSubmitted(offer.relay?.inviteToken);
+    if (this.pendingOfferAuthSubmitted) {
+      this.needsRescan = true;
+      this.lookupPhase = 'error';
+      this.errorText = '该配对码已使用过，请在电脑端刷新二维码后重新扫码。';
+      return;
+    }
 
     const pairedHost = HostStore.getInstance().getHosts().find((host) => host.publicKeyB64 === offer.publicKeyB64);
     if (pairedHost) {
@@ -388,22 +517,34 @@ struct PairPage {
         const snapshot = attempt.rpc.getSnapshot();
         if (snapshot.state !== 'connected') {
           this.lookupPhase = 'error';
+          this.showProxyGuidance = attempt.rpc.getLastErrorCode() !== 'credential_rejected';
           this.closePairingConnection();
           return;
         }
-        this.scannedConnection = this.connectionLabel(snapshot.activePath);
+        this.scannedConnection = this.connectionLabel(snapshot.activePath, snapshot.viaProxy);
         this.lookupPhase = 'ready';
       }
     }).catch(() => {
       if (this.activePairing === attempt) {
+        const errCode = attempt.rpc.getLastErrorCode();
         this.lookupPhase = 'error';
+        this.showProxyGuidance = errCode !== 'credential_rejected';
+        if (errCode === 'credential_rejected') {
+          this.errorText = '配对凭据无效或已过期，请重新扫码。';
+        }
         this.closePairingConnection();
       }
     });
   }
 
-  private connectionLabel(path: string): string {
-    return path === 'relay' ? 'Cloud Relay' : (path === 'tailscale' ? 'Tailscale' : '局域网连接');
+  private connectionLabel(path: string, viaProxy: boolean = false): string {
+    if (path === 'relay') {
+      return viaProxy ? 'Cloud Relay（代理）' : 'Cloud Relay';
+    }
+    if (path === 'tailscale') {
+      return 'Tailscale';
+    }
+    return viaProxy ? '远程主机（代理）' : '局域网连接';
   }
 
   private async openScannedHostSession(): Promise<void> {
@@ -516,6 +657,23 @@ struct PairPage {
       Text(this.errorText)
         .width('100%').fontColor(this.theme().dangerSoftText).fontSize(14)
         .padding(12).borderRadius(12).backgroundColor(this.theme().dangerSoftBg)
+    }
+    if (this.proxyNoticeText) {
+      Text(this.proxyNoticeText)
+        .width('100%').fontColor(this.theme().textSecondary).fontSize(13)
+        .padding(10).borderRadius(12).backgroundColor(this.theme().accentSoftBg)
+        .textAlign(TextAlign.Center)
+    }
+    if (this.showProxyGuidance) {
+      Button(isProxyConfigUsable(ProxyRoutingPolicy.getInstance().getConfig())
+        ? '检查网络代理设置'
+        : '无法连接？配置网络代理')
+        .fontSize(14)
+        .height(40)
+        .backgroundColor(Color.Transparent)
+        .fontColor(this.theme().accent)
+        .enabled(!this.isPairing && !this.isScanning)
+        .onClick(() => { this.openProxySettingsFromPair(); })
     }
   }
 

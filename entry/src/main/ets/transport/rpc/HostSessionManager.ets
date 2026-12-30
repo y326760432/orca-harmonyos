@@ -7,6 +7,10 @@ import {
   OrcaRemoteNotificationEvent
 } from '../../services/OrcaNativeService';
 import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from './OrcaRpcClient';
+import { NetworkProxyConfig, ProxyError, ProxyErrorCode } from '../proxy/ProxyConfig';
+import { ProxyConfigChangeListener, ProxyRoutingPolicy } from '../proxy/ProxyRoutingPolicy';
+import { LocalProxyBridge } from '../proxy/LocalProxyBridge';
+import { ArkWebProxyManager } from '../proxy/ArkWebProxyManager';
 
 export interface HostConnectionBundle {
   host: PairedHostRecord;
@@ -47,7 +51,10 @@ export class HostSessionManager {
   // In-flight handshake deduplication
   private inFlightHostId: string = '';
   private inFlightPromise: Promise<HostConnectionBundle> | null = null;
+  private inFlightRpc: OrcaRpcClient | null = null;
   private connectionGeneration: number = 0;
+  private lastErrorCodeByHost: Map<string, ProxyErrorCode> = new Map();
+  private proxyListener: ProxyConfigChangeListener | null = null;
 
   // Global notification & background keep-alive tracking
   private monitorStatusSubId: string = '';
@@ -65,6 +72,85 @@ export class HostSessionManager {
       HostSessionManager.instance = new HostSessionManager();
     }
     return HostSessionManager.instance;
+  }
+
+  initProxyIntegration(): void {
+    if (this.proxyListener) {
+      return;
+    }
+    this.proxyListener = (prev: NetworkProxyConfig, next: NetworkProxyConfig) => {
+      this.handleProxyConfigChanged(prev, next);
+    };
+    ProxyRoutingPolicy.getInstance().addConfigListener(this.proxyListener);
+  }
+
+  getLastConnectErrorCode(hostId: string): ProxyErrorCode | undefined {
+    return this.lastErrorCodeByHost.get(hostId);
+  }
+
+  clearLastConnectErrorCode(hostId: string): void {
+    this.lastErrorCodeByHost.delete(hostId);
+  }
+
+  /**
+   * Section 4.8 lifecycle matrix on proxy configuration change:
+   * - Cancels any in-flight RPC dial immediately (disconnect + clear inFlightPromise + bump generation)
+   * - Preserves healthy private LAN connections when enabling smart proxy
+   * - Reconnects active connections when proxy changed/disabled while viaProxy, or switched to always-relay on public direct
+   * - Tears down LocalProxyBridge and syncs ArkWeb ProxyController
+   */
+  private handleProxyConfigChanged(_prev: NetworkProxyConfig, next: NetworkProxyConfig): void {
+    ArkWebProxyManager.getInstance().syncFromPolicy().catch(() => {});
+
+    // Always cancel any in-flight dial so stale proxy attempts cannot win after config changed
+    const cancelledInFlightHostId = this.inFlightHostId;
+    if (this.inFlightRpc) {
+      const stale = this.inFlightRpc;
+      this.inFlightRpc = null;
+      this.inFlightPromise = null;
+      this.inFlightHostId = '';
+      this.connectionGeneration += 1;
+      stale.disconnect();
+    }
+
+    const active = this.activeRpc;
+    const hostId = this.activeHostId;
+    if (!active || hostId.length === 0) {
+      LocalProxyBridge.getInstance().stop().catch(() => {});
+      if (cancelledInFlightHostId.length > 0) {
+        this.prewarmHost(cancelledInFlightHostId);
+      }
+      return;
+    }
+
+    const snap = active.getSnapshot();
+    const isConnectedPrivateLan =
+      snap.state === 'connected' &&
+      snap.activePath !== 'relay' &&
+      snap.endpointScope === 'private' &&
+      !snap.viaProxy;
+
+    if (isConnectedPrivateLan) {
+      // LAN direct stays undisturbed; stop old bridge if unused
+      LocalProxyBridge.getInstance().stop().catch(() => {});
+      return;
+    }
+
+    const mustReconnect =
+      snap.viaProxy ||
+      (next.enabled && next.routingMode === 'always-relay' && snap.endpointScope === 'public' && !snap.viaProxy) ||
+      snap.state !== 'connected';
+
+    if (mustReconnect) {
+      this.disconnectActive();
+      LocalProxyBridge.getInstance().stop()
+        .catch(() => {})
+        .finally(() => {
+          this.prewarmHost(hostId);
+        });
+    } else {
+      LocalProxyBridge.getInstance().stop().catch(() => {});
+    }
   }
 
   getActiveRpc(hostId: string): OrcaRpcClient | null {
@@ -626,6 +712,7 @@ export class HostSessionManager {
     }
 
     const rpc = new OrcaRpcClient(host);
+    this.inFlightRpc = rpc;
     rpc.setAutoReconnect(true);
     if (this.isAppBackgrounded) {
       rpc.setAppBackgrounded(true, LocalNotificationService.getInstance().isBackgroundKeepAliveActive());
@@ -645,6 +732,10 @@ export class HostSessionManager {
       if (this.connectionGeneration !== generation) {
         throw new Error('主机连接已切换');
       }
+      if (this.inFlightRpc === rpc) {
+        this.inFlightRpc = null;
+      }
+      this.lastErrorCodeByHost.delete(host.id);
       this.activeHostId = host.id;
       this.activeRpc = rpc;
       this.activeHostRecord = host;
@@ -663,6 +754,13 @@ export class HostSessionManager {
         capabilities: this.activeCapabilities
       };
     } catch (e) {
+      if (this.inFlightRpc === rpc) {
+        this.inFlightRpc = null;
+      }
+      const errCode = e instanceof ProxyError ? e.code : rpc.getLastErrorCode();
+      if (errCode) {
+        this.lastErrorCodeByHost.set(host.id, errCode);
+      }
       rpc.removeListener(bootListener);
       rpc.disconnect();
       throw e as Error;
@@ -708,6 +806,10 @@ export class HostSessionManager {
     this.detachMonitorConnListener();
     this.stopGlobalNotificationMonitor();
     LocalNotificationService.getInstance().stopBackgroundKeepAlive().catch(() => {});
+    if (this.inFlightRpc !== null) {
+      this.inFlightRpc.disconnect();
+      this.inFlightRpc = null;
+    }
     if (this.activeRpc !== null) {
       this.activeRpc.disconnect();
       this.activeRpc = null;

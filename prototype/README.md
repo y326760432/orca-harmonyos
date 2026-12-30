@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**已审核 · 网络代理（1.0.2，含收尾关闭保留配置与读取保护）**　[收尾三屏对照](index.html?view=proxy-release) · [完整代理三屏](index.html?view=proxy) · [审核步骤](#网络代理)
+
 **已审核 · 聊天任务链接**　[交互原型](item-link.html) · [审核步骤](#聊天任务链接)
 
 **待审核 · Bots 标题栏 v3**　[三屏对照](index.html?view=bots) · [审核步骤](#bots)
@@ -21,6 +23,39 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 网络代理
+
+打开[网络代理三屏对照](index.html?view=proxy)（可在顶部切换浅色/深色），或从[设置页](horca.html?theme=light&proxy=off#settings)进入「通用 → 网络代理」。支持 HTTP、HTTPS、SOCKS5 三种协议与智能分流/强制代理模式，所有状态均在浏览器内模拟。
+
+| 状态 | 审核入口与步骤 |
+| --- | --- |
+| 默认关闭态 | 打开[设置入口](horca.html?theme=light&proxy=off#settings)，核对「网络代理」右侧显示「未开启」；点入[代理配置页](horca.html?theme=light&proxy=off#proxy)，核对总开关关闭、表单弱化只读，开启开关后表单恢复可编辑。 |
+| 开启、协议切换与粘贴解析 | 打开[已填示例](horca.html?theme=light&proxy=demo#proxy)，点「粘贴链接示例」或直接粘贴 `socks5://user:pass@host:port`，核对自动识别协议/地址/端口/账密并弹出提示；切换 `HTTP` / `SOCKS5` 与 `HTTPS`，核对明文认证安全提示显隐；修改服务器地址，核对自动清空旧密码并提示防止误发。 |
+| 表单校验失败 | 打开[校验失败态](horca.html?theme=light&proxy=validation#proxy)，点「保存」或「测试连接」，核对空地址、非法端口与半填账密的行内错误提示。 |
+| 测试中 | 打开[测试中态](horca.html?theme=light&proxy=test-loading#proxy)，核对加载进度与禁用重复提交。 |
+| 分层测试成功 | 打开[含中继实测](horca.html?theme=light&proxy=test-ok#proxy)与[未配对主机](horca.html?theme=dark&proxy=test-ok-nohost#proxy)，核对「代理服务器 → 身份验证 → 中继/基础隧道」三步对勾、耗时与「实际电脑在线状态需配对/连接后确认」提示。 |
+| 测试失败（分原因） | 分别打开[代理不可达](horca.html?theme=light&proxy=test-unreachable#proxy)、[账密错误](horca.html?theme=dark&proxy=test-auth-error#proxy)、[代理通但中继不可达](horca.html?theme=dark&proxy=test-target-error#proxy)，核对错误停在对应步骤及错误类型。 |
+| 智能分流恢复直连 | 打开[已恢复直连提示](horca.html?theme=light&proxy=direct-recovered#proxy)，核对顶部状态条提示「上次代理探测超时，当前 Wi-Fi 已恢复直连」。 |
+| 清除配置 | 在[已填示例](horca.html?theme=light&proxy=demo#proxy)底部点「清除代理配置」，核对二次确认弹层；点「清除」后核对开关关闭、表单清空、设置页摘要恢复「未开启」。 |
+| 关闭保留配置 | 打开[已配置](horca.html?theme=light&proxy=demo#proxy)，修改服务器地址（或填半组账密/非法地址），关掉「启用自定义代理」核对开关下方提示「关闭并保存后，将保留上次保存的配置，本次编辑不会保存。」；再打开开关核对未保存编辑仍在；再次关闭并点「保存」返回设置页，核对摘要为「未开启」，重新点入「网络代理」核对仍显示上次保存的 `sg-edge.myproxy.example`、`1080`、`koradeck` 及掩码密码（非废弃草稿）。另打开[未配置](horca.html?theme=light&proxy=off#proxy)直接以关闭状态点「保存」，核对直接返回且不产生空记录。 |
+| 加载中锁定 | 打开[加载中态](horca.html?theme=light&proxy=loading#proxy)核对左上角返回可用，开关、表单、粘贴、测试、保存、清除均锁定；返回设置页再次点入「网络代理」（或直接打开[加载完成后恢复](horca.html?theme=light&proxy=loading-ready#proxy)）核对约 0.8–0.9 s 加载完成后恢复原有编辑与保存能力。 |
+| 凭据读取失败 | 打开[凭据读取失败](horca.html?theme=light&proxy=cred-error#proxy)，核对顶部显示「未能读取代理密码，请返回后重试。已保存的配置未更改。」；核对表单、粘贴、测试及启用态「保存」均禁用；关掉开关核对「保存」变为可用，保存后安全关闭代理且原配置保留；保留二次确认「清除代理配置」入口；返回设置页重进核对恢复读取。 |
+| 配置读取失败 | 打开[配置读取失败](horca.html?theme=dark&proxy=config-error#proxy)，核对显示「未能读取代理配置，请返回后重试。已保存的配置未更改。」且开关、表单、测试、保存、清除均禁止写入；允许左上角返回并重进恢复。 |
+| 存储异常与凭据重试反馈 | 分别打开[旧凭据延迟清理](horca.html?theme=light&proxy=save-deferred-cleanup#proxy)（点「保存」核对「旧凭据将稍后重试清理」提示）、[清除写盘失败回滚](horca.html?theme=light&proxy=clear-failed#proxy)（点「清除代理配置」→「清除」，核对开关与服务器保持原生效态并显示「清除代理配置失败，当前代理配置未变更，请重试。」）、[凭据删除未完成](horca.html?theme=dark&proxy=clear-partial-cred#proxy)（首次点「清除」核对关闭代理并提示「已关闭代理配置，但安全凭据删除未完成，请重试清除。」，再次点「清除代理配置」重试成功）。 |
+| 未开代理连接失败引导 | 打开[离线未配代理](horca.html?theme=light&scenario=offline&proxy=offline-unconfigured)，核对「无法连接？配置网络代理」入口；点击进入代理页开启并保存后，核对返回并恢复在线。 |
+| 已开代理失效引导 | 分别打开[代理鉴权失败](horca.html?theme=dark&scenario=offline&proxy=offline-proxy-auth)、[代理不可达](horca.html?theme=light&scenario=offline&proxy=offline-proxy-unreachable)、[中继不可达](horca.html?theme=dark&scenario=offline&proxy=offline-target-error)，核对精确原因卡片及「检查代理设置」「重新测试」快捷入口。 |
+| 配对失败 → 配代理 → 恢复 / 过期 | 打开[配对失败可恢复](horca.html?theme=light&scenario=empty&pairing=error&proxy=pair-recover#pair)，点「无法连接？配置网络代理」→ 粘贴示例并保存，核对返回配对页自动完成连接；打开[配对码已过期](horca.html?theme=dark&scenario=empty&pairing=error&proxy=pair-expired#pair)，同样保存返回后，核对不循环重试并提示「配对码已过期，请重新扫码」。 |
+
+### ArkTS 交付验证
+
+- 需求方已审核通过[网络代理三屏原型](index.html?view=proxy)、[代理收尾三屏原型](index.html?view=proxy-release)及设计方案 `docs/network-proxy-design.md`（v3）与收尾任务书 `docs/network-proxy-release-task.md`。
+- DevEco Studio（HarmonyOS SDK 26.0.1）构建通过：主应用 `entry-default-unsigned.hap` 与测试包 `entry-ohosTest-unsigned.hap` 均零错误编译打包（未配置签名）。
+- Phase 0.5 与收尾生产测试套件 `ProxyProductionSuite` 在 HarmonyOS 7.0.0（API 26，Mate 90 Pro 模拟器）上运行 **49 项用例全部通过（49/49 PASS，耗时 16.9 s）**：
+  - 真实模拟代理网络传输与系统能力测试（U1、T7–T31、T36–T37、T41、T44、T46、T48–T49、T52–T54）：覆盖独立代理 Preferences、AssetStoreKit 真实读写删、本地桥接 HTTP/HTTPS/SOCKS5/IPv6/背压/证书校验/超时释放、关闭保留原配置与凭据（关闭期间凭据增删 0 次，重启完整恢复）、重复关闭无操作、以及加载中锁定与凭据读取失败保护。
+  - 模拟依赖测试（T32–T35、T38–T40、T42–T43、T45、T47、T50–T51）：覆盖 Preferences 写盘故障回滚、AssetStore 删除失败重试、13 处崩溃/WAL 恢复、ArkWeb 过期撤销、剪贴板与清除失败测试结果失效、RFC 1928/1929 报文解析。
+- 在 Mate 90 Pro 模拟器上运行实际应用逐项核对了「设置 → 网络代理」全流程：未配置态直接关闭保存返回「未开启」且不产生空配置；开启并保存带密码的 SOCKS5 代理后设置页刷新为「智能 · SOCKS5」；重进修改地址为非法链接 `https://bad:pass@` 并关闭开关，核对开关下方显示「关闭并保存后，将保留上次保存的配置，本次编辑不会保存。」、重开开关未保存草稿仍在、再次关闭并保存成功返回「未开启」、重进仍保留上次保存的 `10.0.2.2:18206` 与 `orca`。
+- **已知单独记录与未验证项**：异步粘贴与测试回调交错未纳入本轮改动范围（单独记录）；真机签名包、国内真实网络环境下的海外中继长连、Wi-Fi/蜂窝切换与后台长时间挂起恢复待真机验收阶段进一步验证。
 
 ## 平铺模型列表
 

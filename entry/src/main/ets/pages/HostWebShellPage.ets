@@ -4,6 +4,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { HostStore, PairedHostRecord } from '../storage/HostStore';
 import { OrcaRpcClient, RpcConnectionSnapshot } from '../transport/rpc/OrcaRpcClient';
+import { ProxyConfigChangeListener, ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
 import { StagedWebBundle, WebBundleManager } from '../transport/web_bundle/WebBundleManager';
 import { BridgeSafeAreaInsets, MobileWebShellBridge, NativeBridgeProxy } from '../bridge/MobileWebShellBridge';
 
@@ -30,6 +31,7 @@ struct HostWebShellPage {
   private bridge: MobileWebShellBridge | null = null;
   private jsProxy: NativeBridgeProxy | null = null;
   private hostRecord: PairedHostRecord | null = null;
+  private proxyConfigListener: ProxyConfigChangeListener | null = null;
   private scriptsOnStart: Array<ScriptItem> = [];
   private mainWindow: window.Window | null = null;
   private currentSafeArea: BridgeSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -81,10 +83,22 @@ struct HostWebShellPage {
     this.hostRecord = host;
     this.hostName = host.name;
     this.setupWindowListeners();
+    if (!this.proxyConfigListener) {
+      this.proxyConfigListener = () => {
+        if (this.hostRecord) {
+          this.bootSession();
+        }
+      };
+      ProxyRoutingPolicy.getInstance().addConfigListener(this.proxyConfigListener);
+    }
     this.bootSession();
   }
 
   aboutToDisappear(): void {
+    if (this.proxyConfigListener) {
+      ProxyRoutingPolicy.getInstance().removeConfigListener(this.proxyConfigListener);
+      this.proxyConfigListener = null;
+    }
     this.removeWindowListeners();
     this.teardownSession();
   }

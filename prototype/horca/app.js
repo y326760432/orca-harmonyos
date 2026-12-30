@@ -17,6 +17,7 @@ const hPaths = {
   send: 'm3 10 18-7-7 18-3-8zM11 13 21 3',
   clean: 'm14 10 6-7m-3 10L9 7q-1-1-2 1-1 3-5 6 5 7 13 7l2-8ZM6 12l9 7',
   about: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7.5h.01',
+  globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18',
   copy: 'M8 5H6q-2 0-2 2v13q0 2 2 2h12q2 0 2-2V7q0-2-2-2h-2M9 3h6v4H9zM8 12h8m-8 4h6'
 };
 const symbol = name => `<svg aria-hidden="true" viewBox="0 0 24 24" class="symbol"><path d="${hPaths[name]}"/></svg>`;
@@ -30,8 +31,12 @@ function home(menu, host, phase) {
   if (!host) {
     content = `${art('orca')}<h2>欢迎使用 KoraDeck</h2><p>连接电脑，随时继续你的会话。</p>${button('配对主机','pair','primary xl fill')}`;
   } else if (phase === 'error') {
-    content = `${art('pair')}<h2>主机已离线</h2><p>请检查电脑端客户端是否正在运行。</p>
-      ${button('重新连接','v2-reconnect','primary xl fill')}${button('选择其他主机','v2-host-picker','xl fill')}`;
+    const proxyFail = window.horcaProxy?.isProxyFailureOffline?.();
+    const proxyGuide = window.horcaProxy?.renderOfflineGuidance?.() || '';
+    content = proxyFail
+      ? `${art('pair')}<h2>连接未完成</h2>${proxyGuide}${button('重新连接','v2-reconnect','glass xl fill')}`
+      : `${art('pair')}<h2>主机已离线</h2><p>请检查电脑端客户端是否正在运行。</p>
+      ${button('重新连接','v2-reconnect','primary xl fill')}${button('选择其他主机','v2-host-picker','xl fill')}${proxyGuide}`;
   }
   return `${header}<div class="home-state scroll" data-scroll><div>${content}</div></div>`;
 }
@@ -50,6 +55,7 @@ function renderPairing() {
       ${pair.error ? `<p class="error" role="alert">${escapeHtml(pair.error)}</p>` :
         `<button id="pair-submit" class="btn primary xl" ${pair.busy ? 'disabled' : ''}>
           ${pair.busy ? spinner(true) + '正在连接…' : '确认并连接'}</button>`}
+      ${window.horcaProxy?.renderPairFailureGuidance?.() || ''}
       <button type="button" class="btn ${pair.error ? 'primary' : 'glass'} xl" data-action="scan" ${pair.busy ? 'disabled' : ''}>重新扫码</button>
     </form>${shield}</div>`;
   if (!manual) return `${top}<div class="scroll pairing" data-scroll>
@@ -103,6 +109,7 @@ function preferencesView() {
     </div>${notificationHint ? `<p role="status">${notificationHint}</p>` : ''}</section>
     <section><h2>通用</h2><div class="glass">
       ${item('usage','用量统计','open-usage')}
+      ${item('globe','网络代理','open-proxy',`<small>${escapeHtml(window.horcaProxy?.summaryText?.() || '未开启')}</small>${symbol('right')}`)}
       ${item('clean','清除本地缓存','clear-cache')}
       ${item('secure','隐私与协议','privacy-hub')}
       ${item('about','关于 KoraDeck','about')}
@@ -116,7 +123,7 @@ function infoSheet(id, title, content) {
 
 function applyTheme(value) {
   document.documentElement.dataset.theme = value;
-  if (route.page === 'settings') render({keep:true});
+  if (route.page === 'settings' || route.page === 'proxy') render({keep:true});
 }
 
 function notificationReview(mode) {
@@ -219,6 +226,7 @@ function init() {
   });
   const start = params.get('start');
   window.horcaBots.init();
+  window.horcaProxy.init();
   if (start === 'manual') pair.manual = true;
   if (params.get('review') === 'notification') {
     notificationReview(params.get('delivery'));

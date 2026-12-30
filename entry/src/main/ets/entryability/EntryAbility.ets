@@ -4,6 +4,8 @@ import { window } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { HostStore } from '../storage/HostStore';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
+import { ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
+import { ArkWebProxyManager } from '../transport/proxy/ArkWebProxyManager';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import { NativeChatRouteParams } from '../services/OrcaModels';
 import { applyWindowSystemBars, applyWindowThemeForContext } from '../theme/AppTheme';
@@ -102,6 +104,13 @@ export default class EntryAbility extends UIAbility {
     } catch (e) {
       hilog.warn(DOMAIN, 'Orca', 'initializeWebEngine failed: %{public}s', (e as Error).message);
     }
+    ProxyRoutingPolicy.getInstance().startNetworkMonitoring();
+    ProxyRoutingPolicy.getInstance().retryPendingCredentialCleanups().catch(() => {});
+    ProxyRoutingPolicy.getInstance().addRoutingStateListener(() => {
+      ArkWebProxyManager.getInstance().syncFromPolicy().catch(() => {});
+    });
+    HostSessionManager.getInstance().initProxyIntegration();
+    ArkWebProxyManager.getInstance().syncFromPolicy().catch(() => {});
     this.ready = true;
     if (this.pendingWant) {
       this.handleIncomingWant(this.pendingWant);

@@ -3,6 +3,7 @@
 .sign/
 build/
 entry/build/
+entry/.test/
 oh_modules/
 entry/oh_modules/
 local.properties

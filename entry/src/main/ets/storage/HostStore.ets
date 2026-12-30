@@ -1,5 +1,12 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import {
+  defaultNetworkProxyConfig,
+  isValidProxyHost,
+  NetworkProxyConfig,
+  normalizeProxyHost,
+  sanitizeNetworkProxyConfig
+} from '../transport/proxy/ProxyConfig';
 
 export interface PairedHostRelayRecord {
   directorUrl: string;
@@ -30,7 +37,13 @@ export interface DeviceStoreWriteOp {
   value: string | null;
 }
 
+export interface PersistedProxyState {
+  config: NetworkProxyConfig;
+  pendingRemoveVersions: number[];
+}
+
 const PREFS_HOSTS_NAME = 'orca_hosts_store';
+const PREFS_PROXY_NAME = 'orca_network_proxy_v1';
 const PREFS_WEB_KV_NAME = 'orca_web_kv_store';
 const PREFS_DEVICE_STORE_NAME = 'orca_device_store_v1';
 const KEY_HOSTS_JSON = 'hosts_v1';
@@ -39,12 +52,18 @@ const KEY_PREFER_NATIVE_UI = 'prefer_native_ui';
 const KEY_NOTIFICATIONS_ENABLED = 'notifications_enabled';
 const KEY_BG_KEEP_ALIVE_ENABLED = 'bg_keep_alive_enabled';
 const KEY_SMART_GRIP_ENABLED = 'smart_grip_enabled';
+const KEY_NETWORK_PROXY_JSON = 'network_proxy_v1';
+const KEY_PROXY_PENDING_REMOVE_JSON = 'network_proxy_pending_remove_v1';
+const KEY_NETWORK_PROXY_STATE_JSON = 'network_proxy_state_v1';
 
 export class HostStore {
   private static instance: HostStore | null = null;
   private hostPrefs: preferences.Preferences | null = null;
+  private proxyPrefs: preferences.Preferences | null = null;
   private kvPrefs: preferences.Preferences | null = null;
   private deviceStorePrefs: preferences.Preferences | null = null;
+  private committedProxyState: PersistedProxyState | null = null;
+  private proxyFlushHookForTest: (() => Promise<void>) | null = null;
 
   static getInstance(): HostStore {
     if (!HostStore.instance) {
@@ -53,9 +72,16 @@ export class HostStore {
     return HostStore.instance;
   }
 
-  async init(context: common.Context): Promise<void> {
+  async init(
+    context: common.Context,
+    hostPrefsName: string = PREFS_HOSTS_NAME,
+    proxyPrefsName: string = PREFS_PROXY_NAME
+  ): Promise<void> {
     if (!this.hostPrefs) {
-      this.hostPrefs = await preferences.getPreferences(context, PREFS_HOSTS_NAME);
+      this.hostPrefs = await preferences.getPreferences(context, hostPrefsName);
+    }
+    if (!this.proxyPrefs) {
+      this.proxyPrefs = await preferences.getPreferences(context, proxyPrefsName);
     }
     if (!this.kvPrefs) {
       this.kvPrefs = await preferences.getPreferences(context, PREFS_WEB_KV_NAME);
@@ -63,6 +89,20 @@ export class HostStore {
     if (!this.deviceStorePrefs) {
       this.deviceStorePrefs = await preferences.getPreferences(context, PREFS_DEVICE_STORE_NAME);
     }
+    await this.migrateLegacyProxyKeysIfNeeded();
+  }
+
+  static async createIsolatedForTest(
+    context: common.Context,
+    proxyPrefsName: string,
+    hostPrefsName?: string
+  ): Promise<HostStore> {
+    const store = new HostStore();
+    store.proxyPrefs = await preferences.getPreferences(context, proxyPrefsName);
+    if (hostPrefsName && hostPrefsName.length > 0) {
+      store.hostPrefs = await preferences.getPreferences(context, hostPrefsName);
+    }
+    return store;
   }
 
   private ensureHostPrefs(): preferences.Preferences {
@@ -70,6 +110,13 @@ export class HostStore {
       throw new Error('HostStore not initialized');
     }
     return this.hostPrefs;
+  }
+
+  private ensureProxyPrefs(): preferences.Preferences {
+    if (!this.proxyPrefs) {
+      throw new Error('HostStore proxy prefs not initialized');
+    }
+    return this.proxyPrefs;
   }
 
   private ensureKvPrefs(): preferences.Preferences {
@@ -189,6 +236,284 @@ export class HostStore {
     const prefs = this.ensureHostPrefs();
     prefs.putSync(KEY_SMART_GRIP_ENABLED, enabled ? '1' : '0');
     await prefs.flush();
+  }
+
+  setProxyFlushHookForTest(hook: (() => Promise<void>) | null): void {
+    this.proxyFlushHookForTest = hook;
+    this.committedProxyState = null;
+  }
+
+  private sanitizePendingVersions(versions: Object[] | number[] | undefined): number[] {
+    if (!versions || !Array.isArray(versions)) {
+      return [];
+    }
+    const out: number[] = [];
+    for (let i = 0; i < versions.length; i++) {
+      const n = Number(versions[i]);
+      if (Number.isInteger(n) && n > 0 && !out.includes(n)) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  private cloneProxyState(state: PersistedProxyState): PersistedProxyState {
+    return {
+      config: sanitizeNetworkProxyConfig(state.config as Object),
+      pendingRemoveVersions: this.sanitizePendingVersions(state.pendingRemoveVersions)
+    };
+  }
+
+  private readLegacyHostPrefsProxyState(): PersistedProxyState | null {
+    if (!this.hostPrefs) {
+      return null;
+    }
+    const hasLegacyCfg = this.hostPrefs.hasSync(KEY_NETWORK_PROXY_JSON);
+    const hasLegacyPending = this.hostPrefs.hasSync(KEY_PROXY_PENDING_REMOVE_JSON);
+    if (!hasLegacyCfg && !hasLegacyPending) {
+      return null;
+    }
+    let cfg = defaultNetworkProxyConfig();
+    if (hasLegacyCfg) {
+      const rawCfg = this.hostPrefs.getSync(KEY_NETWORK_PROXY_JSON, '') as string;
+      if (rawCfg.length > 0) {
+        try {
+          cfg = sanitizeNetworkProxyConfig(JSON.parse(rawCfg) as Object);
+        } catch {
+          cfg = defaultNetworkProxyConfig();
+        }
+      }
+    }
+    let pending: number[] = [];
+    if (hasLegacyPending) {
+      const rawPending = this.hostPrefs.getSync(KEY_PROXY_PENDING_REMOVE_JSON, '[]') as string;
+      try {
+        pending = this.sanitizePendingVersions(JSON.parse(rawPending) as Object[]);
+      } catch {
+        pending = [];
+      }
+    }
+    return { config: cfg, pendingRemoveVersions: pending };
+  }
+
+  private tryParsePersistedProxyState(raw: string): PersistedProxyState | null {
+    if (!raw || raw.length === 0) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw) as Record<string, Object> | null;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return null;
+      }
+      if (!Array.isArray(parsed.pendingRemoveVersions)) {
+        return null;
+      }
+      const rawPending = parsed.pendingRemoveVersions as Object[];
+      for (let i = 0; i < rawPending.length; i++) {
+        const v = Number(rawPending[i]);
+        if (!Number.isInteger(v) || v <= 0) {
+          return null;
+        }
+      }
+      const rawCfgVal = parsed.config;
+      if (!rawCfgVal || typeof rawCfgVal !== 'object' || Array.isArray(rawCfgVal)) {
+        return null;
+      }
+      const rawCfg = rawCfgVal as Record<string, Object>;
+      if (typeof rawCfg.enabled !== 'boolean') {
+        return null;
+      }
+      const proto = rawCfg.protocol;
+      if (proto !== 'http' && proto !== 'https' && proto !== 'socks5') {
+        return null;
+      }
+      if (typeof rawCfg.host !== 'string') {
+        return null;
+      }
+      if (typeof rawCfg.port !== 'number' || !Number.isInteger(rawCfg.port) || rawCfg.port < 0 || rawCfg.port > 65535) {
+        return null;
+      }
+      if (typeof rawCfg.username !== 'string') {
+        return null;
+      }
+      if (typeof rawCfg.hasPassword !== 'boolean') {
+        return null;
+      }
+      if (
+        typeof rawCfg.credentialVersion !== 'number' ||
+        !Number.isInteger(rawCfg.credentialVersion) ||
+        rawCfg.credentialVersion < 0
+      ) {
+        return null;
+      }
+      const mode = rawCfg.routingMode;
+      if (mode !== 'smart' && mode !== 'always-relay') {
+        return null;
+      }
+      if (!Array.isArray(rawCfg.bypassHosts)) {
+        return null;
+      }
+      const trimmedHost = (rawCfg.host as string).trim();
+      if (trimmedHost.length > 0 && !isValidProxyHost(normalizeProxyHost(trimmedHost))) {
+        return null;
+      }
+      if (rawCfg.enabled === true && (trimmedHost.length === 0 || (rawCfg.port as number) < 1)) {
+        return null;
+      }
+      if (rawCfg.hasPassword === true && ((rawCfg.credentialVersion as number) <= 0 || (rawCfg.username as string).trim().length === 0)) {
+        return null;
+      }
+      if (rawCfg.hasPassword === false && (rawCfg.credentialVersion as number) !== 0) {
+        return null;
+      }
+      const cfg = sanitizeNetworkProxyConfig(rawCfgVal);
+      const pending = this.sanitizePendingVersions(rawPending);
+      return { config: cfg, pendingRemoveVersions: pending };
+    } catch {
+      return null;
+    }
+  }
+
+  getNetworkProxyState(): PersistedProxyState {
+    if (this.committedProxyState !== null) {
+      return this.cloneProxyState(this.committedProxyState);
+    }
+    if (this.proxyPrefs && this.proxyPrefs.hasSync(KEY_NETWORK_PROXY_STATE_JSON)) {
+      const raw = this.proxyPrefs.getSync(KEY_NETWORK_PROXY_STATE_JSON, '') as string;
+      const loaded = this.tryParsePersistedProxyState(raw);
+      if (loaded !== null) {
+        this.committedProxyState = this.cloneProxyState(loaded);
+        return this.cloneProxyState(loaded);
+      }
+      // Corrupted or empty new state record: fall back to valid legacy hostPrefs state if present
+    }
+    const legacy = this.readLegacyHostPrefsProxyState();
+    if (legacy !== null) {
+      this.committedProxyState = this.cloneProxyState(legacy);
+      return this.cloneProxyState(legacy);
+    }
+    return { config: defaultNetworkProxyConfig(), pendingRemoveVersions: [] };
+  }
+
+  private async cleanupLegacyHostPrefsProxyKeys(): Promise<void> {
+    if (!this.hostPrefs) {
+      return;
+    }
+    const hasLegacyCfg = this.hostPrefs.hasSync(KEY_NETWORK_PROXY_JSON);
+    const hasLegacyPending = this.hostPrefs.hasSync(KEY_PROXY_PENDING_REMOVE_JSON);
+    if (!hasLegacyCfg && !hasLegacyPending) {
+      return;
+    }
+    try {
+      if (hasLegacyCfg) {
+        this.hostPrefs.deleteSync(KEY_NETWORK_PROXY_JSON);
+      }
+      if (hasLegacyPending) {
+        this.hostPrefs.deleteSync(KEY_PROXY_PENDING_REMOVE_JSON);
+      }
+      await this.hostPrefs.flush();
+    } catch {
+      // Idempotent best-effort cleanup; next startup or proxy commit retries deletion
+    }
+  }
+
+  async migrateLegacyProxyKeysIfNeeded(): Promise<void> {
+    if (!this.proxyPrefs || !this.hostPrefs) {
+      return;
+    }
+    const hasLegacyCfg = this.hostPrefs.hasSync(KEY_NETWORK_PROXY_JSON);
+    const hasLegacyPending = this.hostPrefs.hasSync(KEY_PROXY_PENDING_REMOVE_JSON);
+    if (!hasLegacyCfg && !hasLegacyPending) {
+      return;
+    }
+    if (this.proxyPrefs.hasSync(KEY_NETWORK_PROXY_STATE_JSON)) {
+      const raw = this.proxyPrefs.getSync(KEY_NETWORK_PROXY_STATE_JSON, '') as string;
+      const validNew = this.tryParsePersistedProxyState(raw);
+      if (validNew !== null) {
+        await this.cleanupLegacyHostPrefsProxyKeys();
+        return;
+      }
+      // New proxyPrefs record is empty or corrupted: DO NOT delete legacy keys; repair from legacy instead
+    }
+    const legacy = this.readLegacyHostPrefsProxyState();
+    if (legacy !== null) {
+      try {
+        await this.commitNetworkProxyState(legacy);
+      } catch {
+        // Leave legacy keys intact until commitNetworkProxyState succeeds
+      }
+    }
+  }
+
+  async commitNetworkProxyState(nextState: PersistedProxyState): Promise<void> {
+    const normalizedHost = normalizeProxyHost(nextState.config.host ?? '');
+    if (normalizedHost.length > 0 && !isValidProxyHost(normalizedHost)) {
+      throw new Error('代理服务器地址包含非法字符或凭据，已阻止持久化');
+    }
+    const prefs = this.ensureProxyPrefs();
+    const hadPrev = prefs.hasSync(KEY_NETWORK_PROXY_STATE_JSON);
+    const prevRaw = hadPrev ? (prefs.getSync(KEY_NETWORK_PROXY_STATE_JSON, '') as string) : '';
+    const prevCommitted = this.committedProxyState ?? this.getNetworkProxyState();
+    // Pin committed snapshot to previous state until dedicated proxyPrefs.flush() succeeds
+    this.committedProxyState = this.cloneProxyState(prevCommitted);
+
+    const safeState: PersistedProxyState = {
+      config: sanitizeNetworkProxyConfig(nextState.config as Object),
+      pendingRemoveVersions: this.sanitizePendingVersions(nextState.pendingRemoveVersions)
+    };
+    prefs.putSync(KEY_NETWORK_PROXY_STATE_JSON, JSON.stringify(safeState));
+    try {
+      if (this.proxyFlushHookForTest !== null) {
+        await this.proxyFlushHookForTest();
+      }
+      await prefs.flush();
+      this.committedProxyState = this.cloneProxyState(safeState);
+    } catch (e) {
+      // Roll back in-memory proxyPrefs state if disk flush fails
+      try {
+        if (hadPrev) {
+          prefs.putSync(KEY_NETWORK_PROXY_STATE_JSON, prevRaw);
+        } else {
+          prefs.deleteSync(KEY_NETWORK_PROXY_STATE_JSON);
+        }
+      } catch {
+        // ignore rollback error
+      }
+      throw e as Error;
+    }
+    await this.cleanupLegacyHostPrefsProxyKeys();
+  }
+
+  getNetworkProxyConfig(): NetworkProxyConfig {
+    return this.getNetworkProxyState().config;
+  }
+
+  async setNetworkProxyConfig(config: NetworkProxyConfig): Promise<void> {
+    const current = this.getNetworkProxyState();
+    await this.commitNetworkProxyState({
+      config,
+      pendingRemoveVersions: current.pendingRemoveVersions
+    });
+  }
+
+  async clearNetworkProxyConfig(): Promise<void> {
+    const current = this.getNetworkProxyState();
+    await this.commitNetworkProxyState({
+      config: defaultNetworkProxyConfig(),
+      pendingRemoveVersions: current.pendingRemoveVersions
+    });
+  }
+
+  getPendingProxyRemoveVersions(): number[] {
+    return this.getNetworkProxyState().pendingRemoveVersions;
+  }
+
+  async setPendingProxyRemoveVersions(versions: number[]): Promise<void> {
+    const current = this.getNetworkProxyState();
+    await this.commitNetworkProxyState({
+      config: current.config,
+      pendingRemoveVersions: versions
+    });
   }
 
   getWorkspaceSnapshotJson(hostId: string): string | null {

@@ -5,6 +5,8 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { HostStore } from '../storage/HostStore';
 import { V2DrawerStore } from '../storage/V2DrawerStore';
 import { LocalNotificationService } from '../services/LocalNotificationService';
+import { formatProxySummary } from '../transport/proxy/ProxyConfig';
+import { ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
 import { applyWindowThemeForContext, getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
 import { CalmLightBackdrop } from '../components/CalmLightBackdrop';
@@ -38,6 +40,7 @@ struct SettingsPage {
   @State notificationsEnabled: boolean = true;
   @State bgKeepAliveEnabled: boolean = true;
   @State smartGripEnabled: boolean = true;
+  @State proxySummary: string = '未开启';
   @State systemNotifyGranted: boolean = false;
   @State notifyStatusHint: string = '';
   private navStack: NavPathStack = new NavPathStack();
@@ -50,8 +53,13 @@ struct SettingsPage {
     this.notificationsEnabled = HostStore.getInstance().getNotificationsEnabled();
     this.bgKeepAliveEnabled = HostStore.getInstance().getBackgroundKeepAliveEnabled();
     this.smartGripEnabled = HostStore.getInstance().getSmartGripEnabled();
+    this.refreshProxySummary();
     this.loadAppVersion();
     this.refreshSystemNotifyPermission();
+  }
+
+  private refreshProxySummary(): void {
+    this.proxySummary = formatProxySummary(ProxyRoutingPolicy.getInstance().getConfig());
   }
 
   private loadAppVersion(): void {
@@ -68,6 +76,7 @@ struct SettingsPage {
   }
 
   onPageShow(): void {
+    this.refreshProxySummary();
     this.refreshSystemNotifyPermission();
   }
 
@@ -171,6 +180,12 @@ struct SettingsPage {
     const hostId = params?.hostId || hosts.getHostById(savedId)?.id || hosts.getHosts()[0]?.id || '';
     router.pushUrl({ url: 'pages/AgentUsagePage', params: { hostId } }).catch(() => {
       this.showToast('无法打开用量统计');
+    });
+  }
+
+  private openProxySettings(): void {
+    router.pushUrl({ url: 'pages/ProxySettingsPage', params: { from: 'settings' } }).catch(() => {
+      this.showToast('无法打开网络代理设置');
     });
   }
 
@@ -278,6 +293,18 @@ struct SettingsPage {
     .width('100%').constraintSize({ minHeight: 52 })
     .accessibilityGroup(true)
     .onClick(action)
+  }
+
+  @Builder
+  private proxyLinkRow() {
+    Row({ space: 12 }) {
+      this.rowLabel($r('app.media.horca_globe'), '网络代理')
+      Text(this.proxySummary).fontSize(13).fontColor(this.theme().accent)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.theme().textMuted])
+    }
+    .width('100%').constraintSize({ minHeight: 52 })
+    .accessibilityGroup(true)
+    .onClick(() => { this.openProxySettings(); })
   }
 
   @Builder
@@ -472,6 +499,8 @@ struct SettingsPage {
             this.sectionLabel('通用')
             Column() {
               this.linkRow($r('app.media.horca_usage'), '用量统计', () => { this.openAgentUsage(); })
+              this.rule()
+              this.proxyLinkRow()
               this.rule()
               this.linkRow($r('app.media.horca_clean'), '清除本地缓存', () => { this.showCache = true; })
               this.rule()

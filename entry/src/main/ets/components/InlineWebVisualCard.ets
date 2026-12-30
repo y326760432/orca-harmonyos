@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { utf8Encode } from '../transport/crypto/CryptoPrimitives';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
+import { ArkWebProxyManager } from '../transport/proxy/ArkWebProxyManager';
 
 const INLINE_VISUAL_ORIGIN = 'https://orca-inline-visual.local';
 
@@ -76,10 +77,20 @@ export struct InlineWebVisualCard {
 
   private handleInterceptRequest(request: WebResourceRequest): WebResourceResponse | null {
     const url = request.getRequestUrl();
-    if (!url.startsWith(`${INLINE_VISUAL_ORIGIN}/`)) {
-      return null;
+    if (url.startsWith(`${INLINE_VISUAL_ORIGIN}/`)) {
+      return this.buildHtmlResponse();
     }
-    return this.buildHtmlResponse();
+    if (ArkWebProxyManager.getInstance().shouldBlockPublicWebRequest(url)) {
+      const blocked = new WebResourceResponse();
+      blocked.setResponseCode(403);
+      blocked.setReasonMessage('Blocked by strict proxy policy');
+      blocked.setResponseMimeType('text/plain');
+      blocked.setResponseEncoding('utf-8');
+      blocked.setResponseData('Blocked by strict proxy policy');
+      blocked.setResponseIsReady(true);
+      return blocked;
+    }
+    return null;
   }
 
   private measureVisualHeight(): void {

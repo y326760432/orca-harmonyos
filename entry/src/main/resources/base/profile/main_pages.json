@@ -7,6 +7,7 @@
     "pages/NativeChatPage",
     "pages/HostWebShellPage",
     "pages/SettingsPage",
+    "pages/ProxySettingsPage",
     "pages/AgentUsagePage",
     "pages/FilePreviewPage",
     "pages/DocumentPreviewPage",

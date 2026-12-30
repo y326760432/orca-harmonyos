@@ -1,7 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { http } from '@kit.NetworkKit';
+import { connection, http } from '@kit.NetworkKit';
+import { isProxyConfigUsable, ResolvedProxyConfig } from '../transport/proxy/ProxyConfig';
+import { classifyEndpointScope, extractEndpointTarget, ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
+import { BridgeLeaseHandle, LocalProxyBridge } from '../transport/proxy/LocalProxyBridge';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
 import { fromBase64, sha256, toHex, utf8Encode } from '../transport/crypto/CryptoPrimitives';
@@ -51,6 +54,13 @@ function getBool(rec: Record<string, Object> | null, key: string): boolean {
  * (via `files.readChatImage`, `agentSessionAttachment.read`, `files.resolveTerminalPath`,
  * `files.readPreview`) or decoded from inline `data:image/...` / cached on upload.
  */
+export interface RemoteImageDownloadEnv {
+  getConfigEpoch: () => number;
+  resolveConfig: () => Promise<ResolvedProxyConfig>;
+  isProxyPreferred: () => boolean;
+  executeFetch: (url: string, withProxy: boolean, proxyCfg: ResolvedProxyConfig, scope: 'private' | 'public') => Promise<Uint8Array>;
+}
+
 export class ImagePreviewCache {
   private static memCache: Map<string, string> = new Map();
   private static inFlight: Map<string, Promise<string>> = new Map();
@@ -316,13 +326,21 @@ export class ImagePreviewCache {
       return '';
     }
     const lower = normalized.toLowerCase();
-    if (lower.startsWith('http://') || lower.startsWith('https://')) {
-      return normalized;
-    }
     const mem = ImagePreviewCache.memCache.get(normalized);
     if (mem && mem.length > 0) {
       ImagePreviewCache.memCache.set(rawUrl, mem);
       return mem;
+    }
+    // For remote http(s) images: when custom proxy is OFF, ArkUI Image() can still load directly if not cached yet;
+    // when custom proxy is ON and target is public, force controlled proxy-aware download -> local file:// cache.
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      const cfg = ProxyRoutingPolicy.getInstance().getConfig();
+      const needsControlledProxy = isProxyConfigUsable(cfg) &&
+        classifyEndpointScope(normalized, cfg.bypassHosts) === 'public';
+      if (!needsControlledProxy) {
+        return normalized;
+      }
+      // Fall through to check local disk cache (file://...); if absent, fetchPreviewUri will download via proxy.
     }
     if (lower.startsWith('data:image/')) {
       const uri = ImagePreviewCache.decodeAndWriteBase64(context, normalized, normalized, '');
@@ -505,6 +523,225 @@ export class ImagePreviewCache {
     return null;
   }
 
+  private static looksLikeImageBytes(bytes: Uint8Array): boolean {
+    if (bytes.byteLength < 4) {
+      return false;
+    }
+    // PNG: 89 50 4E 47
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return true;
+    }
+    // JPEG: FF D8 FF
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return true;
+    }
+    // GIF: 47 49 46 38
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+      return true;
+    }
+    // WEBP: RIFF....WEBP
+    if (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    ) {
+      return true;
+    }
+    // BMP: 42 4D
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) {
+      return true;
+    }
+    // ICO: 00 00 01 00
+    if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) {
+      return true;
+    }
+    // AVIF / HEIC (ISO BMFF 'ftyp')
+    if (
+      bytes.byteLength >= 12 &&
+      bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70
+    ) {
+      return true;
+    }
+    // SVG (starts with optional whitespace + '<svg' or '<?xml')
+    let offset = 0;
+    while (offset < Math.min(bytes.byteLength, 32) && (bytes[offset] === 0x20 || bytes[offset] === 0x0a || bytes[offset] === 0x0d || bytes[offset] === 0x09)) {
+      offset += 1;
+    }
+    if (offset + 4 <= bytes.byteLength && bytes[offset] === 0x3c) {
+      const head = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]).toLowerCase();
+      if (head === '<svg' || head === '<?xm') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static async downloadRemoteImageBytesWithEnv(
+    url: string,
+    env: RemoteImageDownloadEnv
+  ): Promise<Uint8Array> {
+    for (let configRound = 0; configRound < 2; configRound++) {
+      const startEpoch = env.getConfigEpoch();
+      const proxyCfg = await env.resolveConfig();
+      if (env.getConfigEpoch() !== startEpoch) {
+        continue;
+      }
+      const scope = classifyEndpointScope(url, proxyCfg.bypassHosts);
+      const useCustomProxy = scope === 'public' && isProxyConfigUsable(proxyCfg);
+
+      if (!useCustomProxy) {
+        try {
+          return await env.executeFetch(url, false, proxyCfg, scope);
+        } catch (err) {
+          if (env.getConfigEpoch() !== startEpoch) {
+            continue;
+          }
+          throw err as Error;
+        }
+      }
+
+      if (proxyCfg.routingMode === 'always-relay') {
+        try {
+          return await env.executeFetch(url, true, proxyCfg, scope);
+        } catch (err) {
+          if (env.getConfigEpoch() !== startEpoch) {
+            continue;
+          }
+          throw err as Error;
+        }
+      }
+
+      // Smart mode: try preferred path first, then re-verify configEpoch before falling back
+      const preferProxy = env.isProxyPreferred();
+      const firstViaProxy = preferProxy;
+      try {
+        return await env.executeFetch(url, firstViaProxy, proxyCfg, scope);
+      } catch (firstErr) {
+        if (env.getConfigEpoch() !== startEpoch) {
+          // Proxy config changed mid-request (e.g. switched to always-relay or disabled);
+          // never fall back with stale routing rules — re-evaluate under latest config.
+          continue;
+        }
+        try {
+          return await env.executeFetch(url, !firstViaProxy, proxyCfg, scope);
+        } catch (secondErr) {
+          if (env.getConfigEpoch() !== startEpoch) {
+            continue;
+          }
+          throw secondErr as Error;
+        }
+      }
+    }
+    throw new Error('代理配置已变更，图片下载已取消');
+  }
+
+  private static async downloadRemoteImageBytes(url: string): Promise<Uint8Array> {
+    const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
+    const policy = ProxyRoutingPolicy.getInstance();
+
+    const env: RemoteImageDownloadEnv = {
+      getConfigEpoch: () => policy.getConfigEpoch(),
+      resolveConfig: () => policy.resolveActiveConfig(),
+      isProxyPreferred: () => policy.hasAnyProxyPreferredOnCurrentNetwork(),
+      executeFetch: async (
+        targetUrl: string,
+        withProxy: boolean,
+        proxyCfg: ResolvedProxyConfig,
+        scope: 'private' | 'public'
+      ): Promise<Uint8Array> => {
+        const useCustomProxy = scope === 'public' && isProxyConfigUsable(proxyCfg);
+        const req = http.createHttp();
+        let lease: BridgeLeaseHandle | null = null;
+        try {
+          const opts: http.HttpRequestOptions = {
+            method: http.RequestMethod.GET,
+            expectDataType: http.HttpDataType.ARRAY_BUFFER,
+            connectTimeout: 15000,
+            readTimeout: 20000,
+            maxLimit: MAX_REMOTE_IMAGE_BYTES
+          };
+          if (scope === 'private') {
+            opts.usingProxy = false;
+          } else if (withProxy && useCustomProxy) {
+            if (proxyCfg.protocol === 'socks5') {
+              opts.usingSocks5Proxy = {
+                host: proxyCfg.host.trim(),
+                port: proxyCfg.port,
+                username: proxyCfg.username.trim().length > 0 ? proxyCfg.username.trim() : undefined,
+                password: proxyCfg.password.length > 0 ? proxyCfg.password : undefined,
+                dnsStrategy: connection.Socks5DnsStrategy.PROXY_MODE
+              };
+            } else if (proxyCfg.protocol === 'http') {
+              opts.usingProxy = {
+                host: proxyCfg.host.trim(),
+                port: proxyCfg.port,
+                username: proxyCfg.username.trim().length > 0 ? proxyCfg.username.trim() : undefined,
+                password: proxyCfg.password.length > 0 ? proxyCfg.password : undefined,
+                exclusionList: []
+              };
+            } else {
+              // HTTPS proxy: route via LocalProxyBridge with local Proxy-Authorization token verified in Phase 0 T4B
+              const parsed = extractEndpointTarget(targetUrl);
+              if (!parsed) {
+                throw new Error('无效的图片地址');
+              }
+              lease = await LocalProxyBridge.getInstance().acquireTargetLease(
+                proxyCfg,
+                parsed.host,
+                parsed.port,
+                true
+              );
+              opts.usingProxy = {
+                host: '127.0.0.1',
+                port: lease.port,
+                username: 'bridge',
+                password: lease.localToken,
+                exclusionList: []
+              };
+            }
+          }
+          const resp = await req.request(targetUrl, opts);
+          if (resp.responseCode < 200 || resp.responseCode >= 300 || !(resp.result instanceof ArrayBuffer)) {
+            throw new Error(`下载图片失败 (${resp.responseCode})`);
+          }
+          const headerObj = resp.header as Record<string, Object> | undefined;
+          let contentType = '';
+          if (headerObj && typeof headerObj === 'object') {
+            const keys = Object.keys(headerObj);
+            for (let i = 0; i < keys.length; i++) {
+              if (keys[i].toLowerCase() === 'content-type') {
+                contentType = String(headerObj[keys[i]] ?? '').toLowerCase();
+                break;
+              }
+            }
+          }
+          if (
+            contentType.length > 0 &&
+            !contentType.includes('image/') &&
+            !contentType.includes('application/octet-stream')
+          ) {
+            throw new Error(`非图片响应类型 (${contentType})`);
+          }
+          const bytes = new Uint8Array(resp.result as ArrayBuffer);
+          if (bytes.byteLength === 0 || bytes.byteLength > MAX_REMOTE_IMAGE_BYTES) {
+            throw new Error(`图片大小超出限制 (${bytes.byteLength})`);
+          }
+          if (!ImagePreviewCache.looksLikeImageBytes(bytes)) {
+            throw new Error('响应内容不是有效图片格式');
+          }
+          return bytes;
+        } finally {
+          req.destroy();
+          if (lease) {
+            lease.release();
+          }
+        }
+      }
+    };
+
+    return ImagePreviewCache.downloadRemoteImageBytesWithEnv(url, env);
+  }
+
   private static async fetchInternal(
     context: common.Context,
     rpc: OrcaRpcClient,
@@ -513,6 +750,25 @@ export class ImagePreviewCache {
     worktreeSelector: string,
     worktreePath: string
   ): Promise<string> {
+    const lowerNorm = normalizedPath.toLowerCase();
+    if (lowerNorm.startsWith('http://') || lowerNorm.startsWith('https://')) {
+      try {
+        const bytes = await ImagePreviewCache.downloadRemoteImageBytes(normalizedPath);
+        const dstPath = ImagePreviewCache.cacheFilePath(context, normalizedPath);
+        const f = fs.openSync(dstPath, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+        try {
+          const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          fs.writeSync(f.fd, buf);
+        } finally {
+          fs.closeSync(f.fd);
+        }
+        return `file://${dstPath}`;
+      } catch (e) {
+        hilog.warn(0xFF00, 'OrcaImg', 'Remote image download failed: %{public}s', (e as Error).message);
+        return '';
+      }
+    }
+
     const candidates: string[] = [normalizedPath];
     const relPath = ImagePreviewCache.computeRelativeToWorktree(normalizedPath, worktreePath);
     if (relPath.length > 0 && !candidates.includes(relPath)) {
@@ -709,21 +965,7 @@ export class ImagePreviewCache {
       return bytes;
     }
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      const req = http.createHttp();
-      try {
-        const resp = await req.request(trimmed, {
-          method: http.RequestMethod.GET,
-          expectDataType: http.HttpDataType.ARRAY_BUFFER,
-          connectTimeout: 15000,
-          readTimeout: 20000
-        });
-        if (resp.responseCode < 200 || resp.responseCode >= 300 || !(resp.result instanceof ArrayBuffer)) {
-          throw new Error(`下载图片失败 (${resp.responseCode})`);
-        }
-        return new Uint8Array(resp.result as ArrayBuffer);
-      } finally {
-        req.destroy();
-      }
+      return ImagePreviewCache.downloadRemoteImageBytes(trimmed);
     }
 
     // Local file URI (`file:///data/...` or `file://media/...`) or direct sandbox path

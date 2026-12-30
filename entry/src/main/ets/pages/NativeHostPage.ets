@@ -49,6 +49,8 @@ struct NativeHostPage {
   @State errorMessage: string = '';
   @State connectionState: string = 'connecting';
   @State activePath: string = 'lan';
+  @State viaProxy: boolean = false;
+  @State endpointScope: string = 'private';
   @State searchText: string = '';
   @State filterMode: SessionFilter = 'all';
   @State groups: NativeWorkspaceGroup[] = [];
@@ -156,6 +158,8 @@ struct NativeHostPage {
       const snap = this.rpcClient.getSnapshot();
       this.connectionState = snap.state;
       this.activePath = snap.activePath;
+      this.viaProxy = snap.viaProxy;
+      this.endpointScope = snap.endpointScope;
       this.rpcClient.probeOrReconnect();
       if (snap.state === 'connected') {
         if (snap.generation !== this.lastConnectedGeneration) {
@@ -275,6 +279,8 @@ struct NativeHostPage {
       const snap = bundle.rpc.getSnapshot();
       this.connectionState = snap.state;
       this.activePath = snap.activePath;
+      this.viaProxy = snap.viaProxy;
+      this.endpointScope = snap.endpointScope;
       this.lastConnectedGeneration = snap.generation;
 
       const listener: ConnectionListener = {
@@ -282,6 +288,8 @@ struct NativeHostPage {
           const prevState = this.connectionState;
           this.connectionState = s.state;
           this.activePath = s.activePath;
+          this.viaProxy = s.viaProxy;
+          this.endpointScope = s.endpointScope;
           if (s.state === 'connected' && this.rpcClient === bundle.rpc) {
             const reconnected = prevState !== 'connected' || s.generation !== this.lastConnectedGeneration;
             if (reconnected) {
@@ -1510,8 +1518,16 @@ struct NativeHostPage {
 
   private connectionBadgeText(): string {
     if (this.connectionState === 'connected') {
-      const pathTag = this.activePath === 'relay' ? 'Cloud Relay' : (this.activePath === 'tailscale' ? 'Tailscale' : '局域网');
-      return `已连接 · ${pathTag}`;
+      if (this.activePath === 'relay') {
+        return this.viaProxy ? '已连接 · Cloud Relay（经代理）' : '已连接 · Cloud Relay';
+      }
+      if (this.activePath === 'tailscale') {
+        return '已连接 · Tailscale';
+      }
+      if (this.endpointScope === 'public') {
+        return this.viaProxy ? '已连接 · 公网（经代理）' : '已连接 · 公网直连';
+      }
+      return '已连接 · 局域网';
     }
     if (this.connectionState === 'reconnecting') {
       return '重连中...';

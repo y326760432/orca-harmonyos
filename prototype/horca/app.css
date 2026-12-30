@@ -380,3 +380,118 @@ button:active:not(:disabled) { transform:scale(.98) }
   .device .v2-chat-header .v2-chat-title-capsule { padding-inline:10px; gap:4px }
   .v2-chat-context { font-size:11px }
 }
+
+/* Network Proxy Settings & Failure Guidance */
+.device:has(.proxy-page)::after { opacity:calc(var(--surf) * .5) }
+.proxy-page section.is-muted { opacity:.58 }
+.proxy-form-card { padding:14px 15px 16px; display:grid; gap:13px }
+.proxy-field { display:grid; gap:6px }
+.proxy-label-row { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.proxy-field-label { font-size:13px; font-weight:500; color:var(--text-secondary) }
+.proxy-paste-btn {
+  border:0; background:none; padding:2px 4px; font-size:12.5px; font-weight:500;
+  color:var(--blue-ink); cursor:pointer;
+}
+.proxy-paste-btn:disabled { opacity:.5; cursor:default }
+.proxy-segmented {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:4px;
+  border-radius:16px; background:var(--selection);
+}
+.proxy-segmented button {
+  min-height:38px; border:1px solid transparent; border-radius:12px; background:transparent;
+  color:var(--text-secondary); font-size:13.5px; font-weight:500; cursor:pointer;
+}
+.proxy-segmented button[aria-checked=true] {
+  background:var(--page); border-color:var(--rim); color:var(--text); font-weight:600;
+  box-shadow:0 2px 8px var(--shadow);
+}
+.proxy-input {
+  width:100%; min-height:44px; padding:0 13px; border-radius:14px;
+  border:1px solid var(--divider); background:var(--input); color:var(--text); font-size:14.5px;
+}
+.proxy-input:focus { outline:2px solid var(--accent); outline-offset:1px }
+.proxy-input::placeholder { color:var(--muted) }
+.proxy-warn-note {
+  margin:2px 0 0 !important; padding:9px 11px; border-radius:12px;
+  background:var(--selection); color:var(--text-secondary) !important; font-size:12.5px !important; line-height:1.55;
+}
+.proxy-form-error {
+  margin:2px 0 0 !important; padding:9px 11px; border-radius:12px;
+  background:rgba(220,38,38,.12); color:var(--danger-ink,#ef4444) !important; font-size:13px !important; line-height:1.5;
+}
+.proxy-routing-list { padding:4px 15px !important }
+.proxy-route-row {
+  display:flex; align-items:center; gap:12px; width:100%; padding:13px 0; border:0; background:none;
+  text-align:left; position:relative; cursor:pointer;
+}
+.proxy-route-row+.proxy-route-row::before {
+  content:""; position:absolute; inset:0 0 auto 0; height:1px; background:var(--divider);
+}
+.proxy-route-row strong { display:block; font-size:14.5px; font-weight:600; color:var(--text) }
+.proxy-route-row small { display:block; margin-top:4px; font-size:12.5px; line-height:1.5; color:var(--muted) }
+.proxy-radio-mark {
+  display:grid; place-items:center; flex:none; width:20px; height:20px; border-radius:50%;
+  border:1.5px solid var(--muted); color:var(--primary-ink);
+}
+.proxy-route-row[aria-checked=true] .proxy-radio-mark {
+  background:var(--accent); border-color:var(--accent);
+}
+.proxy-radio-mark svg { width:13px; height:13px; stroke-width:3 }
+.proxy-health-banner {
+  margin-top:12px; padding:12px 15px; border-radius:20px;
+}
+.proxy-health-banner strong { display:block; font-size:14px; color:var(--text) }
+.proxy-health-banner p { margin:4px 0 0 !important; font-size:12.5px !important; line-height:1.55; color:var(--text-secondary) !important }
+.proxy-status-banner {
+  margin-bottom:12px; padding:12px 15px; border-radius:20px;
+}
+.proxy-status-banner.is-error {
+  background:rgba(220,38,38,.12);
+}
+.proxy-status-banner strong { display:flex; align-items:center; gap:8px; font-size:14px; color:var(--text) }
+.proxy-status-banner.is-error strong { color:var(--danger-ink,#ef4444) }
+.proxy-status-banner p { margin:5px 0 0 !important; font-size:12.5px !important; line-height:1.55; color:var(--text-secondary) !important }
+.proxy-test-card {
+  margin-top:14px; padding:14px 15px !important; border-radius:22px; display:grid; gap:10px;
+}
+.proxy-test-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:14.5px }
+.proxy-test-badge {
+  padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600;
+}
+.proxy-test-badge.is-ok { background:rgba(34,197,94,.16); color:#16a34a }
+:root[data-theme=dark] .proxy-test-badge.is-ok { color:#4ade80 }
+.proxy-test-badge.is-error { background:rgba(239,68,68,.15); color:var(--danger-ink,#ef4444) }
+.proxy-test-steps { list-style:none; margin:0; padding:0; display:grid; gap:7px }
+.proxy-test-steps li { display:flex; align-items:flex-start; gap:8px; font-size:13.5px; line-height:1.45 }
+.proxy-test-steps li.is-ok .step-mark { color:#16a34a; font-weight:700 }
+:root[data-theme=dark] .proxy-test-steps li.is-ok .step-mark { color:#4ade80 }
+.proxy-test-steps li.is-error { color:var(--danger-ink,#ef4444) }
+.proxy-test-steps li.is-error .step-mark { font-weight:700 }
+.proxy-test-sub { margin:0 !important; font-size:12.5px !important; line-height:1.55; color:var(--muted) !important }
+.proxy-actions {
+  display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:16px;
+}
+.proxy-actions .btn { min-height:46px; display:flex; align-items:center; justify-content:center; gap:6px; font-size:15px }
+.proxy-clear-btn {
+  width:100%; margin-top:10px; min-height:44px; border:0; background:rgba(239,68,68,.12);
+  color:var(--danger-ink,#ef4444); font-size:14px; font-weight:600;
+}
+.proxy-guide-link {
+  width:100%; margin-top:6px; font-size:14px; font-weight:500;
+}
+.proxy-pair-actions { display:grid; gap:4px }
+.proxy-inline-note {
+  margin:0; padding:10px 12px; border-radius:14px; background:var(--selection);
+  color:var(--text-secondary); font-size:13px; line-height:1.55; text-align:center;
+}
+.proxy-error-card {
+  margin:18px 0 14px; padding:16px; text-align:left; display:grid; gap:8px;
+}
+.proxy-error-card strong { font-size:16px; color:var(--text) }
+.proxy-error-card p { margin:0; font-size:13.5px; line-height:1.6; color:var(--text-secondary) }
+.proxy-error-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:6px }
+.proxy-error-actions .btn { min-height:42px; font-size:14px }
+@media(max-width:350px) {
+  .proxy-actions,.proxy-error-actions { gap:8px }
+  .proxy-segmented button { font-size:12.5px }
+}
