@@ -248,7 +248,13 @@ function init() {
   if (start === 'models' && route.page === 'chat') {
     const { models, currentModelId } = modelsForCurrentChat();
     const current = models.find(model => model.id === currentModelId);
-    if (current) Object.assign(getConversation(), { modelId: current.id, modelLabel: current.label });
+    if (current) {
+      Object.assign(getConversation(), {
+        modelId: current.id,
+        modelLabel: current.label,
+        modelEffort: resolveEffortForModel(current, params.get('effort') || '')
+      });
+    }
     queueMicrotask(showModelSheet);
   }
   if (['drawer','hosts','create','hidden','bots'].includes(start)) {

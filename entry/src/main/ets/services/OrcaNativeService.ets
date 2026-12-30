@@ -2,6 +2,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OrcaRpcClient, RpcErrorPayload, RpcResponse } from '../transport/rpc/OrcaRpcClient';
 import { randomBytes, sha256, toHex, utf8Encode } from '../transport/crypto/CryptoPrimitives';
 import {
+  AgentEffortOption,
   AgentModelOption,
   AgentSessionCursor,
   AgentSessionOptionsSnapshot,
@@ -113,7 +114,17 @@ export interface AgentSendReceipt {
 export interface AgentTargetSelection {
   agent: string;
   modelId?: string;
+  effort?: string;
+  effortOptionKey?: string;
   queueIfActive?: boolean;
+}
+
+interface ParsedEffortCatalog {
+  optionKey: string;
+  efforts: AgentEffortOption[];
+  currentEffort: string;
+  defaultEffort: string;
+  byModel: Map<string, AgentEffortOption[]>;
 }
 
 export interface PromptResponseResult {
@@ -2409,10 +2420,21 @@ export class OrcaNativeService {
       targetSelPayload = {
         'agent': targetSelection.agent.trim()
       };
+      const selOptions: Record<string, Object> = {};
+      let hasSelOptions = false;
       if (targetSelection.modelId && targetSelection.modelId.trim().length > 0) {
-        targetSelPayload['options'] = {
-          'model': targetSelection.modelId.trim()
-        } as Record<string, Object>;
+        selOptions['model'] = targetSelection.modelId.trim();
+        hasSelOptions = true;
+      }
+      if (targetSelection.effort && targetSelection.effort.trim().length > 0) {
+        const effortKey = targetSelection.effortOptionKey && targetSelection.effortOptionKey.trim().length > 0
+          ? targetSelection.effortOptionKey.trim()
+          : 'effort';
+        selOptions[effortKey] = targetSelection.effort.trim();
+        hasSelOptions = true;
+      }
+      if (hasSelOptions) {
+        targetSelPayload['options'] = selOptions as Object;
       }
       fields['targetSelection'] = targetSelPayload;
       if (targetSelection.queueIfActive) {
@@ -2654,9 +2676,237 @@ export class OrcaNativeService {
     return OrcaNativeService.parsePromptMutationResult(resp);
   }
 
+  static formatEffortShortLabel(value: string, fallbackLabel: string = ''): string {
+    const cleanFallback = fallbackLabel.trim();
+    if (cleanFallback.length > 0) {
+      return cleanFallback;
+    }
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower === 'minimal' || lower === 'min') {
+      return 'Minimal';
+    }
+    if (lower === 'low') {
+      return 'Low';
+    }
+    if (lower === 'medium' || lower === 'med') {
+      return 'Medium';
+    }
+    if (lower === 'high') {
+      return 'High';
+    }
+    if (lower === 'xhigh' || lower === 'extra_high' || lower === 'extra-high' || lower === 'very_high') {
+      return 'XHigh';
+    }
+    if (lower === 'max' || lower === 'maximum') {
+      return 'Max';
+    }
+    if (lower === 'ultra') {
+      return 'Ultra';
+    }
+    if (lower === 'default') {
+      return 'Default';
+    }
+    if (lower === 'auto') {
+      return 'Auto';
+    }
+    if (lower === 'off') {
+      return 'Off';
+    }
+    if (lower === 'none') {
+      return 'None';
+    }
+    return trimmed;
+  }
+
+  private static isEffortDescriptorKey(rawKey: string): boolean {
+    const norm = rawKey.trim().toLowerCase();
+    return norm === 'effort' ||
+      norm === 'reasoning' ||
+      norm === 'reasoningeffort' ||
+      norm === 'reasoning_effort' ||
+      norm === 'thought_level' ||
+      norm === 'thoughtlevel' ||
+      norm === 'thinking' ||
+      norm === 'thinkinglevel' ||
+      norm === 'thinking_level' ||
+      norm === 'model_reasoning_effort';
+  }
+
+  private static parseEffortChoices(rawChoices: Object[]): AgentEffortOption[] {
+    const out: AgentEffortOption[] = [];
+    const seen: Set<string> = new Set();
+    for (let i = 0; i < rawChoices.length; i++) {
+      const item = rawChoices[i];
+      if (typeof item === 'string') {
+        const val = (item as string).trim();
+        if (val.length === 0 || seen.has(val)) {
+          continue;
+        }
+        seen.add(val);
+        out.push({
+          value: val,
+          label: OrcaNativeService.formatEffortShortLabel(val),
+          detail: '',
+          isDefault: false
+        });
+        continue;
+      }
+      const rec = asRecord(item);
+      if (!rec) {
+        continue;
+      }
+      const val = getStr(rec, 'value') || getStr(rec, 'id') || getStr(rec, 'effort') || getStr(rec, 'level');
+      if (val.length === 0 || seen.has(val)) {
+        continue;
+      }
+      seen.add(val);
+      const rawLabel = getStr(rec, 'label') || getStr(rec, 'name') || getStr(rec, 'displayName');
+      const detail = getStr(rec, 'description') || getStr(rec, 'detail');
+      const isDefault = getBool(rec, 'isDefault', getBool(rec, 'default', false));
+      out.push({
+        value: val,
+        label: OrcaNativeService.formatEffortShortLabel(val, rawLabel),
+        detail,
+        isDefault
+      });
+    }
+    return out;
+  }
+
+  private static extractEffortFromDescriptorList(descriptors: Object[]): ParsedEffortCatalog | null {
+    for (let i = 0; i < descriptors.length; i++) {
+      const dRec = asRecord(descriptors[i]);
+      if (!dRec) {
+        continue;
+      }
+      const key = getStr(dRec, 'key') || getStr(dRec, 'id') || getStr(dRec, 'name');
+      const category = getStr(dRec, 'category');
+      if (!OrcaNativeService.isEffortDescriptorKey(key) && !OrcaNativeService.isEffortDescriptorKey(category)) {
+        continue;
+      }
+      const kindRec = asRecord(dRec['kind']);
+      let rawChoices = getArr(kindRec, 'choices');
+      if (rawChoices.length === 0) {
+        rawChoices = getArr(dRec, 'choices');
+      }
+      if (rawChoices.length === 0) {
+        rawChoices = getArr(dRec, 'options');
+      }
+      if (rawChoices.length === 0) {
+        rawChoices = getArr(dRec, 'values');
+      }
+      if (rawChoices.length === 0) {
+        rawChoices = getArr(dRec, 'allowedValues');
+      }
+      const efforts = OrcaNativeService.parseEffortChoices(rawChoices);
+      const defaultEffort = getStr(dRec, 'defaultValue') || getStr(dRec, 'default') || getStr(kindRec, 'defaultValue');
+      const currentEffort = getStr(dRec, 'currentValue') || getStr(dRec, 'value');
+      const byModel: Map<string, AgentEffortOption[]> = new Map();
+      const mapRec = asRecord(dRec['choicesByModel']) ?? asRecord(dRec['byModel']) ?? asRecord(kindRec ? kindRec['choicesByModel'] : undefined);
+      if (mapRec) {
+        const modelKeys = Object.keys(mapRec);
+        for (let j = 0; j < modelKeys.length; j++) {
+          const mk = modelKeys[j];
+          const valObj = mapRec[mk];
+          if (Array.isArray(valObj)) {
+            byModel.set(mk, OrcaNativeService.parseEffortChoices(valObj as Object[]));
+          }
+        }
+      }
+      return {
+        optionKey: key.length > 0 ? key : 'effort',
+        efforts,
+        currentEffort,
+        defaultEffort,
+        byModel
+      };
+    }
+    return null;
+  }
+
+  private static extractEffortCatalog(rec: Record<string, Object> | null): ParsedEffortCatalog {
+    const empty: ParsedEffortCatalog = {
+      optionKey: 'effort',
+      efforts: [],
+      currentEffort: '',
+      defaultEffort: '',
+      byModel: new Map()
+    };
+    if (!rec) {
+      return empty;
+    }
+
+    const descriptorKeys = ['options', 'descriptors', 'configOptions', 'availableOptions'];
+    for (let i = 0; i < descriptorKeys.length; i++) {
+      const arr = getArr(rec, descriptorKeys[i]);
+      if (arr.length > 0) {
+        const parsed = OrcaNativeService.extractEffortFromDescriptorList(arr);
+        if (parsed !== null) {
+          return parsed;
+        }
+      }
+    }
+    const schemaRec = asRecord(rec['schema']);
+    if (schemaRec) {
+      const schemaOpts = getArr(schemaRec, 'options');
+      if (schemaOpts.length > 0) {
+        const parsed = OrcaNativeService.extractEffortFromDescriptorList(schemaOpts);
+        if (parsed !== null) {
+          return parsed;
+        }
+      }
+    }
+
+    const directArrayKeys = [
+      'efforts',
+      'supportedReasoningEfforts',
+      'reasoningEfforts',
+      'thinkingLevels',
+      'reasoningLevels',
+      'thoughtLevels'
+    ];
+    let efforts: AgentEffortOption[] = [];
+    for (let i = 0; i < directArrayKeys.length; i++) {
+      const arr = getArr(rec, directArrayKeys[i]);
+      if (arr.length > 0) {
+        efforts = OrcaNativeService.parseEffortChoices(arr);
+        break;
+      }
+    }
+    const optionKey = getStr(rec, 'effortOptionKey') || 'effort';
+    const defaultEffort = getStr(rec, 'defaultEffort') ||
+      getStr(rec, 'defaultReasoningEffort') ||
+      getStr(rec, 'defaultThinkingLevel');
+    const currentEffort = getStr(rec, 'effort') ||
+      getStr(rec, 'reasoningEffort') ||
+      getStr(rec, 'reasoning_effort') ||
+      getStr(rec, 'thought_level') ||
+      getStr(rec, 'thinking');
+
+    return {
+      optionKey,
+      efforts,
+      currentEffort,
+      defaultEffort,
+      byModel: new Map()
+    };
+  }
+
   private static parseModelsArray(rawModels: Object[]): AgentModelOption[] {
     const out: AgentModelOption[] = [];
     const seen: Set<string> = new Set();
+    const effortFieldKeys = [
+      'efforts',
+      'supportedReasoningEfforts',
+      'reasoningEfforts',
+      'thinkingLevels',
+      'reasoningLevels',
+      'thoughtLevels'
+    ];
     for (let i = 0; i < rawModels.length; i++) {
       const mRec = asRecord(rawModels[i]);
       if (!mRec) {
@@ -2670,14 +2920,92 @@ export class OrcaNativeService {
       const label = getStr(mRec, 'label') || getStr(mRec, 'name') || getStr(mRec, 'displayName') || id;
       const detail = getStr(mRec, 'description') || getStr(mRec, 'detail') || (label !== id ? id : '');
       const isDefault = getBool(mRec, 'isDefault', false);
-      out.push({ id, label, detail, isDefault });
+
+      let hasEffortsMetadata = false;
+      let modelEfforts: AgentEffortOption[] = [];
+      let defaultEffort = getStr(mRec, 'defaultEffort') ||
+        getStr(mRec, 'defaultReasoningEffort') ||
+        getStr(mRec, 'defaultThinkingLevel');
+
+      for (let k = 0; k < effortFieldKeys.length; k++) {
+        const rawField = mRec[effortFieldKeys[k]];
+        if (Array.isArray(rawField)) {
+          hasEffortsMetadata = true;
+          modelEfforts = OrcaNativeService.parseEffortChoices(rawField as Object[]);
+          break;
+        }
+      }
+      if (!hasEffortsMetadata) {
+        const nestedDesc = OrcaNativeService.extractEffortFromDescriptorList(getArr(mRec, 'options')) ??
+          OrcaNativeService.extractEffortFromDescriptorList(getArr(mRec, 'configOptions'));
+        if (nestedDesc !== null) {
+          hasEffortsMetadata = true;
+          modelEfforts = nestedDesc.efforts;
+          if (defaultEffort.length === 0) {
+            defaultEffort = nestedDesc.defaultEffort;
+          }
+        }
+      }
+
+      out.push({
+        id,
+        label,
+        detail,
+        isDefault,
+        hasEffortsMetadata,
+        efforts: hasEffortsMetadata ? modelEfforts : undefined,
+        defaultEffort: defaultEffort.length > 0 ? defaultEffort : undefined
+      });
     }
     return out;
   }
 
+  static resolveEffortsForModel(
+    modelId: string,
+    models: AgentModelOption[],
+    sessionEfforts: AgentEffortOption[],
+    snapshotModelId: string = ''
+  ): AgentEffortOption[] {
+    const model = models.find((m: AgentModelOption) => m.id === modelId);
+    if (model && model.hasEffortsMetadata === true) {
+      return model.efforts ?? [];
+    }
+    if (sessionEfforts.length === 0) {
+      return [];
+    }
+    const anyModelHasMetadata = models.some((m: AgentModelOption) => m.hasEffortsMetadata === true);
+    if (!anyModelHasMetadata || snapshotModelId.length === 0 || modelId === snapshotModelId) {
+      return sessionEfforts;
+    }
+    return [];
+  }
+
+  static resolveEffectiveEffort(
+    model: AgentModelOption | undefined,
+    efforts: AgentEffortOption[],
+    preferredEffort: string
+  ): string {
+    if (efforts.length === 0) {
+      return '';
+    }
+    const pref = preferredEffort.trim();
+    if (pref.length > 0 && efforts.some((e: AgentEffortOption) => e.value === pref)) {
+      return pref;
+    }
+    const modelDef = model?.defaultEffort?.trim() ?? '';
+    if (modelDef.length > 0 && efforts.some((e: AgentEffortOption) => e.value === modelDef)) {
+      return modelDef;
+    }
+    const markedDefault = efforts.find((e: AgentEffortOption) => e.isDefault);
+    if (markedDefault) {
+      return markedDefault.value;
+    }
+    return efforts[0].value;
+  }
+
   /**
-   * Loads the current model & available model list for a structured agent session
-   * via `agentSession.options` (with fallback to `agentSession.modelCatalog`).
+   * Loads the current model, available model list, and supported reasoning effort options
+   * for a structured agent session via `agentSession.options` (with fallback to `agentSession.modelCatalog`).
    */
   static async loadSessionOptions(
     rpc: OrcaRpcClient,
@@ -2688,6 +3016,12 @@ export class OrcaNativeService {
   ): Promise<AgentSessionOptionsSnapshot> {
     let currentModelId = '';
     let models: AgentModelOption[] = [];
+    let effortOptionKey = 'effort';
+    let currentEffort = '';
+    let defaultEffort = '';
+    let sessionEfforts: AgentEffortOption[] = [];
+    let effortsByModel: Map<string, AgentEffortOption[]> = new Map();
+    let debugKeys = '';
 
     if (sessionId.length > 0) {
       try {
@@ -2696,9 +3030,26 @@ export class OrcaNativeService {
         } as Record<string, Object>, 12000);
         if (resp.ok && resp.result) {
           const rec = asRecord(resp.result);
+          if (rec) {
+            debugKeys = Object.keys(rec).join(',');
+          }
           const curRec = asRecord(rec ? rec['current'] : undefined);
           currentModelId = getStr(curRec, 'model') || getStr(rec, 'model');
           models = OrcaNativeService.parseModelsArray(getArr(rec, 'models'));
+
+          const parsedEffort = OrcaNativeService.extractEffortCatalog(rec);
+          effortOptionKey = parsedEffort.optionKey || 'effort';
+          sessionEfforts = parsedEffort.efforts;
+          defaultEffort = parsedEffort.defaultEffort;
+          effortsByModel = parsedEffort.byModel;
+
+          currentEffort = getStr(curRec, effortOptionKey) ||
+            getStr(curRec, 'effort') ||
+            getStr(curRec, 'reasoningEffort') ||
+            getStr(curRec, 'reasoning_effort') ||
+            getStr(curRec, 'thought_level') ||
+            getStr(curRec, 'thinking') ||
+            parsedEffort.currentEffort;
         }
       } catch (e) {
         hilog.warn(0xFF00, 'OrcaNative', 'agentSession.options failed: %{public}s', (e as Error).message);
@@ -2728,6 +3079,22 @@ export class OrcaNativeService {
           if (currentModelId.length === 0) {
             currentModelId = getStr(rec, 'defaultModelId') || getStr(rec, 'currentModel');
           }
+          const catEffort = OrcaNativeService.extractEffortCatalog(rec);
+          if (catEffort.optionKey.length > 0 && effortOptionKey === 'effort') {
+            effortOptionKey = catEffort.optionKey;
+          }
+          if (sessionEfforts.length === 0 && catEffort.efforts.length > 0) {
+            sessionEfforts = catEffort.efforts;
+          }
+          if (defaultEffort.length === 0 && catEffort.defaultEffort.length > 0) {
+            defaultEffort = catEffort.defaultEffort;
+          }
+          if (currentEffort.length === 0 && catEffort.currentEffort.length > 0) {
+            currentEffort = catEffort.currentEffort;
+          }
+          if (effortsByModel.size === 0 && catEffort.byModel.size > 0) {
+            effortsByModel = catEffort.byModel;
+          }
         } else if (requireCatalog && catResp.error?.code !== 'method_not_found' &&
           catResp.error?.code !== 'capability_unsupported') {
           throw new Error('暂时无法读取桌面端模型。');
@@ -2736,6 +3103,16 @@ export class OrcaNativeService {
         hilog.warn(0xFF00, 'OrcaNative', 'agentSession.modelCatalog failed: %{public}s', (e as Error).message);
         if (requireCatalog) {
           throw e as Error;
+        }
+      }
+    }
+
+    if (effortsByModel.size > 0) {
+      for (let i = 0; i < models.length; i++) {
+        const mapped = effortsByModel.get(models[i].id);
+        if (mapped !== undefined && !models[i].hasEffortsMetadata) {
+          models[i].hasEffortsMetadata = true;
+          models[i].efforts = mapped;
         }
       }
     }
@@ -2774,11 +3151,69 @@ export class OrcaNativeService {
       }
     }
 
+    const activeModel = models.find((m: AgentModelOption) => m.id === currentModelId);
+    const resolvedEfforts = OrcaNativeService.resolveEffortsForModel(
+      currentModelId,
+      models,
+      sessionEfforts,
+      currentModelId
+    );
+    const resolvedEffort = OrcaNativeService.resolveEffectiveEffort(
+      activeModel,
+      resolvedEfforts,
+      currentEffort.length > 0 ? currentEffort : defaultEffort
+    );
+
+    hilog.info(
+      0xFF00,
+      'OrcaNative',
+      'sessionOptions: models=%{public}d curModel=%{public}s effortKey=%{public}s curEffort=%{public}s efforts=%{public}d keys=[%{public}s]',
+      models.length,
+      currentModelId,
+      effortOptionKey,
+      resolvedEffort,
+      resolvedEfforts.length,
+      debugKeys
+    );
+
     return {
       currentModelId,
       currentModelLabel,
-      models
+      models,
+      effortOptionKey,
+      currentEffort: resolvedEffort,
+      efforts: resolvedEfforts
     };
+  }
+
+  /**
+   * Updates a session option (`model`, `effort`, etc.) on a structured agent session (`agentSession.setOption`).
+   */
+  static async setSessionOption(
+    rpc: OrcaRpcClient,
+    sessionId: string,
+    key: string,
+    value: string,
+    expectedFence: number
+  ): Promise<PromptResponseResult> {
+    const opId = createClientOperationId();
+    const optionKey = key.trim().length > 0 ? key.trim() : 'model';
+    const fields: Record<string, Object> = {
+      'key': optionKey,
+      'value': value
+    };
+    const fp = computeAgentSessionFingerprint('agentSession.setOption', sessionId, fields);
+    const resp = await rpc.sendRequest('agentSession.setOption', {
+      'envelope': {
+        'sessionId': sessionId,
+        'clientOperationId': opId,
+        'expectedRuntimeFence': expectedFence > 0 ? expectedFence : 1,
+        'payloadFingerprint': fp
+      } as Record<string, Object>,
+      'key': optionKey,
+      'value': value
+    } as Record<string, Object>, 15000);
+    return OrcaNativeService.parsePromptMutationResult(resp);
   }
 
   /**
@@ -2790,23 +3225,7 @@ export class OrcaNativeService {
     modelId: string,
     expectedFence: number
   ): Promise<PromptResponseResult> {
-    const opId = createClientOperationId();
-    const fields: Record<string, Object> = {
-      'key': 'model',
-      'value': modelId
-    };
-    const fp = computeAgentSessionFingerprint('agentSession.setOption', sessionId, fields);
-    const resp = await rpc.sendRequest('agentSession.setOption', {
-      'envelope': {
-        'sessionId': sessionId,
-        'clientOperationId': opId,
-        'expectedRuntimeFence': expectedFence > 0 ? expectedFence : 1,
-        'payloadFingerprint': fp
-      } as Record<string, Object>,
-      'key': 'model',
-      'value': modelId
-    } as Record<string, Object>, 15000);
-    return OrcaNativeService.parsePromptMutationResult(resp);
+    return OrcaNativeService.setSessionOption(rpc, sessionId, 'model', modelId, expectedFence);
   }
 
   private static extractLinesArray(arr: Object[]): string {

@@ -125,7 +125,7 @@ function sheetCloseButton() {
 }
 
 function sheetHeader(title, subtitle = '', cancel = '取消') {
-  const dismiss = cancel === '关闭' && overlay.closest('.device-v2') ? sheetCloseButton() : button(cancel, 'dismiss', 'sm');
+  const dismiss = !cancel ? '' : (cancel === '关闭' && overlay.closest('.device-v2') ? sheetCloseButton() : button(cancel, 'dismiss', 'sm'));
   return `<header class="row spread"><div class="grow"><h2 id="overlay-title">${title}</h2>
     ${subtitle ? `<p class="muted">${escapeHtml(subtitle)}</p>` : ''}</div>${dismiss}</header>`;
 }
@@ -273,7 +273,7 @@ function getConversation(target = route) {
       older: target.sessionId === 'codex', olderLoaded: false, raw: false, draft: '', pending: [], messages: [],
       terminal: [], approval: '', answers: { pages: [], pace: '', other: '' }, questionDone: false,
       singleAnswer: '', statusHint: '', sending: false, turn: 0, asyncAsk,
-      modelId: defaultModel.id, modelLabel: defaultModel.label, modelLoading: false
+      modelId: defaultModel.id, modelLabel: defaultModel.label, modelEffort: defaultModel.defaultEffort || '', modelLoading: false
     });
   }
   return conversations.get(key);
@@ -1296,7 +1296,11 @@ function renderComposer(chat, terminal) {
       <div class="composer-bar">
         <div class="composer-tools">
           <button type="button" class="composer-icon-btn" data-action="toggle-voice-mode" aria-label="切换语音输入" ${disabled ? 'disabled' : ''}>${glyph('voice')}</button>
-          ${terminal ? '' : `<button type="button" class="model-trigger" data-action="open-models" aria-label="切换模型，当前 ${escapeHtml(chat.modelLabel)}" ${disabled || chat.modelLoading ? 'disabled' : ''}>${glyph('bolt')}<span class="ellipsis">${escapeHtml(chat.modelLoading ? '切换中...' : chat.modelLabel)}</span>${glyph('chevron', 'chevron')}</button>`}
+          ${terminal ? '' : (() => {
+            const effortShort = effortDisplayLabel(chat.modelEffort);
+            const aria = effortShort ? `切换模型与思考强度，当前 ${chat.modelLabel}，思考强度 ${effortShort}` : `切换模型，当前 ${chat.modelLabel}`;
+            return `<button type="button" class="model-trigger" data-action="open-models" aria-label="${escapeHtml(aria)}" ${disabled || chat.modelLoading ? 'disabled' : ''}>${glyph('bolt')}<span class="ellipsis">${escapeHtml(chat.modelLoading ? '切换中...' : chat.modelLabel)}</span>${!chat.modelLoading && effortShort ? `<span class="model-effort-badge">· ${escapeHtml(effortShort)}</span>` : ''}${glyph('chevron', 'chevron')}</button>`;
+          })()}
         </div>
         <div class="composer-tools">
           <button type="button" class="composer-icon-btn" data-action="attachments" aria-label="添加附件" ${disabled ? 'disabled' : ''}>${glyph('plus')}</button>
@@ -2164,6 +2168,41 @@ function glyph(name, cls = '') {
   return `<svg${cls ? ` class="${cls}"` : ''} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
 }
 
+const EFFORT_LABELS = {
+  minimal: 'Minimal',
+  min: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  med: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  extra_high: 'XHigh',
+  'extra-high': 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
+  default: 'Default',
+  auto: 'Auto',
+  off: 'Off',
+  none: 'None'
+};
+
+function effortDisplayLabel(value) {
+  if (!value) return '';
+  const key = String(value).trim().toLowerCase();
+  return Object.hasOwn(EFFORT_LABELS, key) ? EFFORT_LABELS[key] : String(value).trim();
+}
+
+function modelEffortsOf(model) {
+  return Array.isArray(model?.efforts) ? model.efforts : [];
+}
+
+function resolveEffortForModel(model, preferred) {
+  const efforts = modelEffortsOf(model);
+  if (efforts.length === 0) return '';
+  if (preferred && efforts.includes(preferred)) return preferred;
+  return model.defaultEffort && efforts.includes(model.defaultEffort) ? model.defaultEffort : efforts[0];
+}
+
 function modelsForCurrentChat() {
   const review = params.get('modelReview');
   if (Object.hasOwn(demoModelPickerReview, review)) return demoModelPickerReview[review];
@@ -2175,6 +2214,41 @@ function modelsForCurrentChat() {
 function showModelSheet() {
   const chat = getConversation();
   const { agentTitle, models } = modelsForCurrentChat();
+  const activeModel = models.find(item => item.id === chat.modelId);
+  const efforts = modelEffortsOf(activeModel);
+  const hasEfforts = !modelSheetLoading && params.get('scenario') !== 'model-empty' && efforts.length > 0;
+  const activeEffort = hasEfforts ? resolveEffortForModel(activeModel, chat.modelEffort) : '';
+  if (hasEfforts && chat.modelEffort !== activeEffort) chat.modelEffort = activeEffort;
+  let effortBlock = '';
+  if (hasEfforts) {
+    const activeIdx = Math.max(0, efforts.indexOf(activeEffort));
+    const maxIdx = Math.max(1, efforts.length - 1);
+    const ratio = efforts.length > 1 ? activeIdx / maxIdx : 1;
+    const thumbLeft = `calc(10px + (100% - 20px) * ${ratio})`;
+    const fillWidth = `calc(20px + (100% - 20px) * ${ratio})`;
+    const tier = ratio >= 0.9 ? 'max' : (ratio >= 0.6 ? 'high' : 'normal');
+    const statusText = modelSheetBusy ? '切换中…' : effortDisplayLabel(activeEffort);
+    const dots = efforts.map((_, idx) => `<span class="effort-dot${idx < activeIdx ? ' is-passed' : ''}${idx === activeIdx ? ' is-current' : ''}"></span>`).join('');
+    const labels = efforts.map(level => {
+      const label = effortDisplayLabel(level);
+      const active = level === activeEffort;
+      return `<button type="button" class="effort-step-btn" data-action="select-effort" ${valueAttribute(level)} aria-pressed="${active}" ${modelSheetBusy ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
+    }).join('');
+    effortBlock = `<div class="effort-section">
+      <div class="effort-section-head"><span class="effort-title-group">${glyph('bolt', 'effort-title-icon')}<span>思考强度</span></span><span class="effort-current-val" data-tier="${tier}">${escapeHtml(statusText)}</span></div>
+      <div class="effort-slider-wrap">
+        <div class="effort-track-box">
+          <div class="effort-track-bg">
+            <div class="effort-track-fill" style="width:${fillWidth}"></div>
+            <div class="effort-dots">${dots}</div>
+          </div>
+          <div class="effort-thumb" style="left:${thumbLeft}"></div>
+          <input type="range" class="effort-range" min="0" max="${efforts.length - 1}" step="1" value="${activeIdx}"
+            data-effort-range aria-label="思考强度" ${modelSheetBusy ? 'disabled' : ''}>
+        </div>
+        <div class="effort-labels" style="grid-template-columns:repeat(${efforts.length},minmax(0,1fr))">${labels}</div>
+      </div></div>`;
+  }
   let list;
   if (modelSheetLoading) {
     list = loading('正在读取可用模型…');
@@ -2189,10 +2263,13 @@ function showModelSheet() {
       <span class="grow">${escapeHtml(item.label)}</span>
       ${chat.modelId === item.id ? '<span class="model-current" aria-hidden="true">✓</span>' : ''}</button>`).join('')}</div>`;
   }
+  const sheetTitle = '模型';
+  const effortSuffix = hasEfforts && activeEffort ? ` · 思考 ${effortDisplayLabel(activeEffort)}` : '';
   openSheet('models', `<section class="sheet session-sheet"><div class="sheet-handle" aria-hidden="true"></div>
-    ${sheetHeader('选择模型', `${agentTitle} · 当前使用 ${chat.modelLabel}`)}${list}</section>`);
+    ${sheetHeader(sheetTitle, `${agentTitle} · 当前使用 ${chat.modelLabel}${effortSuffix}`, '')}${effortBlock}${list}</section>`);
   if (modelSheetBusy) {
-    overlay.querySelector('header [data-action="dismiss"]').disabled = true;
+    const dismissBtn = overlay.querySelector('header [data-action="dismiss"]');
+    if (dismissBtn) dismissBtn.disabled = true;
   }
 }
 
@@ -2203,8 +2280,9 @@ function selectChatModel(modelId) {
   const { models } = modelsForCurrentChat();
   const chosen = models.find(item => item.id === modelId);
   if (!chosen) return;
+  const nextEfforts = modelEffortsOf(chosen);
   if (chosen.id === chat.modelId) {
-    closeSheet();
+    if (nextEfforts.length === 0) closeSheet();
     return;
   }
   modelSheetBusy = true;
@@ -2219,12 +2297,55 @@ function selectChatModel(modelId) {
       if (chatIsOpen(target)) render({ keep: true });
       return;
     }
+    const prevEffort = chat.modelEffort;
+    const nextEffort = resolveEffortForModel(chosen, prevEffort);
     chat.modelId = chosen.id;
     chat.modelLabel = chosen.label;
+    chat.modelEffort = nextEffort;
+    if (nextEfforts.length > 0) {
+      if (overlay.open && sheet === 'models') showModelSheet();
+      if (chatIsOpen(target)) render({ keep: true });
+      const adjusted = prevEffort && nextEffort && prevEffort !== nextEffort
+        ? `（思考强度已调整为 ${effortDisplayLabel(nextEffort)}）`
+        : '';
+      toast(`已切换模型：${chosen.label}${adjusted}`);
+    } else {
+      closeSheet();
+      if (chatIsOpen(target)) render({ keep: true });
+      toast(`已切换模型：${chosen.label}`);
+    }
+  }, 320);
+}
+
+function selectChatEffort(effort) {
+  if (modelSheetBusy) return;
+  const target = route;
+  const chat = getConversation();
+  const { models } = modelsForCurrentChat();
+  const activeModel = models.find(item => item.id === chat.modelId);
+  const efforts = modelEffortsOf(activeModel);
+  if (!efforts.includes(effort)) return;
+  if (effort === chat.modelEffort) {
+    closeSheet();
+    return;
+  }
+  modelSheetBusy = true;
+  chat.modelLoading = true;
+  showModelSheet();
+  setTimeout(() => {
+    modelSheetBusy = false;
+    chat.modelLoading = false;
+    if (params.get('scenario') === 'effort-error') {
+      if (overlay.open && sheet === 'models') showModelSheet();
+      toast('切换思考强度失败：桌面主机暂时无法处理请求');
+      if (chatIsOpen(target)) render({ keep: true });
+      return;
+    }
+    chat.modelEffort = effort;
     closeSheet();
     if (chatIsOpen(target)) render({ keep: true });
-    toast(`已切换模型：${chosen.label}`);
-  }, 320);
+    toast(`已切换思考强度：${effortDisplayLabel(effort)}`);
+  }, 260);
 }
 
 function openVoicePermissionModal() {
@@ -2596,6 +2717,7 @@ const actions = {
   },
   'open-models': showModelSheet,
   'select-model': selectChatModel,
+  'select-effort': selectChatEffort,
   'resolve-voice-permission': value => {
     const allowed = value === 'allow';
     voiceGranted = allowed;
@@ -2667,6 +2789,45 @@ const actions = {
   'preview-copy': () => copyText(demoFiles[route.fileId].source, '文件内容已复制'),
   'preview-path': () => copyText(demoFiles[route.fileId].path, '路径已复制')
 };
+
+document.addEventListener('input', event => {
+  const range = event.target.closest?.('[data-effort-range]');
+  if (!range || modelSheetBusy) return;
+  const { models } = modelsForCurrentChat();
+  const chat = getConversation();
+  const activeModel = models.find(item => item.id === chat.modelId);
+  const efforts = modelEffortsOf(activeModel);
+  const idx = Math.max(0, Math.min(efforts.length - 1, Number(range.value) || 0));
+  const ratio = efforts.length > 1 ? idx / (efforts.length - 1) : 1;
+  const tier = ratio >= 0.9 ? 'max' : (ratio >= 0.6 ? 'high' : 'normal');
+  const wrap = range.closest('.effort-section');
+  if (!wrap) return;
+  const fill = wrap.querySelector('.effort-track-fill');
+  const thumb = wrap.querySelector('.effort-thumb');
+  const cur = wrap.querySelector('.effort-current-val');
+  if (fill) fill.style.width = `calc(20px + (100% - 20px) * ${ratio})`;
+  if (thumb) thumb.style.left = `calc(10px + (100% - 20px) * ${ratio})`;
+  if (cur && efforts[idx]) {
+    cur.textContent = effortDisplayLabel(efforts[idx]);
+    cur.dataset.tier = tier;
+  }
+  wrap.querySelectorAll('.effort-dot').forEach((dot, dIdx) => {
+    dot.classList.toggle('is-passed', dIdx < idx);
+    dot.classList.toggle('is-current', dIdx === idx);
+  });
+  wrap.querySelectorAll('.effort-step-btn').forEach((btn, bIdx) => btn.setAttribute('aria-pressed', String(bIdx === idx)));
+});
+
+document.addEventListener('change', event => {
+  const range = event.target.closest?.('[data-effort-range]');
+  if (!range || modelSheetBusy) return;
+  const { models } = modelsForCurrentChat();
+  const chat = getConversation();
+  const activeModel = models.find(item => item.id === chat.modelId);
+  const efforts = modelEffortsOf(activeModel);
+  const idx = Math.max(0, Math.min(efforts.length - 1, Number(range.value) || 0));
+  if (efforts[idx]) selectChatEffort(efforts[idx]);
+});
 
 document.addEventListener('click', event => {
   const target = event.target.closest('[data-action]');

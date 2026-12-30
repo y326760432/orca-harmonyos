@@ -261,17 +261,30 @@ export interface AgentSessionSnapshotResult {
   isWorking: boolean;
 }
 
+export interface AgentEffortOption {
+  value: string;
+  label: string;
+  detail: string;
+  isDefault: boolean;
+}
+
 export interface AgentModelOption {
   id: string;
   label: string;
   detail: string;
   isDefault: boolean;
+  hasEffortsMetadata?: boolean;
+  efforts?: AgentEffortOption[];
+  defaultEffort?: string;
 }
 
 export interface AgentSessionOptionsSnapshot {
   currentModelId: string;
   currentModelLabel: string;
   models: AgentModelOption[];
+  effortOptionKey: string;
+  currentEffort: string;
+  efforts: AgentEffortOption[];
 }
 
 export interface HostAgentOption {

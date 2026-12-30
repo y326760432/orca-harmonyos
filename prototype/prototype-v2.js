@@ -553,6 +553,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       const chat = getConversation({ hostId, sessionId });
       chat.modelId = setup.model?.id || '';
       chat.modelLabel = setup.model?.label || '默认模型';
+      chat.modelEffort = setup.effort || '';
     }
     navigate({ page: 'chat', hostId, sessionId }, replace);
   }
@@ -595,7 +596,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     if (!host || workspaceFor(hostId).phase !== 'ready') return;
     newSessionSetup = {
       host, groupId: defaultGroupId, agentId: host.defaultAgentId,
-      model: null, models: [], request: 0, phase: 'loading'
+      model: null, models: [], effort: '', request: 0, phase: 'loading'
     };
     loadNewSessionModels();
   }
@@ -612,9 +613,10 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
         setup.phase = 'error';
       } else {
         setup.models = scenario === 'model-empty' ? [] : demoModelsByAgent[setup.agentId];
-        const preferredId = setup.model?.id || setup.host.defaultModelIds[setup.agentId];
+        const preferredId = setup.model?.id || (params.get('newModel') || setup.host.defaultModelIds[setup.agentId]);
         setup.model = setup.models.find(model => model.id === preferredId)
           || setup.models.find(model => model.badge === '默认') || null;
+        setup.effort = resolveEffortForModel(setup.model, setup.effort);
         setup.phase = 'ready';
       }
       if (sheet === 'v2-new-setup') showNewSessionSetup();
@@ -630,12 +632,17 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     let modelLabel = setup.model?.label || '桌面默认模型';
     if (setup.phase === 'loading') modelLabel = '正在读取模型…';
     if (setup.phase === 'error') modelLabel = '读取失败';
+    const efforts = ready ? modelEffortsOf(setup.model) : [];
+    const effortRow = efforts.length > 0
+      ? locationRow('思考强度', effortDisplayLabel(setup.effort || resolveEffortForModel(setup.model, '')), 'v2-new-efforts')
+      : '';
     openSheet('v2-new-setup', `<section class="sheet v2-location-sheet">
       ${sheetHeader('新建会话', '', '关闭')}
       <div class="v2-host-list">
         ${locationRow('分组', newSessionGroupLabel(group), 'v2-new-groups')}
         ${locationRow('Agent', agent.title, 'v2-new-agents', renderSessionAgent(agent.title))}
         ${locationRow('模型', modelLabel, ready && setup.models.length > 0 && 'v2-new-models')}
+        ${effortRow}
       </div>
       ${setup.phase === 'error' ? `<div class="row spread"><p class="error" role="alert">暂时无法读取桌面端模型。</p>${button('重试', 'v2-new-retry', 'sm blue-soft')}</div>` : ''}
       ${button('开始会话', 'v2-new-confirm', 'lg primary fill', ready ? '' : 'disabled')}
@@ -661,6 +668,15 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     showLocationOptions('v2-new-models', '选择模型', options.join(''), { backAction: 'v2-new-setup' });
   }
 
+  function showNewSessionEfforts() {
+    const { model, effort } = newSessionSetup;
+    const efforts = modelEffortsOf(model);
+    const active = resolveEffortForModel(model, effort);
+    const options = efforts.map(level =>
+      locationOption('v2-new-set-effort', level, '', effortDisplayLabel(level), level === active));
+    showLocationOptions('v2-new-efforts', '选择思考强度', options.join(''), { backAction: 'v2-new-setup' });
+  }
+
   function setNewSessionGroup(id) {
     if (newSessionSetup.groupId === id) { showNewSessionSetup(); return; }
     newSessionSetup.groupId = id;
@@ -671,11 +687,18 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     if (newSessionSetup.agentId === id) { showNewSessionSetup(); return; }
     newSessionSetup.agentId = id;
     newSessionSetup.model = null;
+    newSessionSetup.effort = '';
     loadNewSessionModels();
   }
 
   function setNewSessionModel(id) {
     newSessionSetup.model = newSessionSetup.models.find(model => model.id === id);
+    newSessionSetup.effort = resolveEffortForModel(newSessionSetup.model, newSessionSetup.effort);
+    showNewSessionSetup();
+  }
+
+  function setNewSessionEffort(level) {
+    newSessionSetup.effort = resolveEffortForModel(newSessionSetup.model, level);
     showNewSessionSetup();
   }
 
@@ -775,7 +798,7 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
       session.agent = agents[key].title;
       const [model] = demoModelsByAgent[key] || demoModelsByAgent.dsh;
       const chat = getConversation();
-      Object.assign(chat, { modelId: model.id, modelLabel: model.label });
+      Object.assign(chat, { modelId: model.id, modelLabel: model.label, modelEffort: model.defaultEffort || '' });
       if (!session.draftGroupId && chat.messages.length > 0) {
         chat.messages.push({ role: 'system', text: `已切换 Agent：${previousTitle} → ${agents[key].title}（下条消息起生效）` });
       }
@@ -1078,9 +1101,11 @@ window.initOrcaPrototypeV2 = function initOrcaPrototypeV2() {
     'v2-new-groups': showNewSessionGroups,
     'v2-new-agents': showNewSessionAgents,
     'v2-new-models': showNewSessionModels,
+    'v2-new-efforts': showNewSessionEfforts,
     'v2-new-set-group': setNewSessionGroup,
     'v2-new-set-agent': setNewSessionAgent,
     'v2-new-set-model': setNewSessionModel,
+    'v2-new-set-effort': setNewSessionEffort,
     'v2-new-retry': loadNewSessionModels,
     'v2-new-confirm': confirmNewSession,
     'v2-new-session': groupId => startSession(groupId),

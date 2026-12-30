@@ -9,6 +9,7 @@ import { ConnectionListener, OrcaRpcClient, RpcConnectionSnapshot } from '../tra
 import { isProxyConfigUsable, ProxyError } from '../transport/proxy/ProxyConfig';
 import { ProxyRoutingPolicy } from '../transport/proxy/ProxyRoutingPolicy';
 import {
+  AgentEffortOption,
   AgentModelOption,
   AgentSessionCursor,
   AgentSessionOptionsSnapshot,
@@ -79,6 +80,7 @@ interface DraftSessionPreset {
   agentId: string;
   options: AgentSessionOptionsSnapshot;
   modelExplicitlySelected: boolean;
+  effortExplicitlySelected: boolean;
 }
 
 interface AsyncQuestionDraft {
@@ -157,6 +159,7 @@ struct NativeChatPage {
   @State loadingHostAgents: boolean = false;
   private sessionCommittedAgent: string = '';
   private draftModelExplicitlySelected: boolean = false;
+  private draftEffortExplicitlySelected: boolean = false;
   private modelOptionsRequest: number = 0;
 
   // V2 Drawer, Sheets & Modals state
@@ -170,16 +173,22 @@ struct NativeChatPage {
   @State showTaskSettingsSheet: boolean = false;
   @State taskSheetView: 'main' | 'host' | 'group' | 'agent' | 'create-group' = 'main';
   @State showNewSessionSheet: boolean = false;
-  @State newSessionSheetView: 'main' | 'group' | 'agent' | 'model' = 'main';
+  @State newSessionSheetView: 'main' | 'group' | 'agent' | 'model' | 'effort' = 'main';
   @State newSessionGroupId: string = V2_DEFAULT_GROUP_ID;
   @State newSessionAgents: HostAgentOption[] = [];
   @State newSessionAgentId: string = '';
   @State newSessionModels: AgentModelOption[] = [];
   @State newSessionModelId: string = '';
   @State newSessionModelLabel: string = '';
+  @State newSessionEfforts: AgentEffortOption[] = [];
+  @State newSessionEffort: string = '';
+  @State newSessionEffortKey: string = 'effort';
   @State newSessionLoadState: 'loading' | 'ready' | 'error' = 'loading';
   @State newSessionError: string = '';
   private newSessionModelExplicitlySelected: boolean = false;
+  private newSessionEffortExplicitlySelected: boolean = false;
+  private newSessionSessionEfforts: AgentEffortOption[] = [];
+  private newSessionSnapshotModelId: string = '';
   private newSessionOptionsRequest: number = 0;
   @State showCreateGroupModal: boolean = false;
   @State newGroupNameInput: string = '';
@@ -281,8 +290,14 @@ struct NativeChatPage {
   @State availableModels: AgentModelOption[] = [];
   @State currentModelId: string = '';
   @State currentModelLabel: string = '默认模型';
+  @State availableEfforts: AgentEffortOption[] = [];
+  @State currentEffort: string = '';
+  @State effortOptionKey: string = 'effort';
+  @State effortDragPreviewIdx: number = -1;
   @State loadingModels: boolean = false;
   @State switchingModel: boolean = false;
+  private sessionDefaultEfforts: AgentEffortOption[] = [];
+  private sessionSnapshotModelId: string = '';
 
   private voiceTouchStartY: number = 0;
 
@@ -1137,6 +1152,11 @@ struct NativeChatPage {
     this.availableModels = [];
     this.currentModelId = '';
     this.currentModelLabel = '默认模型';
+    this.availableEfforts = [];
+    this.currentEffort = '';
+    this.effortOptionKey = 'effort';
+    this.sessionDefaultEfforts = [];
+    this.sessionSnapshotModelId = '';
     this.applySessionParams(enriched);
     V2DrawerStore.getInstance().setLastOpenedSession(enriched);
 
@@ -1901,6 +1921,11 @@ struct NativeChatPage {
     this.availableModels = [];
     this.currentModelId = '';
     this.currentModelLabel = '默认模型';
+    this.availableEfforts = [];
+    this.currentEffort = '';
+    this.effortOptionKey = 'effort';
+    this.sessionDefaultEfforts = [];
+    this.sessionSnapshotModelId = '';
     this.phase = 'loading';
     this.errorMessage = '';
 
@@ -1943,6 +1968,7 @@ struct NativeChatPage {
     this.draftGroupId = targetGroupId.length > 0 ? targetGroupId : V2_DEFAULT_GROUP_ID;
     this.draftAgent = preset?.agentId || this.defaultHostAgentId || 'antigravity';
     this.draftModelExplicitlySelected = preset?.modelExplicitlySelected ?? false;
+    this.draftEffortExplicitlySelected = preset?.effortExplicitlySelected ?? false;
     this.pendingDraftSessionId = '';
     this.pendingDraftSessionHostId = '';
     this.pendingDraftSessionWorktree = '';
@@ -1967,6 +1993,20 @@ struct NativeChatPage {
     this.availableModels = preset?.options.models ?? [];
     this.currentModelId = preset?.options.currentModelId ?? '';
     this.currentModelLabel = preset?.options.currentModelLabel || '默认模型';
+    this.effortOptionKey = preset?.options.effortOptionKey || 'effort';
+    this.sessionDefaultEfforts = preset?.options.efforts ?? [];
+    this.sessionSnapshotModelId = preset?.options.currentModelId ?? '';
+    this.availableEfforts = OrcaNativeService.resolveEffortsForModel(
+      this.currentModelId,
+      this.availableModels,
+      this.sessionDefaultEfforts,
+      this.sessionSnapshotModelId
+    );
+    this.currentEffort = OrcaNativeService.resolveEffectiveEffort(
+      this.availableModels.find((m: AgentModelOption) => m.id === this.currentModelId),
+      this.availableEfforts,
+      preset?.options.currentEffort ?? ''
+    );
     this.syncDraftWorktreeFields();
     if (!preset) {
       this.loadDraftModels();
@@ -2073,7 +2113,13 @@ struct NativeChatPage {
     this.newSessionModels = [];
     this.newSessionModelId = '';
     this.newSessionModelLabel = '';
+    this.newSessionEfforts = [];
+    this.newSessionEffort = '';
+    this.newSessionEffortKey = 'effort';
+    this.newSessionSessionEfforts = [];
+    this.newSessionSnapshotModelId = '';
     this.newSessionModelExplicitlySelected = false;
+    this.newSessionEffortExplicitlySelected = false;
     this.showNewSessionSheet = true;
     this.loadNewSessionOptions();
   }
@@ -2122,6 +2168,25 @@ struct NativeChatPage {
       this.newSessionModelId = chosen?.id ?? options.currentModelId;
       this.newSessionModelLabel = chosen?.label ?? options.currentModelLabel;
       this.newSessionModelExplicitlySelected = chosen !== undefined;
+      this.newSessionEffortKey = options.effortOptionKey || 'effort';
+      this.newSessionSessionEfforts = options.efforts;
+      this.newSessionSnapshotModelId = options.currentModelId;
+      const activeModel = this.newSessionModels.find((m: AgentModelOption) => m.id === this.newSessionModelId);
+      this.newSessionEfforts = OrcaNativeService.resolveEffortsForModel(
+        this.newSessionModelId,
+        this.newSessionModels,
+        this.newSessionSessionEfforts,
+        this.newSessionSnapshotModelId
+      );
+      const preferredEffort = this.newSessionEffortExplicitlySelected ? this.newSessionEffort : options.currentEffort;
+      this.newSessionEffort = OrcaNativeService.resolveEffectiveEffort(
+        activeModel,
+        this.newSessionEfforts,
+        preferredEffort
+      );
+      if (this.newSessionEffortExplicitlySelected && this.newSessionEffort !== preferredEffort) {
+        this.newSessionEffortExplicitlySelected = false;
+      }
       this.newSessionLoadState = 'ready';
     } catch (e) {
       if (this.isCurrentNewSessionRequest(request, hostId, rpc)) {
@@ -2144,6 +2209,9 @@ struct NativeChatPage {
     if (this.newSessionAgentId !== agentId) {
       this.newSessionAgentId = agentId;
       this.newSessionModelExplicitlySelected = false;
+      this.newSessionEffortExplicitlySelected = false;
+      this.newSessionEffort = '';
+      this.newSessionEfforts = [];
       this.loadNewSessionOptions();
     }
   }
@@ -2152,6 +2220,23 @@ struct NativeChatPage {
     this.newSessionModelId = model.id;
     this.newSessionModelLabel = model.label;
     this.newSessionModelExplicitlySelected = true;
+    this.newSessionEfforts = OrcaNativeService.resolveEffortsForModel(
+      model.id,
+      this.newSessionModels,
+      this.newSessionSessionEfforts,
+      this.newSessionSnapshotModelId
+    );
+    const nextEffort = OrcaNativeService.resolveEffectiveEffort(model, this.newSessionEfforts, this.newSessionEffort);
+    if (nextEffort !== this.newSessionEffort) {
+      this.newSessionEffortExplicitlySelected = false;
+    }
+    this.newSessionEffort = nextEffort;
+    this.newSessionSheetView = 'main';
+  }
+
+  private selectNewSessionEffort(effort: AgentEffortOption): void {
+    this.newSessionEffort = effort.value;
+    this.newSessionEffortExplicitlySelected = true;
     this.newSessionSheetView = 'main';
   }
 
@@ -2173,9 +2258,13 @@ struct NativeChatPage {
       options: {
         currentModelId: this.newSessionModelId,
         currentModelLabel: this.newSessionModelLabel,
-        models: this.newSessionModels
+        models: this.newSessionModels,
+        effortOptionKey: this.newSessionEffortKey,
+        currentEffort: this.newSessionEffort,
+        efforts: this.newSessionEfforts
       },
-      modelExplicitlySelected: this.newSessionModelExplicitlySelected
+      modelExplicitlySelected: this.newSessionModelExplicitlySelected,
+      effortExplicitlySelected: this.newSessionEffortExplicitlySelected
     });
   }
 
@@ -2196,10 +2285,16 @@ struct NativeChatPage {
         this.draftAgent = this.defaultHostAgentId;
         this.agentName = this.draftAgent;
         this.draftModelExplicitlySelected = false;
+        this.draftEffortExplicitlySelected = false;
         this.pendingDraftSessionId = '';
         this.availableModels = [];
         this.currentModelId = '';
         this.currentModelLabel = '默认模型';
+        this.availableEfforts = [];
+        this.currentEffort = '';
+        this.effortOptionKey = 'effort';
+        this.sessionDefaultEfforts = [];
+        this.sessionSnapshotModelId = '';
         this.loadDraftModels();
       }
     }
@@ -2312,6 +2407,7 @@ struct NativeChatPage {
     // Preserve draft text & attachments, reset to new host's default group!
     this.draftGroupId = V2_DEFAULT_GROUP_ID;
     this.draftModelExplicitlySelected = false;
+    this.draftEffortExplicitlySelected = false;
     this.taskSheetView = 'main';
     this.selectAndConnectHost(targetHostId, true);
   }
@@ -2332,10 +2428,16 @@ struct NativeChatPage {
         this.draftAgent = agent;
         this.agentName = agent;
         this.draftModelExplicitlySelected = false;
+        this.draftEffortExplicitlySelected = false;
         this.pendingDraftSessionId = '';
         this.availableModels = [];
         this.currentModelId = '';
         this.currentModelLabel = '默认模型';
+        this.availableEfforts = [];
+        this.currentEffort = '';
+        this.effortOptionKey = 'effort';
+        this.sessionDefaultEfforts = [];
+        this.sessionSnapshotModelId = '';
         this.loadDraftModels();
       }
       this.taskSheetView = 'main';
@@ -2354,6 +2456,11 @@ struct NativeChatPage {
       this.availableModels = [];
       this.currentModelId = '';
       this.currentModelLabel = '默认模型';
+      this.availableEfforts = [];
+      this.currentEffort = '';
+      this.effortOptionKey = 'effort';
+      this.sessionDefaultEfforts = [];
+      this.sessionSnapshotModelId = '';
       this.loadSessionModels();
       const displayName = V2WorkspaceHelper.formatAgentDisplayName(agent);
       this.showToast(
@@ -4671,7 +4778,7 @@ struct NativeChatPage {
           this.currentFence = 1;
         }
 
-        // Apply the draft model before sending the first message.
+        // Apply the draft model & reasoning effort before sending the first message.
         if (this.currentModelId.length > 0) {
           const requireModel = this.draftModelExplicitlySelected;
           try {
@@ -4696,6 +4803,47 @@ struct NativeChatPage {
             }
           } catch (e) {
             if (requireModel) {
+              throw e as Error;
+            }
+          }
+        }
+        if (this.currentEffort.trim().length > 0) {
+          const requireEffort = this.draftEffortExplicitlySelected;
+          try {
+            const rpc = this.rpcClient;
+            const effortKey = this.effortOptionKey.trim().length > 0 ? this.effortOptionKey.trim() : 'effort';
+            const effortVal = this.currentEffort.trim();
+            let eRes = await OrcaNativeService.setSessionOption(
+              rpc,
+              draftSessionIdToCommit,
+              effortKey,
+              effortVal,
+              this.currentFence
+            );
+            if (job.generation !== this.chatSendGeneration) {
+              return;
+            }
+            if (!eRes.ok && eRes.fence !== null && eRes.fence !== this.currentFence) {
+              this.currentFence = eRes.fence;
+              eRes = await OrcaNativeService.setSessionOption(
+                rpc,
+                draftSessionIdToCommit,
+                effortKey,
+                effortVal,
+                this.currentFence
+              );
+              if (job.generation !== this.chatSendGeneration) {
+                return;
+              }
+            }
+            if (eRes.fence !== null && eRes.fence > 0) {
+              this.currentFence = eRes.fence;
+            }
+            if (requireEffort && !eRes.ok) {
+              throw new Error(eRes.errorMessage || '桌面端未应用所选思考强度');
+            }
+          } catch (e) {
+            if (requireEffort) {
               throw e as Error;
             }
           }
@@ -4832,6 +4980,8 @@ struct NativeChatPage {
       targetSelection = {
         agent: switchTarget,
         modelId: this.currentModelId.trim().length > 0 ? this.currentModelId.trim() : undefined,
+        effort: this.currentEffort.trim().length > 0 ? this.currentEffort.trim() : undefined,
+        effortOptionKey: this.effortOptionKey.trim().length > 0 ? this.effortOptionKey.trim() : 'effort',
         queueIfActive: this.isWorking
       };
     }
@@ -5220,6 +5370,112 @@ struct NativeChatPage {
     }
   }
 
+  private activeEffortShortLabel(): string {
+    if (this.availableEfforts.length === 0 || this.currentEffort.trim().length === 0) {
+      return '';
+    }
+    const found = this.availableEfforts.find((item: AgentEffortOption) => item.value === this.currentEffort);
+    return OrcaNativeService.formatEffortShortLabel(this.currentEffort, found?.label ?? '');
+  }
+
+  private activeEffortIndex(): number {
+    if (this.availableEfforts.length === 0) {
+      return 0;
+    }
+    if (this.effortDragPreviewIdx >= 0 && this.effortDragPreviewIdx < this.availableEfforts.length) {
+      return this.effortDragPreviewIdx;
+    }
+    const idx = this.availableEfforts.findIndex((item: AgentEffortOption) => item.value === this.currentEffort);
+    return idx >= 0 ? idx : 0;
+  }
+
+  private effortTierForIndex(idx: number): 'normal' | 'high' | 'max' {
+    const count = this.availableEfforts.length;
+    const ratio = count > 1 ? idx / (count - 1) : 1;
+    if (ratio >= 0.9) {
+      return 'max';
+    }
+    if (ratio >= 0.6) {
+      return 'high';
+    }
+    return 'normal';
+  }
+
+  private effortBadgeTextColor(tier: 'normal' | 'high' | 'max'): string {
+    if (this.theme().isDark) {
+      return tier === 'max' ? '#C4B5FD' : '#93C5FD';
+    }
+    if (tier === 'max') {
+      return '#6D28D9';
+    }
+    return tier === 'high' ? '#1D4ED8' : '#0A59F7';
+  }
+
+  private effortBadgeBgColor(tier: 'normal' | 'high' | 'max'): string {
+    if (this.theme().isDark) {
+      if (tier === 'max') {
+        return '#428B5CF6';
+      }
+      return tier === 'high' ? '#3D3B82F6' : '#2E60A5FA';
+    }
+    if (tier === 'max') {
+      return '#247C3AED';
+    }
+    return tier === 'high' ? '#242563EB' : '#1C0A59F7';
+  }
+
+  private effortAccentColor(): string {
+    return this.theme().isDark ? '#7CC4FF' : '#0A59F7';
+  }
+
+  private effortSliderSelectedGradient(): LinearGradient {
+    if (this.theme().isDark) {
+      return new LinearGradient([
+        { color: '#38BDF8', offset: 0 },
+        { color: '#2563EB', offset: 0.58 },
+        { color: '#818CF8', offset: 1 }
+      ]);
+    }
+    return new LinearGradient([
+      { color: '#38BDF8', offset: 0 },
+      { color: '#0A59F7', offset: 0.62 },
+      { color: '#6366F1', offset: 1 }
+    ]);
+  }
+
+  private applySessionOptionsSnapshot(opts: AgentSessionOptionsSnapshot, preserveDraftChoice: boolean): void {
+    this.effortDragPreviewIdx = -1;
+    this.availableModels = opts.models;
+    this.effortOptionKey = opts.effortOptionKey || 'effort';
+    this.sessionDefaultEfforts = opts.efforts;
+    this.sessionSnapshotModelId = opts.currentModelId;
+
+    if (!preserveDraftChoice || this.currentModelId.length === 0) {
+      if (opts.currentModelId.length > 0) {
+        this.currentModelId = opts.currentModelId;
+      }
+      if (opts.currentModelLabel.length > 0) {
+        this.currentModelLabel = opts.currentModelLabel;
+      }
+    }
+
+    const activeModel = this.availableModels.find((m: AgentModelOption) => m.id === this.currentModelId);
+    this.availableEfforts = OrcaNativeService.resolveEffortsForModel(
+      this.currentModelId,
+      this.availableModels,
+      this.sessionDefaultEfforts,
+      this.sessionSnapshotModelId
+    );
+    const preferredEffort = (preserveDraftChoice && this.draftEffortExplicitlySelected && this.currentEffort.length > 0)
+      ? this.currentEffort
+      : opts.currentEffort;
+    this.currentEffort = OrcaNativeService.resolveEffectiveEffort(
+      activeModel,
+      this.availableEfforts,
+      preferredEffort
+    );
+  }
+
   private async loadDraftModels(): Promise<void> {
     if (!this.rpcClient || !this.isDraftSession) {
       return;
@@ -5237,15 +5493,7 @@ struct NativeChatPage {
       if (request !== this.modelOptionsRequest || !this.isDraftSession) {
         return;
       }
-      this.availableModels = opts.models;
-      if (this.currentModelId.length === 0) {
-        if (opts.currentModelId.length > 0) {
-          this.currentModelId = opts.currentModelId;
-        }
-        if (opts.currentModelLabel.length > 0) {
-          this.currentModelLabel = opts.currentModelLabel;
-        }
-      }
+      this.applySessionOptionsSnapshot(opts, true);
     } catch {
       // keep default model label
     } finally {
@@ -5277,13 +5525,7 @@ struct NativeChatPage {
       if (request !== this.modelOptionsRequest) {
         return;
       }
-      this.availableModels = opts.models;
-      if (opts.currentModelId.length > 0) {
-        this.currentModelId = opts.currentModelId;
-      }
-      if (opts.currentModelLabel.length > 0) {
-        this.currentModelLabel = opts.currentModelLabel;
-      }
+      this.applySessionOptionsSnapshot(opts, isPendingAgentSwitch);
     } catch {
       // keep existing model label if host does not expose options
     } finally {
@@ -5298,6 +5540,7 @@ struct NativeChatPage {
       return;
     }
     this.showAttachMenu = false;
+    this.effortDragPreviewIdx = -1;
     this.showModelSheet = true;
     if (this.availableModels.length === 0 && !this.loadingModels) {
       this.loadSessionModels();
@@ -5309,24 +5552,51 @@ struct NativeChatPage {
       return;
     }
     if (this.isDraftSession || this.pendingSwitchAgent.trim().length > 0) {
+      const prevEffort = this.currentEffort;
       this.currentModelId = option.id;
       this.currentModelLabel = option.label;
-      this.showModelSheet = false;
-      this.showToast(`已预选模型：${option.label}`);
+      if (this.isDraftSession) {
+        this.draftModelExplicitlySelected = true;
+      }
+      const nextEfforts = OrcaNativeService.resolveEffortsForModel(
+        option.id,
+        this.availableModels,
+        this.sessionDefaultEfforts,
+        this.sessionSnapshotModelId
+      );
+      const nextEffort = OrcaNativeService.resolveEffectiveEffort(option, nextEfforts, prevEffort);
+      this.availableEfforts = nextEfforts;
+      this.currentEffort = nextEffort;
+      if (nextEffort !== prevEffort && this.isDraftSession) {
+        this.draftEffortExplicitlySelected = false;
+      }
+      if (nextEfforts.length > 0) {
+        const adjusted = prevEffort.length > 0 && nextEffort.length > 0 && prevEffort !== nextEffort
+          ? `（思考强度已调整为 ${OrcaNativeService.formatEffortShortLabel(nextEffort)}）`
+          : '';
+        this.showToast(`已预选模型：${option.label}${adjusted}`);
+      } else {
+        this.showModelSheet = false;
+        this.showToast(`已预选模型：${option.label}`);
+      }
       return;
     }
     if (!this.rpcClient || this.sessionId.length === 0) {
       return;
     }
     if (option.id === this.currentModelId) {
-      this.showModelSheet = false;
+      if (this.availableEfforts.length === 0) {
+        this.showModelSheet = false;
+      }
       return;
     }
     this.switchingModel = true;
+    const prevEffort = this.currentEffort;
+    const targetSessionId = this.sessionId;
     try {
       let res = await OrcaNativeService.setSessionModel(
         this.rpcClient,
-        this.sessionId,
+        targetSessionId,
         option.id,
         this.currentFence
       );
@@ -5334,7 +5604,7 @@ struct NativeChatPage {
         this.currentFence = res.fence;
         res = await OrcaNativeService.setSessionModel(
           this.rpcClient,
-          this.sessionId,
+          targetSessionId,
           option.id,
           this.currentFence
         );
@@ -5346,14 +5616,164 @@ struct NativeChatPage {
         this.showToast(`切换模型失败：${res.errorMessage || '桌面主机拒绝请求'}`);
         return;
       }
+      if (this.sessionId !== targetSessionId) {
+        return;
+      }
       this.currentModelId = option.id;
       this.currentModelLabel = option.label;
-      this.showModelSheet = false;
-      this.showToast(`已切换模型：${option.label}`);
+
+      // Sync authoritative efforts & active effort from desktop host for the newly selected model.
+      let syncedFromHost = false;
+      try {
+        const refreshed = await OrcaNativeService.loadSessionOptions(
+          this.rpcClient,
+          targetSessionId,
+          this.worktreeSelector,
+          this.agentName
+        );
+        if (this.sessionId === targetSessionId) {
+          this.effortOptionKey = refreshed.effortOptionKey || this.effortOptionKey;
+          this.sessionDefaultEfforts = refreshed.efforts;
+          this.sessionSnapshotModelId = refreshed.currentModelId || option.id;
+          if (refreshed.models.length > 0) {
+            this.availableModels = refreshed.models;
+          }
+          const matchedModel = this.availableModels.find((m: AgentModelOption) => m.id === option.id) ?? option;
+          this.availableEfforts = OrcaNativeService.resolveEffortsForModel(
+            option.id,
+            this.availableModels,
+            this.sessionDefaultEfforts,
+            this.sessionSnapshotModelId
+          );
+          this.currentEffort = OrcaNativeService.resolveEffectiveEffort(
+            matchedModel,
+            this.availableEfforts,
+            refreshed.currentEffort
+          );
+          syncedFromHost = true;
+        }
+      } catch {
+        // Fallback to local catalog metadata below
+      }
+      if (!syncedFromHost) {
+        const nextEfforts = OrcaNativeService.resolveEffortsForModel(
+          option.id,
+          this.availableModels,
+          this.sessionDefaultEfforts,
+          this.sessionSnapshotModelId
+        );
+        this.availableEfforts = nextEfforts;
+        this.currentEffort = OrcaNativeService.resolveEffectiveEffort(option, nextEfforts, prevEffort);
+      }
+
+      if (this.availableEfforts.length > 0) {
+        const adjusted = prevEffort.length > 0 && this.currentEffort.length > 0 && prevEffort !== this.currentEffort
+          ? `（思考强度已调整为 ${OrcaNativeService.formatEffortShortLabel(this.currentEffort)}）`
+          : '';
+        this.showToast(`已切换模型：${option.label}${adjusted}`);
+      } else {
+        this.showModelSheet = false;
+        this.showToast(`已切换模型：${option.label}`);
+      }
     } catch (e) {
       this.showToast(`切换模型失败：${(e as Error).message}`);
     } finally {
       this.switchingModel = false;
+    }
+  }
+
+  private async handleSelectEffort(option: AgentEffortOption): Promise<void> {
+    if (this.switchingModel) {
+      return;
+    }
+    const targetIdx = this.availableEfforts.findIndex((item: AgentEffortOption) => item.value === option.value);
+    if (option.value === this.currentEffort) {
+      this.effortDragPreviewIdx = -1;
+      this.showModelSheet = false;
+      return;
+    }
+    const shortLabel = OrcaNativeService.formatEffortShortLabel(option.value, option.label);
+    if (this.isDraftSession || this.pendingSwitchAgent.trim().length > 0) {
+      animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+        this.effortDragPreviewIdx = targetIdx;
+        this.currentEffort = option.value;
+      });
+      if (this.isDraftSession) {
+        this.draftEffortExplicitlySelected = true;
+      }
+      this.showToast(`已预选思考强度：${shortLabel}`);
+      setTimeout(() => {
+        this.effortDragPreviewIdx = -1;
+        this.showModelSheet = false;
+      }, 140);
+      return;
+    }
+    if (!this.rpcClient || this.sessionId.length === 0) {
+      this.effortDragPreviewIdx = -1;
+      return;
+    }
+    // Keep slider & badge smoothly locked at the user's chosen step while RPC is in-flight
+    // so the thumb never snaps back to the old position before the host responds.
+    if (targetIdx >= 0) {
+      animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+        this.effortDragPreviewIdx = targetIdx;
+      });
+    }
+    this.switchingModel = true;
+    const targetSessionId = this.sessionId;
+    const effortKey = this.effortOptionKey.trim().length > 0 ? this.effortOptionKey.trim() : 'effort';
+    let succeeded = false;
+    try {
+      let res = await OrcaNativeService.setSessionOption(
+        this.rpcClient,
+        targetSessionId,
+        effortKey,
+        option.value,
+        this.currentFence
+      );
+      if (this.sessionId !== targetSessionId) {
+        return;
+      }
+      if (!res.ok && res.fence !== null && res.fence > 0 && res.fence !== this.currentFence) {
+        this.currentFence = res.fence;
+        res = await OrcaNativeService.setSessionOption(
+          this.rpcClient,
+          targetSessionId,
+          effortKey,
+          option.value,
+          this.currentFence
+        );
+        if (this.sessionId !== targetSessionId) {
+          return;
+        }
+      }
+      if (res.fence !== null && res.fence > 0) {
+        this.currentFence = res.fence;
+      }
+      if (!res.ok) {
+        this.showToast(`切换思考强度失败：${res.errorMessage || '桌面主机拒绝请求'}`);
+        return;
+      }
+      succeeded = true;
+      this.currentEffort = option.value;
+      this.showToast(`已切换思考强度：${shortLabel}`);
+      setTimeout(() => {
+        if (this.sessionId === targetSessionId) {
+          this.effortDragPreviewIdx = -1;
+          this.showModelSheet = false;
+        }
+      }, 110);
+    } catch (e) {
+      if (this.sessionId === targetSessionId) {
+        this.showToast(`切换思考强度失败：${(e as Error).message}`);
+      }
+    } finally {
+      this.switchingModel = false;
+      if (!succeeded) {
+        animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+          this.effortDragPreviewIdx = -1;
+        });
+      }
     }
   }
 
@@ -8057,6 +8477,7 @@ struct NativeChatPage {
       case 'group': return '选择分组';
       case 'agent': return '选择 Agent';
       case 'model': return '选择模型';
+      case 'effort': return '选择思考强度';
       default: return '新建会话';
     }
   }
@@ -8178,6 +8599,33 @@ struct NativeChatPage {
           .padding({ left: 12, right: 12 })
           .enabled(this.newSessionLoadState === 'ready' && this.newSessionModels.length > 0)
           .onClick(() => { this.newSessionSheetView = 'model'; })
+
+          if (this.newSessionLoadState === 'ready' && this.newSessionEfforts.length > 0) {
+            Divider().color(this.theme().divider).strokeWidth(0.5)
+
+            Row({ space: 9 }) {
+              Text('思考强度')
+                .fontSize(14)
+                .fontColor(this.theme().textPrimary)
+                .layoutWeight(1)
+              Text(OrcaNativeService.formatEffortShortLabel(
+                this.newSessionEffort,
+                this.newSessionEfforts.find((item: AgentEffortOption) => item.value === this.newSessionEffort)?.label ?? ''
+              ))
+                .fontSize(14)
+                .fontColor(this.theme().textSecondary)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 180 })
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(13)
+                .fontColor([this.theme().textMuted])
+            }
+            .width('100%')
+            .height(50)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => { this.newSessionSheetView = 'effort'; })
+          }
         }
         .width('100%')
         .backgroundColor(this.theme().glassCardBg)
@@ -8233,11 +8681,19 @@ struct NativeChatPage {
                 this.buildNewSessionOption(agent.displayName, agent.id === this.newSessionAgentId,
                   () => { this.selectNewSessionAgent(agent.id); }, agent.id)
               }, (agent: HostAgentOption) => agent.id)
-            } else {
+            } else if (this.newSessionSheetView === 'model') {
               ForEach(this.newSessionModels, (model: AgentModelOption) => {
                 this.buildNewSessionOption(model.label, model.id === this.newSessionModelId,
                   () => { this.selectNewSessionModel(model); })
               }, (model: AgentModelOption) => model.id)
+            } else {
+              ForEach(this.newSessionEfforts, (effort: AgentEffortOption) => {
+                this.buildNewSessionOption(
+                  OrcaNativeService.formatEffortShortLabel(effort.value, effort.label),
+                  effort.value === this.newSessionEffort,
+                  () => { this.selectNewSessionEffort(effort); }
+                )
+              }, (effort: AgentEffortOption) => effort.value)
             }
           }
           .width('100%')
@@ -9132,26 +9588,19 @@ struct NativeChatPage {
 
   @Builder
   private buildModelSheetContent() {
-    Column({ space: 12 }) {
-      Row({ space: 10 }) {
-        Column({ space: 2 }) {
-          Text('选择模型')
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.theme().textPrimary)
-          Text(`${this.agentName.length > 0 ? this.agentName : 'Agent'} · 当前使用 ${this.currentModelLabel}`)
-            .fontSize(12)
-            .fontColor(this.theme().textMuted)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
-
-        this.buildV2CloseCircleButton(() => {
-          this.showModelSheet = false;
-        }, !this.switchingModel)
+    Column({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text('模型')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.theme().textPrimary)
+        Text(`${this.agentName.length > 0 ? this.agentName : 'Agent'} · 当前使用 ${this.currentModelLabel}${this.activeEffortShortLabel().length > 0 ? ` · 思考 ${this.activeEffortShortLabel()}` : ''}`)
+          .fontSize(12)
+          .fontColor(this.theme().textMuted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
+      .alignItems(HorizontalAlign.Start)
       .width('100%')
 
       if (this.loadingModels) {
@@ -9188,9 +9637,113 @@ struct NativeChatPage {
         .padding({ top: 16, bottom: 16 })
         .alignItems(HorizontalAlign.Center)
       } else {
+        if (this.availableEfforts.length > 0) {
+          Column({ space: 5 }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.bolt'))
+                .fontSize(13)
+                .fontColor([this.effortAccentColor()])
+              Text('思考强度')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.theme().textSecondary)
+              Blank()
+              Text(
+                this.switchingModel
+                  ? '切换中…'
+                  : OrcaNativeService.formatEffortShortLabel(
+                    this.availableEfforts[this.activeEffortIndex()]?.value ?? this.currentEffort,
+                    this.availableEfforts[this.activeEffortIndex()]?.label ?? ''
+                  )
+              )
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.effortBadgeTextColor(this.effortTierForIndex(this.activeEffortIndex())))
+                .backgroundColor(this.effortBadgeBgColor(this.effortTierForIndex(this.activeEffortIndex())))
+                .borderRadius(9)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.availableEfforts.length > 1) {
+              Slider({
+                value: this.activeEffortIndex(),
+                min: 0,
+                max: this.availableEfforts.length - 1,
+                step: 1,
+                style: SliderStyle.InSet
+              })
+                .width('100%')
+                .height(24)
+                .trackThickness(20)
+                .blockColor('#FFFFFF')
+                .blockSize({ width: 16, height: 16 })
+                .trackColor(this.theme().isDark ? '#1AFFFFFF' : '#140F172A')
+                .selectedColor(this.effortSliderSelectedGradient())
+                .showSteps(true)
+                .stepSize(3.5)
+                .stepColor(this.theme().isDark ? '#59FFFFFF' : '#3D0F172A')
+                .enableHapticFeedback(true)
+                .sliderInteractionMode(SliderInteraction.SLIDE_AND_CLICK)
+                .enabled(!this.switchingModel)
+                .opacity(this.switchingModel ? 0.55 : 1)
+                .onChange((value: number, mode: SliderChangeMode) => {
+                  if (this.switchingModel || this.availableEfforts.length === 0) {
+                    return;
+                  }
+                  const idx = Math.max(0, Math.min(this.availableEfforts.length - 1, Math.round(value)));
+                  if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+                    if (this.effortDragPreviewIdx !== idx) {
+                      this.effortDragPreviewIdx = idx;
+                    }
+                  } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                    const chosen = this.availableEfforts[idx];
+                    if (chosen) {
+                      this.effortDragPreviewIdx = idx;
+                      this.handleSelectEffort(chosen);
+                    } else {
+                      this.effortDragPreviewIdx = -1;
+                    }
+                  }
+                })
+            }
+
+            Row({ space: 0 }) {
+              ForEach(this.availableEfforts, (effort: AgentEffortOption, idx: number) => {
+                Text(OrcaNativeService.formatEffortShortLabel(effort.value, effort.label))
+                  .layoutWeight(1)
+                  .fontSize(11)
+                  .lineHeight(15)
+                  .fontWeight(idx === this.activeEffortIndex() ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(idx === this.activeEffortIndex() ? this.effortAccentColor() : this.theme().textMuted)
+                  .animation({ duration: 150, curve: Curve.EaseOut })
+                  .textAlign(
+                    idx === 0
+                      ? TextAlign.Start
+                      : (idx === this.availableEfforts.length - 1 ? TextAlign.End : TextAlign.Center)
+                  )
+                  .maxLines(1)
+                  .enabled(!this.switchingModel)
+                  .onClick(() => {
+                    this.handleSelectEffort(effort);
+                  })
+              }, (effort: AgentEffortOption) => `eff_${effort.value}_${this.colorScheme}`)
+            }
+            .width('100%')
+            .padding({ left: 6, right: 6 })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 9, bottom: 8 })
+          .borderRadius(16)
+          .backgroundColor(this.theme().glassCardBg)
+          .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
+          .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
+        }
+
         Scroll() {
           Column() {
-            ForEach(this.availableModels, (opt: AgentModelOption) => {
+            ForEach(this.availableModels, (opt: AgentModelOption, idx: number) => {
               Row({ space: 12 }) {
                 Text(opt.label)
                   .fontSize(15)
@@ -9201,22 +9754,28 @@ struct NativeChatPage {
                 if (opt.id === this.currentModelId) {
                   Text('✓')
                     .fontSize(15)
-                    .fontColor(this.theme().textPrimary)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.effortAccentColor())
                 }
               }
               .width('100%')
               .constraintSize({ minHeight: 48 })
               .padding({ left: 6, right: 6, top: 10, bottom: 10 })
+              .border({
+                width: { bottom: idx < this.availableModels.length - 1 ? 0.5 : 0 },
+                color: this.theme().divider
+              })
               .accessibilityText(opt.id === this.currentModelId ? `${opt.label}，当前使用` : opt.label)
               .enabled(!this.switchingModel)
               .onClick(() => {
+                this.effortDragPreviewIdx = -1;
                 this.handleSelectModel(opt);
               })
-            }, (opt: AgentModelOption) => `${opt.id}_${opt.id === this.currentModelId ? '1' : '0'}_${this.colorScheme}`)
+            }, (opt: AgentModelOption, idx: number) => `${opt.id}_${idx}_${opt.id === this.currentModelId ? '1' : '0'}_${this.colorScheme}`)
           }
           .width('100%')
         }
-        .constraintSize({ maxHeight: 340 })
+        .constraintSize({ maxHeight: this.availableEfforts.length > 0 ? 330 : 350 })
         .scrollBar(BarState.Off)
         .width('100%')
       }
@@ -10550,7 +11109,14 @@ struct NativeChatPage {
                     .fontColor(this.theme().textPrimary)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: 168 })
+                    .constraintSize({ maxWidth: this.activeEffortShortLabel().length > 0 ? 118 : 168 })
+                  if (!this.switchingModel && this.activeEffortShortLabel().length > 0) {
+                    Text(`· ${this.activeEffortShortLabel()}`)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.theme().textMuted)
+                      .maxLines(1)
+                  }
                   SymbolGlyph($r('sys.symbol.chevron_down'))
                     .fontSize(13)
                     .fontColor([this.theme().textMuted])

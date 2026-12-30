@@ -12,7 +12,7 @@ const groups = {
   notification: ['通知跳转', ['后台点开通知', 'review=notification#chat/mac/terminal'], ['冷启动定位', 'review=notification&delivery=cold#chat/mac/terminal'], ['连接失败与重试', 'review=notification&delivery=offline#chat/mac/terminal']],
   chat: ['对话详情', ['会话内容', '#chat/mac/codex'], ['执行中', '#chat/mac/running'], ['文件预览', '#preview/mac/codex/readme']],
   files: ['文档预览与保存', ['Excel 预览', 'fileDownload=demo#preview/mac/codex/workbook'], ['PDF 预览', 'fileDownload=demo#preview/mac/codex/reportPdf'], ['Word 预览', 'fileDownload=demo#preview/mac/codex/reportDocx']],
-  models: ['选择模型', ['DSH 模型', 'start=models&modelReview=dsh#chat/mac/codex'], ['Codex 模型', 'start=models&modelReview=codex#chat/mac/codex'], ['切换失败', 'start=models&modelReview=dsh&scenario=model-error#chat/mac/codex']],
+  models: ['模型与思考', ['支持思考强度', 'start=models&modelReview=codex#chat/mac/codex'], ['不支持思考（隐藏）', 'start=models&modelReview=dsh#chat/mac/codex'], ['新建会话选思考', 'start=create&newModel=deepseek-v4-pro#chat/mac/codex']],
   pair: ['扫码配对', ['有历史会话', 'scenario=empty#pair'], ['没有历史会话', 'scenario=no-sessions#pair'], ['配对失败', 'scenario=empty&pairing=error#pair']],
   connect: ['连接状态', ['首次使用', 'scenario=empty'], ['手动配对', 'start=manual#pair'], ['主机离线', 'scenario=offline']],
   usage: ['用量统计', ['账号用量', '#usage'], ['暂无账号', 'usage=empty#usage'], ['读取失败', 'usage=error#usage']]

@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**已审核 · 模型与思考强度选择**　[三屏对照](index.html?view=models) · [支持思考强度](horca.html?theme=light&start=models&modelReview=codex#chat/mac/codex) · [新建会话选思考](horca.html?theme=light&start=create&newModel=deepseek-v4-pro#chat/mac/codex) · [审核步骤](#模型与思考强度选择)
+
 **已审核 · 代码预览默认横滚**　[三屏对照](index.html?view=code-preview) · [默认横滚（浅色）](horca.html?theme=light#preview/mac/codex/code) · [默认横滚（深色）](horca.html?theme=dark#preview/mac/codex/code) · [审核步骤](#代码预览默认横滚)
 
 **已审核 · 网络代理（1.0.2，含收尾关闭保留配置与读取保护）**　[收尾三屏对照](index.html?view=proxy-release) · [完整代理三屏](index.html?view=proxy) · [审核步骤](#网络代理)
@@ -25,6 +27,25 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 模型与思考强度选择
+
+打开[模型与思考三屏对照](index.html?view=models)（顶部可切换浅色/深色），对照支持思考强度的模型弹层、不支持思考强度的极简弹层与新建会话预选思考强度三种形态。
+
+| 状态 | 审核入口与步骤 |
+| --- | --- |
+| 支持思考强度（正常态） | 打开[Codex 模型（浅色）](horca.html?theme=light&start=models&modelReview=codex#chat/mac/codex)（或[深色](horca.html?theme=dark&start=models&modelReview=codex#chat/mac/codex)），核对标题统一为「模型」、无右上角取消/关闭按钮；顶部为紧凑的鸿蒙风玻璃卡片包裹的 **`20vp InSet` 内嵌胶囊渐变进度条**（天青 → 鸿蒙蓝 → 靛蓝流体渐变、白色内嵌圆珠、轨内微刻度点、右侧紧凑档位微光徽章，无多余提示文案），下方英文档位刻度（`Low / Medium / High / XHigh`，优先透传桌面端原始标签）铺满整行，整体高度克制不挤占模型列表；模型列表每行之间有清晰分割线。拖动进度条或点下方刻度均实时响应（真机触发鸿蒙线性马达刻度震感），松手/点击后立即生效并自动收起弹层；切支持思考的模型留在弹层内刷新刻度，切不支持思考的模型直接收起并隐藏强度后缀。 |
+| 不支持思考强度（自动隐藏） | 打开[DSH 模型列表](horca.html?theme=light&start=models&modelReview=dsh#chat/mac/codex)，核对标题为「模型」，不显示思考强度区域，点选模型后直接关闭弹层。 |
+| 新建会话联动 | 打开[新建会话（预选思考模型）](horca.html?theme=light&start=create&newModel=deepseek-v4-pro#chat/mac/codex)，核对「模型」下方出现「思考强度」一行；点入可选择 `Low / Medium / High` 并返回显示所选档位；切换模型为不支持思考的 `DeepSeek-V4.1-Flash`，核对「思考强度」行自动隐藏；选回 `DeepSeek-V4-Pro` 并点「开始会话」，核对进入草稿页底部胶囊保留所选模型与思考强度。 |
+| 加载中 | 打开[加载中](horca.html?start=models&modelReview=codex&scenario=model-loading#chat/mac/codex)，核对加载期间隐藏思考强度区，读完后自动展示思考强度与模型列表。 |
+| 空列表 | 打开[空列表](horca.html?start=models&modelReview=codex&scenario=model-empty#chat/mac/codex)，核对提示使用桌面端默认配置且不显示思考强度区。 |
+| 切换失败（模型 / 思考强度） | 分别打开[切换模型失败](horca.html?start=models&modelReview=codex&scenario=model-error#chat/mac/codex)与[切换思考强度失败](horca.html?start=models&modelReview=codex&scenario=effort-error#chat/mac/codex)，点选其他模型或强度档位，核对弹出失败提示、保留原选中态且弹层保持打开以便重试。 |
+
+### ArkTS 交付验证
+
+- 需求方已确认[模型与思考三屏原型](index.html?view=models)（统一标题「模型」、去掉右上角取消/关闭按钮、紧凑鸿蒙风 `20vp InSet` 内嵌胶囊渐变进度条 + 原生线性马达刻度震动、模型列表细分割线、选支持思考的模型留弹层、选定思考强度后自动收起、新建会话联动）。
+- 已更新 [OrcaModels.ets](../entry/src/main/ets/services/OrcaModels.ets)、[OrcaNativeService.ets](../entry/src/main/ets/services/OrcaNativeService.ets) 和 [NativeChatPage.ets](../entry/src/main/ets/pages/NativeChatPage.ets)：解析 `agentSession.options` / `agentSession.modelCatalog` 的思考强度配置与选项键，提供通用 `setSessionOption` 下发，打通已有会话实时切换（切模型后自动回刷服务端权威档位）、草稿首条消息预选应用、切 Agent 透传以及新建会话「思考强度」行。
+- DevEco Studio（HarmonyOS SDK 26.0.1）编译并签名打包通过（`entry-default-signed.hap`，零错误），并已通过 `hdc` 安装至真机 `VYG-AL00`（`62T0225B18049052`）完成实机交互与视觉验收。
 
 ## 代码预览默认横滚
 

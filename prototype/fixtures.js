@@ -282,16 +282,16 @@ const terminalActions = {
 const demoModelsByAgent = {
   dsh: [
     { id: 'deepseek-v4.1-flash', label: 'DeepSeek-V4.1-Flash', detail: '高速推理与代码编辑', badge: '默认' },
-    { id: 'deepseek-v4-pro', label: 'DeepSeek-V4-Pro', detail: '深度规划与复杂调试' },
+    { id: 'deepseek-v4-pro', label: 'DeepSeek-V4-Pro', detail: '深度规划与复杂调试', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
     { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash', detail: '轻量快速补全与日常开发' }
   ],
   qwen: [
     { id: 'qwen3-coder-plus', label: 'Qwen3 Coder Plus', detail: '高精度代码生成与命令行工具调用', badge: '默认' },
-    { id: 'qwen3-max', label: 'Qwen3 Max', detail: '长上下文分析与架构设计' }
+    { id: 'qwen3-max', label: 'Qwen3 Max', detail: '长上下文分析与架构设计', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }
   ],
   kimi: [
     { id: 'kimi-k2', label: 'Kimi K2', detail: '多步骤任务与日常开发协作', badge: '默认' },
-    { id: 'kimi-k2-thinking', label: 'Kimi K2 Thinking', detail: '复杂排错与深度推理' }
+    { id: 'kimi-k2-thinking', label: 'Kimi K2 Thinking', detail: '复杂排错与深度推理', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }
   ]
 };
 
@@ -308,13 +308,14 @@ const demoModelPickerReview = {
   },
   codex: {
     agentTitle: 'Codex',
-    currentModelId: 'gpt-6.1-sol',
+    currentModelId: 'gpt-6.3-astra',
     models: [
-      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
-      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' },
-      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
-      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
-      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' }
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+      { id: 'gpt-6.2-astra', label: 'GPT-6.2-Astra', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gpt-6.1-sol', label: 'GPT-6.1-Sol', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      { id: 'gpt-6.1-fast', label: 'GPT-6.1-Fast' }
     ]
   }
 };
