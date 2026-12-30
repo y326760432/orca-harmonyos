@@ -37,6 +37,7 @@ import {
 import { ChatActivityGrouper } from '../services/ChatActivityGrouper';
 import { FilePreviewService, ParsedFileLink } from '../services/FilePreviewService';
 import { DocumentTransferService } from '../services/DocumentTransferService';
+import { VideoDownloadToken, VideoTransferService } from '../services/VideoTransferService';
 import { LocalNotificationService } from '../services/LocalNotificationService';
 import {
   AgentSendReceipt, AgentStatusUpdate, AgentTargetSelection, createClientOperationId, OrcaNativeService, SendAgentResult
@@ -51,6 +52,7 @@ import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
 import { DocumentFileActions } from '../components/DocumentFileActions';
 import { DocumentFileCard } from '../components/DocumentFileCard';
+import { VideoFileActions } from '../components/VideoFileActions';
 import { V2AddProjectSheet } from '../components/V2AddProjectSheet';
 import { V2HiddenItemsSheet } from '../components/V2HiddenItemsSheet';
 import { V2BotReviewCards } from '../components/V2BotReviewCards';
@@ -272,6 +274,8 @@ struct NativeChatPage {
   @State savingLightboxImage: boolean = false;
   @State showDocumentActions: boolean = false;
   @State documentActionTarget: ParsedFileLink | null = null;
+  @State savingChatVideoGallery: boolean = false;
+  @State savingChatVideoLocal: boolean = false;
   private savingChatDocument: boolean = false;
   private lightboxLongPressOpenedAt: number = 0;
   @State lightboxScale: number = 1;
@@ -5971,7 +5975,7 @@ struct NativeChatPage {
       this.openImageViewer(url, '', label || parsed.displayTitle);
       return;
     }
-    if (!parsed.supported && !DocumentTransferService.isDocumentLink(parsed)) {
+    if (!parsed.supported && !DocumentTransferService.isDocumentLink(parsed) && !VideoTransferService.isVideoLink(parsed)) {
       this.showToast('暂不支持预览该类型链接');
       return;
     }
@@ -6012,9 +6016,14 @@ struct NativeChatPage {
       label,
       tableMarkdown
     };
-    const destination = tableMarkdown === undefined &&
-      DocumentTransferService.isDocumentLink(FilePreviewService.parseLink(url, label, this.worktreePath))
-      ? 'pages/DocumentPreviewPage' : 'pages/FilePreviewPage';
+    const parsedTarget = tableMarkdown === undefined
+      ? FilePreviewService.parseLink(url, label, this.worktreePath)
+      : null;
+    const destination = parsedTarget !== null && VideoTransferService.isVideoLink(parsedTarget)
+      ? 'pages/VideoPreviewPage'
+      : (parsedTarget !== null && DocumentTransferService.isDocumentLink(parsedTarget)
+        ? 'pages/DocumentPreviewPage'
+        : 'pages/FilePreviewPage');
     router.pushUrl({
       url: destination,
       params: routeParams
@@ -6024,13 +6033,67 @@ struct NativeChatPage {
   }
 
   private openDocumentActions(url: string, label: string): void {
-    if (this.savingChatDocument) {
+    if (this.savingChatDocument || this.savingChatVideoGallery || this.savingChatVideoLocal) {
       return;
     }
     const parsed = FilePreviewService.parseLink(url, label, this.worktreePath);
-    if (DocumentTransferService.isDocumentLink(parsed)) {
+    if (DocumentTransferService.isDocumentLink(parsed) || VideoTransferService.isVideoLink(parsed)) {
       this.documentActionTarget = parsed;
       this.showDocumentActions = true;
+    }
+  }
+
+  private async saveChatVideo(toGallery: boolean): Promise<void> {
+    const target = this.documentActionTarget;
+    const rpc = this.rpcClient;
+    if (!target || this.savingChatVideoGallery || this.savingChatVideoLocal) {
+      return;
+    }
+    if (!rpc || rpc.getSnapshot().state !== 'connected') {
+      this.showDocumentActions = false;
+      this.showToast('连接桌面主机后可保存视频');
+      return;
+    }
+    const hostId = this.hostId;
+    const sessionId = this.sessionId;
+    if (toGallery) {
+      this.savingChatVideoGallery = true;
+    } else {
+      this.showDocumentActions = false;
+      this.savingChatVideoLocal = true;
+    }
+    try {
+      this.showToast('正在读取原视频…');
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const token: VideoDownloadToken = { cancelled: false };
+      const file = await VideoTransferService.download(
+        context,
+        rpc,
+        target,
+        this.worktreeSelector,
+        this.worktreePath,
+        token
+      );
+      if (hostId !== this.hostId || sessionId !== this.sessionId) {
+        return;
+      }
+      if (toGallery) {
+        await VideoTransferService.saveToGallery(context, file);
+        this.showDocumentActions = false;
+        this.showToast('已保存到相册');
+      } else if (await VideoTransferService.saveToLocalFile(context, file)) {
+        this.showToast('已保存到手机');
+      }
+    } catch (error) {
+      const msg = (error as Error).message || '请重试';
+      if (toGallery && /permission|auth|401|201/i.test(msg)) {
+        this.showToast('视频已缓存，请再次点击保存到相册');
+      } else {
+        this.showToast(`保存失败：${msg}`);
+      }
+    } finally {
+      this.savingChatVideoGallery = false;
+      this.savingChatVideoLocal = false;
     }
   }
 
@@ -6064,12 +6127,26 @@ struct NativeChatPage {
 
   @Builder
   private buildChatDocumentActions() {
-    DocumentFileActions({
-      fileName: this.documentActionTarget?.displayTitle || '',
-      format: this.documentActionTarget ? DocumentTransferService.formatName(this.documentActionTarget.extension) : '',
-      onSave: () => { this.saveChatDocument(); },
-      onClose: () => { this.showDocumentActions = false; }
-    })
+    if (this.documentActionTarget && VideoTransferService.isVideoLink(this.documentActionTarget)) {
+      VideoFileActions({
+        fileName: this.documentActionTarget.displayTitle || '',
+        format: VideoTransferService.formatName(this.documentActionTarget.extension),
+        allowSystemPreview: false,
+        savingGallery: this.savingChatVideoGallery,
+        savingLocal: this.savingChatVideoLocal,
+        onSaveGallery: () => { this.saveChatVideo(true); },
+        onSaveGalleryDenied: () => { this.showToast('保存失败：未获得相册临时授权，请重试'); },
+        onSaveLocal: () => { this.saveChatVideo(false); },
+        onClose: () => { this.showDocumentActions = false; }
+      })
+    } else {
+      DocumentFileActions({
+        fileName: this.documentActionTarget?.displayTitle || '',
+        format: this.documentActionTarget ? DocumentTransferService.formatName(this.documentActionTarget.extension) : '',
+        onSave: () => { this.saveChatDocument(); },
+        onClose: () => { this.showDocumentActions = false; }
+      })
+    }
   }
 
   private formatMsgTime(ts: number): string {
@@ -6218,12 +6295,15 @@ struct NativeChatPage {
   private buildFileChips(files: ChatAttachmentChip[], onDarkBlue: boolean) {
     Column({ space: 6 }) {
       ForEach(files, (chip: ChatAttachmentChip, idx: number) => {
-        if (!onDarkBlue && DocumentTransferService.isDocumentLink(
-          FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath))) {
+        if (!onDarkBlue && (
+          DocumentTransferService.isDocumentLink(FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath)) ||
+          VideoTransferService.isVideoLink(FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath))
+        )) {
           DocumentFileCard({
             fileName: chip.name || FilePreviewService.extractBasename(chip.path),
-            format: DocumentTransferService.formatName(
-              FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath).extension),
+            format: VideoTransferService.isVideoLink(FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath))
+              ? VideoTransferService.formatName(FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath).extension)
+              : DocumentTransferService.formatName(FilePreviewService.parseLink(chip.path, chip.name, this.worktreePath).extension),
             detail: chip.byteLength > 0 ? formatFileSize(chip.byteLength) : '',
             onOpen: () => this.openFilePreview(chip.path, chip.name),
             onActions: () => this.openDocumentActions(chip.path, chip.name)

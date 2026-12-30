@@ -11,6 +11,7 @@
     "pages/AgentUsagePage",
     "pages/FilePreviewPage",
     "pages/DocumentPreviewPage",
+    "pages/VideoPreviewPage",
     "pages/BotItemPage"
   ]
 }

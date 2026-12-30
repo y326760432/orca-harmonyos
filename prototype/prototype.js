@@ -77,6 +77,39 @@ const initialDocumentPhase = ['loading', 'error', 'missing', 'empty', 'unsupport
 const workbookSheets = { summary: '销售汇总', detail: '销售明细' };
 const documentPreviewIds = ['workbook', 'reportPdf', 'reportDocx'];
 let documentView = { phase: initialDocumentPhase, sheet: 'summary', offsets: {} };
+const videoReviewScenario = params.get('videoReview');
+const videoPreviewIds = ['videoMain', 'videoChapter1', 'videoEmpty', 'videoUnsupported'];
+const videoPlaybackRates = [0.75, 1, 1.25, 1.5, 2];
+const videoCachedIds = new Set();
+let videoDownloadTimer = 0;
+let videoPlaybackTimer = 0;
+function initialVideoPhaseFor(fileId) {
+  const file = demoFiles[fileId];
+  if (videoReviewScenario === 'loading') return 'loading';
+  if (videoReviewScenario === 'missing') return 'missing';
+  if (videoReviewScenario === 'error') return 'error';
+  if (videoReviewScenario === 'empty' || file?.empty) return 'empty';
+  if (videoReviewScenario === 'unsupported' || file?.unsupported) return 'unsupported';
+  return 'ready';
+}
+function defaultVideoState(fileId = 'videoMain') {
+  const phase = initialVideoPhaseFor(fileId);
+  return {
+    fileId,
+    phase,
+    progress: phase === 'loading' ? 42 : (phase === 'ready' || phase === 'unsupported' ? 100 : 0),
+    playing: phase === 'ready',
+    currentTime: phase === 'ready' ? 14 : 0,
+    muted: Boolean(demoFiles[fileId]?.silent),
+    rate: 1,
+    landscape: params.get('videoLandscape') === '1',
+    chromeVisible: true,
+    savingGallery: false,
+    saveGalleryFailedOnce: false,
+    saveFileFailedOnce: false
+  };
+}
+let videoView = defaultVideoState('videoMain');
 const initialSvgState = ['loading', 'error', 'empty'].includes(params.get('svg')) ? params.get('svg') : 'ready';
 const inlineSvgStates = { visual: initialSvgState, svg: initialSvgState };
 let route = routeFromLocation();
@@ -197,10 +230,14 @@ function rememberView() {
 }
 
 function prepareRoute(next) {
+  stopVideoTimers();
   if (next.page === 'pair' && route.page !== 'pair') pair = newPair();
   if (next.page === 'preview' && routePath(next) !== routePath()) {
     previewState = defaultPreviewState();
     documentView = { phase: initialDocumentPhase, sheet: 'summary', offsets: {} };
+    if (videoPreviewIds.includes(next.fileId)) {
+      videoView = defaultVideoState(next.fileId);
+    }
   }
   if (next.page === 'settings' && route.page !== 'settings') notificationHint = '';
   route = next;
@@ -931,6 +968,15 @@ function renderConversation(chat, terminal) {
       ${assistant('<p>已修复通知漏读会话 ID 的问题。还需要确认找不到目标会话时的处理方式。</p>', '22:24')}`;
   } else if (route.sessionId === 'markdown-table') {
     initial = assistant(markdownTableReview(), '08:15');
+  } else if (route.sessionId === 'codex' && videoReviewScenario) {
+    initial = `${userMessage({ text: '把《5分钟读懂美元指数》横屏 16:9 成片和第 1 章发给我预览。', time: '22:11' })}
+      ${assistant(`<p>已按 <strong>16:9 横屏（<code>1920 × 1080</code>）</strong>重新构图并渲染完成静音完整成片与分章视频。</p>
+      <p><strong>横屏 16:9 交付物</strong>（<code>/Users/yegenchang/Movies/Orca/美元指数/五分钟成片_横屏16比9版/</code>）</p>
+      <ul>
+        <li><strong>主成片</strong>：${linkToFile('videoMain', '美元指数_5分钟科普_横屏16比9_v01.mp4')}（<code>1920×1080</code> / <code>30fps</code> / <code>300s</code> / <code>30 MB</code>）</li>
+        <li><strong>第 1 章</strong>：${linkToFile('videoChapter1', '第1章_开场与定义_00-43_横屏_v01.mp4')}（<code>43.0s</code> / <code>4.5 MB</code>）</li>
+      </ul>
+      <div class="document-list">${videoCard('videoMain')}</div>`, '22:13')}`;
   } else if (route.sessionId === 'codex' && fileDownloadScenario) {
     initial = `${userMessage({ text: '把销售明细、报告和说明文件发给我。', time: '09:40' })}
       ${assistant(`<div class="document-list">${documentPreviewIds.map(documentCard).join('')}</div>
@@ -1766,6 +1812,290 @@ function downloadOriginal(fileId) {
   </section>`);
 }
 
+function formatVideoTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const mm = String(Math.floor(s / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+function stopVideoTimers() {
+  if (videoDownloadTimer) {
+    clearInterval(videoDownloadTimer);
+    videoDownloadTimer = 0;
+  }
+  if (videoPlaybackTimer) {
+    clearInterval(videoPlaybackTimer);
+    videoPlaybackTimer = 0;
+  }
+}
+
+function syncVideoDom() {
+  const rootEl = app.querySelector('.video-preview-page');
+  if (!rootEl) return;
+  const file = demoFiles[videoView.fileId];
+  if (!file || file.kind !== 'video') return;
+  const dur = Math.max(1, file.durationSec || 1);
+  const pct = Math.max(0, Math.min(100, (videoView.currentTime / dur) * 100));
+  const timeEl = rootEl.querySelector('[data-video-time]');
+  if (timeEl) timeEl.textContent = `${formatVideoTime(videoView.currentTime)} / ${formatVideoTime(file.durationSec)}`;
+  const seekEl = rootEl.querySelector('[data-video-seek]');
+  if (seekEl) {
+    seekEl.value = String(Math.floor(videoView.currentTime));
+    seekEl.style.setProperty('--seek-pct', `${pct}%`);
+  }
+  const barFill = rootEl.querySelector('.video-chart-bar-live');
+  if (barFill) {
+    const wave = 46 + Math.sin(videoView.currentTime * 0.65) * 24;
+    barFill.style.width = `${wave.toFixed(1)}%`;
+  }
+  const sceneIdxEl = rootEl.querySelector('[data-video-scene]');
+  if (sceneIdxEl) {
+    const chapters = ['第 1 章 · 什么是美元指数 (DXY)', '第 2 章 · 六币篮子与权重计算', '第 3 章 · 三大驱动与预期差', '第 4 章 · 账单影响与两大误区', '第 5 章 · 三问读新闻与收尾'];
+    const idx = Math.min(chapters.length - 1, Math.floor((videoView.currentTime / dur) * chapters.length));
+    sceneIdxEl.textContent = chapters[idx];
+  }
+  const tcEl = rootEl.querySelector('[data-video-tc]');
+  if (tcEl) tcEl.textContent = `TC ${formatVideoTime(videoView.currentTime)} · ${videoView.rate}x`;
+}
+
+function ensureVideoPlaybackLoop() {
+  if (videoPlaybackTimer) return;
+  videoPlaybackTimer = setInterval(() => {
+    if (route.page !== 'preview' || !videoPreviewIds.includes(route.fileId)) {
+      stopVideoTimers();
+      return;
+    }
+    const file = demoFiles[videoView.fileId];
+    if (!file || videoView.phase !== 'ready' || !videoView.playing) return;
+    const next = videoView.currentTime + 0.25 * videoView.rate;
+    if (next >= file.durationSec) {
+      videoView.currentTime = file.durationSec;
+      videoView.playing = false;
+      videoView.chromeVisible = true;
+      stopVideoTimers();
+      render();
+      return;
+    }
+    videoView.currentTime = next;
+    syncVideoDom();
+  }, 250);
+}
+
+function startVideoDownload(fileId, recoverFromError = false) {
+  stopVideoTimers();
+  const target = route;
+  const file = demoFiles[fileId];
+  if (!file) return;
+  if (videoCachedIds.has(fileId) && !recoverFromError && videoReviewScenario === 'demo') {
+    videoView = { ...defaultVideoState(fileId), phase: 'ready', progress: 100, playing: true };
+    render();
+    ensureVideoPlaybackLoop();
+    return;
+  }
+  videoView = {
+    ...defaultVideoState(fileId),
+    phase: 'loading',
+    progress: 12,
+    playing: false,
+    currentTime: 0
+  };
+  render();
+  videoDownloadTimer = setInterval(() => {
+    if (route !== target) {
+      stopVideoTimers();
+      return;
+    }
+    videoView.progress = Math.min(100, videoView.progress + 22);
+    if (videoView.progress >= 100) {
+      stopVideoTimers();
+      if (!recoverFromError && videoReviewScenario === 'missing') {
+        videoView.phase = 'missing';
+      } else if (file.empty || videoReviewScenario === 'empty') {
+        videoView.phase = 'empty';
+      } else if (file.unsupported || videoReviewScenario === 'unsupported') {
+        videoCachedIds.add(fileId);
+        videoView.phase = 'unsupported';
+      } else {
+        videoCachedIds.add(fileId);
+        videoView.phase = 'ready';
+        videoView.playing = true;
+        ensureVideoPlaybackLoop();
+      }
+      render();
+    } else {
+      const fill = app.querySelector('.video-loading-fill');
+      const meta = app.querySelector('[data-video-loading-meta]');
+      if (fill) fill.style.width = `${videoView.progress}%`;
+      if (meta) {
+        const loaded = ((file.totalMb || 0) * videoView.progress / 100).toFixed(1);
+        meta.textContent = `${loaded} MB / ${(file.totalMb || 0).toFixed(1)} MB · ${videoView.progress}%`;
+      }
+    }
+  }, 180);
+}
+
+function videoIdentity(file) {
+  const details = [file.label || 'MP4', file.size, file.durationSec ? formatVideoTime(file.durationSec) : ''].filter(Boolean).join(' · ');
+  return `<span class="document-format-icon video" aria-hidden="true">
+    <span class="document-format-mark">▶</span></span>
+    <span class="grow"><strong class="ellipsis">${escapeHtml(file.name)}</strong><small>${escapeHtml(details)}</small></span>`;
+}
+
+function videoCard(fileId) {
+  const file = demoFiles[fileId];
+  return `<div class="workbook-file">
+    <a href="#preview/${route.hostId}/${route.sessionId}/${fileId}" data-action="open-file" ${valueAttribute(fileId)}>
+      ${videoIdentity(file)}</a>
+    <button type="button" class="btn icon round" data-action="video-actions" ${valueAttribute(fileId)}
+      aria-label="${escapeHtml(file.name)}的视频操作">${glyph('more')}</button>
+  </div>`;
+}
+
+function openVideoActions(fileId) {
+  const targetId = fileId || route.fileId;
+  const file = demoFiles[targetId];
+  if (!file) return;
+  const allowSystemPreview = route.page === 'preview' && ['ready', 'unsupported'].includes(videoView.phase);
+  openSheet('video-actions', `<section class="sheet">
+    ${sheetHeader('视频操作', '', '关闭')}
+    <div class="workbook-file">${videoIdentity(file)}</div>
+    <button type="button" class="btn primary lg fill" data-action="video-save-gallery" ${valueAttribute(targetId)} ${videoView.savingGallery ? 'disabled' : ''}>
+      ${videoView.savingGallery ? `${spinner(true)} 正在保存到相册…` : '保存到相册'}
+    </button>
+    ${button('保存为本地文件', 'download-original', 'lg fill', valueAttribute(targetId))}
+    ${allowSystemPreview ? button('使用系统预览', 'video-system-preview', 'lg fill', valueAttribute(targetId)) : ''}
+  </section>`);
+}
+
+function saveVideoToGallery(fileId) {
+  if (videoView.savingGallery) return;
+  videoView.savingGallery = true;
+  openVideoActions(fileId);
+  setTimeout(() => {
+    videoView.savingGallery = false;
+    if (videoReviewScenario === 'save-error' && !videoView.saveGalleryFailedOnce) {
+      videoView.saveGalleryFailedOnce = true;
+      if (overlay.open) openVideoActions(fileId);
+      toast('保存失败：相册临时授权已取消，请重试');
+      return;
+    }
+    if (overlay.open) closeSheet();
+    toast('已保存到相册');
+  }, 500);
+}
+
+function renderVideoPreview(file) {
+  if (videoView.fileId !== route.fileId) {
+    videoView = defaultVideoState(route.fileId);
+  }
+  const { phase, progress, playing, currentTime, muted, rate, landscape, chromeVisible } = videoView;
+  const canMore = ['ready', 'unsupported'].includes(phase);
+  const metaParts = [file.label || 'MP4', file.size, file.resolution].filter(Boolean).join(' · ');
+  const dur = Math.max(1, file.durationSec || 1);
+  const seekPct = Math.max(0, Math.min(100, (currentTime / dur) * 100));
+  const chapters = ['第 1 章 · 什么是美元指数 (DXY)', '第 2 章 · 六币篮子与权重计算', '第 3 章 · 三大驱动与预期差', '第 4 章 · 账单影响与两大误区', '第 5 章 · 三问读新闻与收尾'];
+  const chapterText = chapters[Math.min(chapters.length - 1, Math.floor((currentTime / dur) * chapters.length))];
+  if (phase === 'ready' && playing) {
+    setTimeout(() => ensureVideoPlaybackLoop(), 0);
+  }
+  if (params.get('videoSheet') === '1' && !videoView.sheetAutoOpened && ['ready', 'unsupported'].includes(phase)) {
+    videoView.sheetAutoOpened = true;
+    setTimeout(() => openVideoActions(route.fileId), 30);
+  }
+  const topbar = `<header class="video-topbar${chromeVisible || phase !== 'ready' ? '' : ' is-hidden'}">
+    <button type="button" class="btn icon round video-glass-btn" data-action="back" aria-label="返回">‹</button>
+    <div class="video-title-wrap grow">
+      <h1 class="ellipsis" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</h1>
+      <p class="ellipsis">${escapeHtml(metaParts)}</p>
+    </div>
+    ${canMore ? `<button type="button" class="btn icon round video-glass-btn" data-action="video-actions" ${valueAttribute(route.fileId)} aria-label="更多视频操作">${glyph('more')}</button>` : ''}
+  </header>`;
+
+  let body = '';
+  if (phase === 'loading') {
+    const loadedMb = ((file.totalMb || 0) * progress / 100).toFixed(1);
+    body = `<div class="video-center-state" role="status">
+      <div class="video-progress-card">
+        ${spinner()}
+        <h2>正在读取视频…</h2>
+        <div class="video-loading-track" aria-hidden="true"><i class="video-loading-fill" style="width:${progress}%"></i></div>
+        <p class="video-loading-meta" data-video-loading-meta>${loadedMb} MB / ${(file.totalMb || 0).toFixed(1)} MB · ${progress}%</p>
+        <p class="video-loading-tip">正在从桌面主机分段缓冲，完成后本地缓存秒开</p>
+        ${button('取消', 'back', 'md video-ghost-btn')}
+      </div>
+    </div>`;
+  } else if (phase === 'empty') {
+    body = `<div class="video-center-state">
+      <h2>视频文件为空</h2>
+      <p>该视频文件大小为 0 B，暂无可播放内容。</p>
+      <div class="row">${button('返回', 'back', 'primary md')}</div>
+    </div>`;
+  } else if (phase === 'missing' || phase === 'error') {
+    const heading = phase === 'missing' ? '找不到视频文件' : '无法读取视频';
+    const desc = phase === 'missing' ? '文件可能已在桌面主机上移动或删除。' : '与桌面主机连接中断，读取已停止。';
+    body = `<div class="video-center-state">
+      <h2>${heading}</h2>
+      <p role="alert">${desc}</p>
+      <div class="row">
+        ${button('重试', 'video-retry', 'primary md')}
+        ${button('复制路径', 'preview-path', 'md video-ghost-btn')}
+      </div>
+    </div>`;
+  } else if (phase === 'unsupported') {
+    body = `<div class="video-center-state">
+      <h2>暂不支持应用内播放此视频</h2>
+      <p>原视频已缓存到本地（${escapeHtml(file.label)} · ${escapeHtml(file.size)}），可使用系统预览打开或保存到手机。</p>
+      <div class="row">
+        ${button('使用系统预览', 'video-system-preview', 'primary md', valueAttribute(route.fileId))}
+        ${button('保存为本地文件', 'download-original', 'md video-ghost-btn', valueAttribute(route.fileId))}
+      </div>
+    </div>`;
+  } else {
+    const playSvg = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
+    const pauseSvg = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="4" height="14" rx="1.2"/><rect x="13.5" y="5" width="4" height="14" rx="1.2"/></svg>';
+    const muteSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></svg>';
+    const volSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.8a9 9 0 0 1 0 12.4"/></svg>';
+    body = `<div class="video-stage${landscape ? ' is-landscape' : ''}" data-action="video-toggle-chrome">
+      <div class="video-canvas-wrap">
+        <div class="video-mock-frame${playing ? ' is-playing' : ''}">
+          <div class="video-mock-badge">
+            <span class="video-badge-group"><span>16:9 · ${escapeHtml(file.resolution || '1920×1080')}</span>${file.silent ? '<span class="video-silent-pill">静音</span>' : ''}</span>
+            <span data-video-tc>TC ${formatVideoTime(currentTime)} · ${rate}x</span>
+          </div>
+          <div class="video-mock-headline">
+            <strong data-video-scene>${escapeHtml(chapterText)}</strong>
+            <small>DXY 美元指数 · EUR 57.6% · JPY 13.6% · GBP 11.9%</small>
+          </div>
+          <div class="video-mock-chart" aria-hidden="true">
+            <div class="video-chart-row"><span>EUR</span><div class="video-chart-track"><i style="width:57.6%"></i></div><b>57.6%</b></div>
+            <div class="video-chart-row"><span>DXY</span><div class="video-chart-track"><i class="video-chart-bar-live" style="width:${(46 + Math.sin(currentTime * 0.65) * 24).toFixed(1)}%"></i></div><b>104.2</b></div>
+          </div>
+        </div>
+        ${!playing || chromeVisible ? `<button type="button" class="video-center-play" data-action="video-toggle-play" aria-label="${playing ? '暂停' : '播放'}">
+          ${playing ? pauseSvg : playSvg}
+        </button>` : ''}
+      </div>
+    </div>
+    <footer class="video-controls${chromeVisible ? '' : ' is-hidden'}">
+      <div class="video-seek-row">
+        <input class="video-seek" type="range" min="0" max="${file.durationSec}" value="${Math.floor(currentTime)}"
+          style="--seek-pct:${seekPct}%" data-video-seek aria-label="播放进度">
+        <span class="video-time" data-video-time>${formatVideoTime(currentTime)} / ${formatVideoTime(file.durationSec)}</span>
+      </div>
+      <div class="video-control-bar">
+        <button type="button" class="video-ctrl-btn" data-action="video-toggle-play" aria-label="${playing ? '暂停' : '播放'}">${playing ? pauseSvg : playSvg}</button>
+        <button type="button" class="video-ctrl-btn" data-action="video-toggle-mute" aria-label="${muted ? '取消静音' : '静音'}">${muted ? muteSvg : volSvg}</button>
+        <button type="button" class="video-ctrl-pill" data-action="video-cycle-rate" aria-label="切换倍速">${rate}x</button>
+        <span class="grow"></span>
+        <button type="button" class="video-ctrl-pill" data-action="video-toggle-landscape" aria-label="${landscape ? '退出横屏' : '横屏全屏'}">${landscape ? '竖屏' : '横屏'}</button>
+      </div>
+    </footer>`;
+  }
+
+  return `<section class="video-preview-page${landscape ? ' is-landscape' : ''}" aria-label="视频预览">${topbar}${body}</section>`;
+}
+
 function renderFilePreview() {
   if (isMarkdownTablePreview(route.sessionId, route.fileId)) {
     const header = settingsHeader('表格');
@@ -1776,6 +2106,7 @@ function renderFilePreview() {
       ${markdownTable(route.fileId, true)}</section>`;
   }
   const file = demoFiles[route.fileId];
+  if (file.kind === 'video') return renderVideoPreview(file);
   if (file.kind === 'workbook') return renderWorkbook(file);
   if (file.kind === 'document') return renderOfficeDocument(file);
   const failed = file.kind === 'error';
@@ -2752,12 +3083,51 @@ const actions = {
   'lightbox-close-menu': closeLightboxMenu,
   'lightbox-save-gallery': saveLightboxImageToGallery,
   'open-file': fileId => {
-    if (documentPreviewIds.includes(fileId)) {
+    if (documentPreviewIds.includes(fileId) || videoPreviewIds.includes(fileId)) {
       clearTimeout(toastTimer);
       toastRegion.textContent = '';
     }
     navigate({ page: 'preview', hostId: route.hostId, sessionId: route.sessionId, fileId });
     if (documentPreviewIds.includes(fileId) && fileDownloadScenario === 'demo') retryDocumentPreview();
+    if (videoPreviewIds.includes(fileId) && videoReviewScenario === 'demo') startVideoDownload(fileId);
+  },
+  'video-actions': openVideoActions,
+  'video-save-gallery': saveVideoToGallery,
+  'video-system-preview': () => {
+    if (overlay.open) closeSheet();
+    toast('已拉起系统视频预览');
+  },
+  'video-retry': () => startVideoDownload(route.fileId, true),
+  'video-toggle-chrome': () => {
+    if (videoView.phase !== 'ready') return;
+    videoView.chromeVisible = !videoView.chromeVisible;
+    render();
+  },
+  'video-toggle-play': () => {
+    if (videoView.phase !== 'ready') return;
+    const file = demoFiles[videoView.fileId];
+    if (!videoView.playing && file && videoView.currentTime >= file.durationSec) {
+      videoView.currentTime = 0;
+    }
+    videoView.playing = !videoView.playing;
+    if (videoView.playing) ensureVideoPlaybackLoop();
+    else stopVideoTimers();
+    render();
+  },
+  'video-toggle-mute': () => {
+    videoView.muted = !videoView.muted;
+    toast(videoView.muted ? '已静音' : '已开启声音');
+    render();
+  },
+  'video-cycle-rate': () => {
+    const idx = videoPlaybackRates.indexOf(videoView.rate);
+    videoView.rate = videoPlaybackRates[(idx + 1) % videoPlaybackRates.length];
+    toast(`倍速 ${videoView.rate}x`);
+    render();
+  },
+  'video-toggle-landscape': () => {
+    videoView.landscape = !videoView.landscape;
+    render();
   },
   'workbook-sheet': selectWorkbookSheet,
   'document-retry': retryDocumentPreview,
@@ -2765,7 +3135,7 @@ const actions = {
   'download-original': downloadOriginal,
   'download-confirm': () => {
     const error = overlay.querySelector('#download-error');
-    if (fileDownloadScenario === 'save-error' && error.hidden) {
+    if ((fileDownloadScenario === 'save-error' || videoReviewScenario === 'save-error') && error.hidden) {
       error.hidden = false;
       return;
     }
@@ -2791,6 +3161,12 @@ const actions = {
 };
 
 document.addEventListener('input', event => {
+  const seek = event.target.closest?.('[data-video-seek]');
+  if (seek) {
+    videoView.currentTime = Number(seek.value) || 0;
+    syncVideoDom();
+    return;
+  }
   const range = event.target.closest?.('[data-effort-range]');
   if (!range || modelSheetBusy) return;
   const { models } = modelsForCurrentChat();

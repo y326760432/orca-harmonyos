@@ -3,7 +3,7 @@ import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
 import { fromBase64, utf8Decode } from '../transport/crypto/CryptoPrimitives';
 import { OrcaBotReviewService } from './OrcaBotReviewService';
 
-export type FilePreviewKind = 'markdown' | 'html' | 'code' | 'web' | 'image';
+export type FilePreviewKind = 'markdown' | 'html' | 'code' | 'web' | 'image' | 'video';
 
 export interface ParsedFileLink {
   rawUrl: string;
@@ -73,8 +73,12 @@ const IMAGE_PREVIEW_EXTS: string[] = [
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'heic', 'heif', 'avif', 'tiff', 'tif'
 ];
 
+const VIDEO_PREVIEW_EXTS: string[] = [
+  'mp4', 'mov', 'm4v', 'webm', 'mkv', '3gp', 'avi'
+];
+
 const BINARY_EXTS: string[] = [
-  'mp4', 'mov', 'avi', 'mkv', 'webm', 'mp3', 'wav', 'flac', 'aac', 'ogg',
+  'mp3', 'wav', 'flac', 'aac', 'ogg',
   'zip', 'tar', 'gz', 'bz2', 'xz', '7z', 'rar', 'hap', 'hsp', 'har', 'apk', 'ipa', 'dmg', 'exe', 'dll', 'so', 'dylib', 'wasm',
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'p12', 'cer', 'p7b', 'keystore', 'jks',
   'ttf', 'otf', 'woff', 'woff2', 'eot', 'db', 'sqlite', 'sqlite3'
@@ -321,6 +325,9 @@ export class FilePreviewService {
 
     if (IMAGE_PREVIEW_EXTS.includes(ext)) {
       previewKind = 'image';
+      supported = true;
+    } else if (VIDEO_PREVIEW_EXTS.includes(ext)) {
+      previewKind = 'video';
       supported = true;
     } else if (MARKDOWN_EXTS.includes(ext)) {
       previewKind = 'markdown';

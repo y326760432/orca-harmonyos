@@ -1,5 +1,6 @@
 'use strict';
 const groups = {
+  'video-preview': ['视频预览', ['会话视频入口', 'videoReview=demo#chat/mac/codex'], ['视频播放页', 'videoReview=demo#preview/mac/codex/videoMain'], ['缓冲与失败态', 'videoReview=loading#preview/mac/codex/videoMain']],
   'code-preview': ['代码预览', ['默认横滚（浅色）', '#preview/mac/codex/code'], ['手动切换行', 'codeWrap=1#preview/mac/codex/code'], ['对话代码块', '#chat/mac/codex']],
   proxy: ['网络代理', ['设置与配置', 'proxy=demo#proxy'], ['分层测试结果', 'proxy=test-ok#proxy'], ['失败引导', 'scenario=offline&proxy=offline-unconfigured']],
   'proxy-release': ['代理收尾', ['已配置（关闭保留）', 'proxy=demo#proxy'], ['加载中锁定', 'proxy=loading#proxy'], ['凭据读取失败', 'proxy=cred-error#proxy']],

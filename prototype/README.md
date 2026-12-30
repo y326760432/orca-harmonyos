@@ -1,5 +1,7 @@
 # HOrca · HarmonyOS 静态交互原型
 
+**已审核 · 视频预览（本地主机视频播放与保存）**　[三屏对照](index.html?view=video-preview) · [会话入口](horca.html?theme=dark&videoReview=demo#chat/mac/codex) · [视频播放页](horca.html?theme=dark&videoReview=demo#preview/mac/codex/videoMain) · [审核步骤](#视频预览)
+
 **已审核 · 模型与思考强度选择**　[三屏对照](index.html?view=models) · [支持思考强度](horca.html?theme=light&start=models&modelReview=codex#chat/mac/codex) · [新建会话选思考](horca.html?theme=light&start=create&newModel=deepseek-v4-pro#chat/mac/codex) · [审核步骤](#模型与思考强度选择)
 
 **已审核 · 代码预览默认横滚**　[三屏对照](index.html?view=code-preview) · [默认横滚（浅色）](horca.html?theme=light#preview/mac/codex/code) · [默认横滚（深色）](horca.html?theme=dark#preview/mac/codex/code) · [审核步骤](#代码预览默认横滚)
@@ -27,6 +29,28 @@
 [浅色总览](horca/preview-light.png) · [深色总览](horca/preview-dark.png) · [单屏入口](horca.html?start=welcome) · [设计规范、审核步骤与鸿蒙可行性](horca/DESIGN.md)
 
 原型中的配对、通知、账号和会话均使用示例数据。`ORCA-DEMO` 仅用于浏览器中的模拟配对。原生版本的实测范围见[真机对照记录](horca/DESIGN.md#真机对照记录)。
+
+## 视频预览
+
+打开[视频预览三屏对照](index.html?view=video-preview)（顶部可切换浅色/深色），对照会话视频入口、视频播放页与缓冲/失败状态。支持桌面主机工作区内及跨目录已授权绝对路径的常见视频格式（`.mp4`、`.mov`、`.m4v`、`.webm`、`.mkv`、`.3gp`、`.avi`），通过分段读取缓存到本机并支持应用内播放、倍速、进度拖动、横屏全屏、保存到相册及保存为本地文件。
+
+| 状态 | 审核入口与步骤 |
+| --- | --- |
+| 会话视频入口（行内链接 + 独立卡片） | 打开[会话视频入口（深色）](horca.html?theme=dark&videoReview=demo#chat/mac/codex)或[浅色](horca.html?theme=light&videoReview=demo#chat/mac/codex)，核对列表中的行内视频链接（如 `美元指数_5分钟科普_横屏16比9_v01.mp4`、`第1章_开场与定义_00-43_横屏_v01.mp4`）与独立视频卡片（靛紫色播放图标、格式/大小/时长信息、右侧 `…` 快捷操作按钮）。点链接或卡片进入播放页；点卡片右侧 `…` 直接打开「视频操作」弹层。 |
+| 正常播放与控制（首次缓冲 + 二次秒开） | 从会话点开主成片（或直接打开[视频播放页](horca.html?theme=dark&videoReview=demo#preview/mac/codex/videoMain)），核对首次分段缓冲进度条后自动进入暗色剧场播放界面；核对点击画面隐藏/显示浮层顶栏与底栏、播放/暂停、拖动进度条跳转时间、静音切换、倍速循环（`0.75x / 1.0x / 1.25x / 1.5x / 2.0x`）及「横屏 / 竖屏」切换；返回会话再次点开同一视频，核对命中本地缓存直接播放。 |
+| 保存到相册 / 保存为本地文件 / 系统预览 | 在视频播放页点右上角 `…`，核对底部弹层按应用浅/深色主题展示视频信息与三项操作：「保存到相册」（显示保存中加载态与成功提示）、「保存为本地文件」（打开保存位置选择器）、「使用系统预览」。 |
+| 加载/缓冲中 | 打开[加载中态](horca.html?theme=dark&videoReview=loading#preview/mac/codex/videoMain)，核对居中毛玻璃进度卡、百分比与已读取大小（`12.6 MB / 30.0 MB · 42%`）及「取消」返回入口。 |
+| 空态（0 字节视频） | 打开[空视频文件](horca.html?theme=dark&videoReview=empty#preview/mac/codex/videoEmpty)，核对提示「视频文件为空」与「返回」按钮，且不显示右上角操作按钮。 |
+| 读取失败与重试 | 打开[读取失败](horca.html?theme=dark&videoReview=error#preview/mac/codex/videoMain)，核对显示「无法读取视频」、中断说明及「重试」「复制路径」按钮；点击「重试」核对进入缓冲进度并恢复正常播放。 |
+| 文件不存在 | 打开[文件不存在](horca.html?theme=dark&videoReview=missing#preview/mac/codex/videoMain)，核对显示「找不到视频文件」及「重试」「复制路径」按钮。 |
+| 格式/编码不支持降级 | 打开[编码不支持降级](horca.html?theme=dark&videoReview=unsupported#preview/mac/codex/videoUnsupported)，核对已缓存原文件时提示「暂不支持应用内播放此视频」，提供「使用系统预览」「保存为本地文件」及右上角 `…` 入口。 |
+| 保存失败重试 | 打开[保存失败态](horca.html?theme=light&videoReview=save-error#preview/mac/codex/videoMain)，点右上角 `…` 分别测试「保存到相册」与「保存为本地文件」，核对首次保存给出明确失败反馈且保留重试入口，再次点击恢复成功。 |
+
+### ArkTS 交付验证
+
+- 需求方已审核通过[视频预览三屏原型](index.html?view=video-preview)及全状态审核截图（会话行内链接与独立视频卡片、暗色剧场播放页、进度拖动/倍速/静音/横屏切换、分段缓冲进度卡、空态、读取失败重试、文件不存在、编码不支持降级及深浅色视频操作弹层）。
+- 已新增 [ic_document_video.png](../entry/src/main/resources/base/media/ic_document_video.png)、[VideoTransferService.ets](../entry/src/main/ets/services/VideoTransferService.ets)、[VideoFileActions.ets](../entry/src/main/ets/components/VideoFileActions.ets)、[VideoPreviewPage.ets](../entry/src/main/ets/pages/VideoPreviewPage.ets)，并更新 [FilePreviewService.ets](../entry/src/main/ets/services/FilePreviewService.ets)、[DocumentFormatIcon.ets](../entry/src/main/ets/components/DocumentFormatIcon.ets)、[MarkdownView.ets](../entry/src/main/ets/components/MarkdownView.ets)、[NativeChatPage.ets](../entry/src/main/ets/pages/NativeChatPage.ets)、[FilePreviewPage.ets](../entry/src/main/ets/pages/FilePreviewPage.ets) 与 [main_pages.json](../entry/src/main/resources/base/profile/main_pages.json)。
+- DevEco Studio（HarmonyOS SDK 26.0.1）`hvigorw assembleHap` 零错误构建通过，并在临时构建副本中沿用原调试签名（指纹 `C39C53CC...`）签名打包为 `1.0.2`（`1000002`），已通过 `hdc` 覆盖安装至真机 `8BBUT26A29050040` 并成功拉起前台（保留原有配对与偏好设置），仓库内未改动签名配置。已核实桌面端主机对跨工作区绝对路径大视频的分段读取协议（`files.resolveTerminalPath` → `files.statTerminalArtifact` → `files.readTerminalArtifactChunk`）；真机点开视频播放、进度拖动、倍速、横屏及保存到相册/本地文件可直接在手机实测。
 
 ## 模型与思考强度选择
 

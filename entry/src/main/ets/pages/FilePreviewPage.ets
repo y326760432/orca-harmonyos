@@ -14,6 +14,7 @@ import {
 } from '../services/FilePreviewService';
 import { formatFileSize } from '../services/FileTransferService';
 import { DocumentTransferService } from '../services/DocumentTransferService';
+import { VideoTransferService } from '../services/VideoTransferService';
 import { CodeSyntaxHighlighter, SyntaxToken } from '../components/CodeSyntaxHighlighter';
 import { MarkdownParser } from '../components/MarkdownParser';
 import { MarkdownView } from '../components/MarkdownView';
@@ -461,7 +462,11 @@ struct FilePreviewPage {
       }
       return;
     }
-    if (!parsed.supported && (this.isolatedReview || !DocumentTransferService.isDocumentLink(parsed))) {
+    if (!parsed.supported && (this.isolatedReview || (!DocumentTransferService.isDocumentLink(parsed) && !VideoTransferService.isVideoLink(parsed)))) {
+      this.showToast('暂不支持预览该类型链接');
+      return;
+    }
+    if (this.isolatedReview && VideoTransferService.isVideoLink(parsed)) {
       this.showToast('暂不支持预览该类型链接');
       return;
     }
@@ -473,8 +478,11 @@ struct FilePreviewPage {
       url,
       label
     };
+    const nextUrl = VideoTransferService.isVideoLink(parsed)
+      ? 'pages/VideoPreviewPage'
+      : (DocumentTransferService.isDocumentLink(parsed) ? 'pages/DocumentPreviewPage' : 'pages/FilePreviewPage');
     router.pushUrl({
-      url: DocumentTransferService.isDocumentLink(parsed) ? 'pages/DocumentPreviewPage' : 'pages/FilePreviewPage',
+      url: nextUrl,
       params: nextParams
     }).catch((err: Error) => {
       this.showToast(`打开链接失败：${err.message}`);

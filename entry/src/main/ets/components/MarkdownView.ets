@@ -7,6 +7,7 @@ import { CachedInlineVisual, InlineVisualCache } from '../services/InlineVisualC
 import { InlineWebVisualCard } from './InlineWebVisualCard';
 import { DocumentFileCard } from './DocumentFileCard';
 import { DocumentTransferService } from '../services/DocumentTransferService';
+import { VideoTransferService } from '../services/VideoTransferService';
 import { FilePreviewService, ParsedFileLink } from '../services/FilePreviewService';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { ImmersiveMaterialHelper } from '../theme/ImmersiveMaterialHelper';
@@ -92,8 +93,11 @@ export struct MarkdownView {
       return false;
     }
     const spans = block.spans.filter((span: MarkdownInlineSpan) => span.kind !== 'text' || span.text.trim().length > 0);
-    return spans.length === 1 && spans[0].kind === 'link' &&
-      DocumentTransferService.isDocumentLink(this.documentLink(spans[0]));
+    if (spans.length !== 1 || spans[0].kind !== 'link') {
+      return false;
+    }
+    const link = this.documentLink(spans[0]);
+    return DocumentTransferService.isDocumentLink(link) || VideoTransferService.isVideoLink(link);
   }
 
   private documentSpan(block: MarkdownBlock): MarkdownInlineSpan {
@@ -104,11 +108,17 @@ export struct MarkdownView {
     return FilePreviewService.parseLink(span.url, span.text, this.worktreePath);
   }
 
+  private formatForCard(link: ParsedFileLink): string {
+    return VideoTransferService.isVideoLink(link)
+      ? VideoTransferService.formatName(link.extension)
+      : DocumentTransferService.formatName(link.extension);
+  }
+
   @Builder
   private buildDocumentCard(span: MarkdownInlineSpan) {
     DocumentFileCard({
       fileName: this.documentLink(span).displayTitle,
-      format: DocumentTransferService.formatName(this.documentLink(span).extension),
+      format: this.formatForCard(this.documentLink(span)),
       onOpen: () => this.onLinkClick(span.url, span.text),
       onActions: () => this.onDocumentActions?.(span.url, span.text)
     })
