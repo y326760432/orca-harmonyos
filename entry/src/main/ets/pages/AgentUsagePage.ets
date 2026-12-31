@@ -382,7 +382,7 @@ struct AgentUsagePage {
     .width('100%')
     .backgroundColor(this.theme().glassCardBg)
     .border({ width: 1, color: this.theme().glassBorder })
-    .borderRadius(24)
+    .borderRadius(16)
     .clip(true)
   }
 
@@ -405,7 +405,7 @@ struct AgentUsagePage {
     .padding({ top: 44, bottom: 44, left: 18, right: 18 })
     .backgroundColor(this.theme().glassCardBg)
     .border({ width: 1, color: this.theme().glassBorder })
-    .borderRadius(24)
+    .borderRadius(16)
   }
 
   @Builder

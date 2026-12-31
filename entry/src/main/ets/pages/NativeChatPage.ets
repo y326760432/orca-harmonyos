@@ -825,7 +825,7 @@ struct NativeChatPage {
   }
 
   private drawerChatCorners(): BorderRadiuses {
-    const radius = 48 * this.drawerProgress;
+    const radius = 24 * this.drawerProgress;
     const left = this.drawerOnRight ? 0 : radius;
     const right = this.drawerOnRight ? radius : 0;
     return { topLeft: left, bottomLeft: left, topRight: right, bottomRight: right };
@@ -6690,7 +6690,7 @@ struct NativeChatPage {
     .width('calc(100% - 30vp)')
     .padding(14)
     .margin({ bottom: 5 })
-    .borderRadius(24)
+    .borderRadius(16)
     .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
     .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
     .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
@@ -7836,7 +7836,7 @@ struct NativeChatPage {
             .alignItems(HorizontalAlign.Start)
             .width('100%')
             .padding(16)
-            .borderRadius(24)
+            .borderRadius(16)
             .backgroundColor(this.theme().glassCardBg)
             .border({ width: 1, color: this.theme().glassBorder })
             .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
@@ -8784,7 +8784,7 @@ struct NativeChatPage {
       }
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+    .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 14) })
   }
 
   @Builder
@@ -9345,7 +9345,7 @@ struct NativeChatPage {
         }
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+    .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 14) })
   }
 
   @Builder
@@ -9487,7 +9487,7 @@ struct NativeChatPage {
         .width('100%')
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+    .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 14) })
   }
 
   @Builder
@@ -9663,25 +9663,24 @@ struct NativeChatPage {
         .width('100%')
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+    .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 14) })
   }
 
   @Builder
   private buildModelSheetContent() {
-    Column({ space: 10 }) {
-      Column({ space: 2 }) {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
         Text('模型')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.theme().textPrimary)
-        Text(`${this.agentName.length > 0 ? this.agentName : 'Agent'} · 当前使用 ${this.currentModelLabel}${this.activeEffortShortLabel().length > 0 ? ` · 思考 ${this.activeEffortShortLabel()}` : ''}`)
-          .fontSize(12)
-          .fontColor(this.theme().textMuted)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        this.buildV2CloseCircleButton(() => {
+          this.showModelSheet = false;
+        }, !this.switchingModel)
       }
-      .alignItems(HorizontalAlign.Start)
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       if (this.loadingModels) {
         Row({ space: 10 }) {
@@ -9861,7 +9860,7 @@ struct NativeChatPage {
       }
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: Math.max(24, this.navBarHeightVp + 14) })
+    .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 14) })
   }
 
   @Builder
@@ -9880,7 +9879,7 @@ struct NativeChatPage {
         .layoutWeight(1)
         .height(104)
         .backgroundColor(this.theme().glassCardBg)
-        .borderRadius(18)
+        .borderRadius(14)
         .border({ width: 1, color: this.theme().glassBorder })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
@@ -9900,7 +9899,7 @@ struct NativeChatPage {
         .layoutWeight(1)
         .height(104)
         .backgroundColor(this.theme().glassCardBg)
-        .borderRadius(18)
+        .borderRadius(14)
         .border({ width: 1, color: this.theme().glassBorder })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
@@ -9920,7 +9919,7 @@ struct NativeChatPage {
         .layoutWeight(1)
         .height(104)
         .backgroundColor(this.theme().glassCardBg)
-        .borderRadius(18)
+        .borderRadius(14)
         .border({ width: 1, color: this.theme().glassBorder })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
@@ -9931,7 +9930,7 @@ struct NativeChatPage {
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: Math.max(26, this.navBarHeightVp + 14) })
+    .padding({ left: 16, right: 16, top: 20, bottom: Math.max(26, this.navBarHeightVp + 14) })
   }
 
   @Builder
@@ -10019,7 +10018,7 @@ struct NativeChatPage {
         }
         .width('86%')
         .padding(18)
-        .borderRadius(24)
+        .borderRadius(20)
         .backgroundEffect({
           radius: 40,
           saturation: 1.45,
@@ -10122,7 +10121,7 @@ struct NativeChatPage {
         }
         .width('86%')
         .padding(18)
-        .borderRadius(24)
+        .borderRadius(20)
         .backgroundEffect({
           radius: 40,
           saturation: 1.45,
@@ -10202,7 +10201,7 @@ struct NativeChatPage {
         }
         .width('84%')
         .padding(18)
-        .borderRadius(24)
+        .borderRadius(20)
         .backgroundEffect({
           radius: 40,
           saturation: 1.45,
@@ -10275,7 +10274,7 @@ struct NativeChatPage {
         }
         .width('84%')
         .padding(18)
-        .borderRadius(24)
+        .borderRadius(20)
         .backgroundEffect({
           radius: 40,
           saturation: 1.45,
@@ -10344,7 +10343,7 @@ struct NativeChatPage {
         }
         .width('84%')
         .padding(18)
-        .borderRadius(24)
+        .borderRadius(20)
         .backgroundEffect({
           radius: 40,
           saturation: 1.45,
@@ -11053,7 +11052,7 @@ struct NativeChatPage {
           .width('100%')
           .height(54)
           .padding({ left: 10, right: 10 })
-          .borderRadius(28)
+          .borderRadius(20)
           .backgroundEffect(
             this.voiceCancelling
               ? {
@@ -11275,7 +11274,7 @@ struct NativeChatPage {
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 10, bottom: 12 })
-          .borderRadius(28)
+          .borderRadius(20)
           .backgroundEffect(ImmersiveMaterialHelper.composerGlassEffect(this.theme().isDark))
           .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
           .visualEffect(ImmersiveMaterialHelper.softBorderLight(this.theme().isDark))
@@ -11340,7 +11339,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showNewSessionSheet, this.buildNewSessionSheet(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
@@ -11351,7 +11350,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showTaskSettingsSheet, this.buildV2TaskSettingsSheet(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark),
@@ -11366,7 +11365,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showHostPickerSheet, this.buildV2HostPickerSheet(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark),
@@ -11380,7 +11379,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showContextMenu, this.buildV2ContextMenuSheet(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
@@ -11391,7 +11390,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showDocumentActions, this.buildChatDocumentActions(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
@@ -11402,7 +11401,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showModelSheet, this.buildModelSheetContent(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
@@ -11413,7 +11412,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showAttachMenu, this.buildAttachSheetContent(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
@@ -11435,7 +11434,7 @@ struct NativeChatPage {
         .height(0)
         .bindSheet($$this.showAddProjectSheet, this.buildAddProjectSheetContent(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)

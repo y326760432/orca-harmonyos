@@ -151,29 +151,37 @@ export struct V2HiddenItemsSheet {
 
   build() {
     Column({ space: 14 }) {
-      Row({ space: 10 }) {
-        Column({ space: 3 }) {
-          Text('已隐藏').fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.theme().textPrimary)
+      Column({ space: 4 }) {
+        Row({ space: 10 }) {
+          Text('已隐藏')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+            .layoutWeight(1)
+
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([this.theme().textSecondary])
+          }
+          .width(38)
+          .height(38)
+          .backgroundColor(Color.Transparent)
+          .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
+          .accessibilityText('关闭')
+          .onClick(() => this.onClose())
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        if (this.hostName.length > 0) {
           Text(this.hostName)
             .fontSize(13)
             .fontColor(this.theme().textSecondary)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([this.theme().textSecondary])
-        }
-        .width(40)
-        .height(40)
-        .backgroundColor(Color.Transparent)
-        .systemMaterial(ImmersiveMaterialHelper.floatingButton(this.theme().isDark))
-        .accessibilityText('关闭')
-        .onClick(() => this.onClose())
       }
       .width('100%')
+      .alignItems(HorizontalAlign.Start)
 
       Row({ space: 4 }) {
         this.tab('分组', 'group')
@@ -181,7 +189,7 @@ export struct V2HiddenItemsSheet {
       }
       .width('100%')
       .padding(4)
-      .borderRadius(18)
+      .borderRadius(14)
       .backgroundColor(this.theme().accentSoftBg)
 
       this.body()
@@ -200,6 +208,6 @@ export struct V2HiddenItemsSheet {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 18, right: 18, top: 16, bottom: Math.max(18, this.navBarHeightVp + 10) })
+    .padding({ left: 18, right: 18, top: 20, bottom: Math.max(18, this.navBarHeightVp + 10) })
   }
 }

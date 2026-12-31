@@ -170,8 +170,7 @@ function sheetCloseButton() {
 
 function sheetHeader(title, subtitle = '', cancel = '取消') {
   const dismiss = !cancel ? '' : (cancel === '关闭' && overlay.closest('.device-v2') ? sheetCloseButton() : button(cancel, 'dismiss', 'sm'));
-  return `<header class="row spread"><div class="grow"><h2 id="overlay-title">${title}</h2>
-    ${subtitle ? `<p class="muted">${escapeHtml(subtitle)}</p>` : ''}</div>${dismiss}</header>`;
+  return `<header class="sheet-header"><div class="row spread"><h2 class="grow" id="overlay-title">${title}</h2>${dismiss}</div>${subtitle ? `<p class="muted">${escapeHtml(subtitle)}</p>` : ''}</header>`;
 }
 
 function toast(message) {
@@ -2241,8 +2240,7 @@ function showSessionActions() {
   const group = workspace.groups.find(item => item.sessions.includes(id));
   const subtitle = [group?.name, group?.branch, session.agent].filter(Boolean).join(' · ');
   openSheet('session-actions', `<section class="sheet session-sheet">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <header><h2 class="ellipsis" id="overlay-title">${escapeHtml(session.title)}</h2><p class="muted ellipsis">${escapeHtml(subtitle)}</p></header>
+    ${sheetHeader(escapeHtml(session.title), subtitle, '关闭')}
     ${button('重命名', 'rename-session', 'session-option')}
     ${session.kind === 'chat' ? button('删除会话', 'delete-session', 'session-option danger') : ''}
     ${button('标记未读', 'mark-session-unread', 'session-option')}
@@ -2621,9 +2619,8 @@ function showModelSheet() {
       ${chat.modelId === item.id ? '<span class="model-current" aria-hidden="true">✓</span>' : ''}</button>`).join('')}</div>`;
   }
   const sheetTitle = '模型';
-  const effortSuffix = hasEfforts && activeEffort ? ` · 思考 ${effortDisplayLabel(activeEffort)}` : '';
-  openSheet('models', `<section class="sheet session-sheet"><div class="sheet-handle" aria-hidden="true"></div>
-    ${sheetHeader(sheetTitle, `${agentTitle} · 当前使用 ${chat.modelLabel}${effortSuffix}`, '')}${effortBlock}${list}</section>`);
+  openSheet('models', `<section class="sheet session-sheet">
+    ${sheetHeader(sheetTitle, '', '关闭')}${effortBlock}${list}</section>`);
   if (modelSheetBusy) {
     const dismissBtn = overlay.querySelector('header [data-action="dismiss"]');
     if (dismissBtn) dismissBtn.disabled = true;

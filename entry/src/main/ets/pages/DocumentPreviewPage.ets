@@ -391,7 +391,7 @@ struct DocumentPreviewPage {
         .height(0)
         .bindSheet($$this.showActions, this.buildActions(), {
           height: SheetSize.FIT_CONTENT,
-          dragBar: true,
+          dragBar: false,
           showClose: false,
           preferType: SheetType.BOTTOM,
           systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)

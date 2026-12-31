@@ -648,7 +648,7 @@ struct PairPage {
         .lineHeight(24).fontSize(15).fontColor(this.theme().textSecondary)
     }
     .width('100%')
-    .padding({ left: 22, right: 22, top: 8, bottom: this.navBarHeightVp + 20 })
+    .padding({ left: 22, right: 22, top: 20, bottom: this.navBarHeightVp + 20 })
   }
 
   @Builder
@@ -709,7 +709,7 @@ struct PairPage {
         .alignSelf(ItemAlign.End).height(42).enabled(!this.isPairing)
         .onClick(() => { this.pasteFromClipboard(); })
       }
-      .padding(16).width('100%').borderRadius(24)
+      .padding(16).width('100%').borderRadius(16)
       .backgroundColor(this.theme().glassCardBg)
       .border({ width: 1, color: this.theme().glassBorder })
       .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
@@ -899,7 +899,7 @@ struct PairPage {
     }
     .width('100%').height('100%').backgroundColor(this.theme().pageBg)
     .bindSheet($$this.helpOpen, this.help(), {
-      height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+      height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, preferType: SheetType.BOTTOM,
       systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
     })
   }

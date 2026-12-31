@@ -600,7 +600,7 @@ struct ProxySettingsPage {
     .width('100%')
     .padding({ left: 15, right: 15 })
     .backgroundColor(this.theme().glassCardBg)
-    .borderRadius(24)
+    .borderRadius(16)
     .border({ width: 1, color: this.theme().glassBorder })
     .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
   }
@@ -767,7 +767,7 @@ struct ProxySettingsPage {
       }.width('100%')
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+    .padding({ left: 20, right: 20, top: 20, bottom: this.navBarHeightVp + 16 })
   }
 
   build() {
@@ -801,7 +801,7 @@ struct ProxySettingsPage {
               .alignItems(HorizontalAlign.Start)
               .width('100%')
               .padding({ left: 15, right: 15, top: 12, bottom: 12 })
-              .borderRadius(20)
+              .borderRadius(16)
               .backgroundColor(this.theme().dangerSoftBg)
               .margin({ bottom: 14 })
             } else if (this.loadPhase === 'config-error') {
@@ -814,7 +814,7 @@ struct ProxySettingsPage {
               .alignItems(HorizontalAlign.Start)
               .width('100%')
               .padding({ left: 15, right: 15, top: 12, bottom: 12 })
-              .borderRadius(20)
+              .borderRadius(16)
               .backgroundColor(this.theme().dangerSoftBg)
               .margin({ bottom: 14 })
             }
@@ -1112,7 +1112,7 @@ struct ProxySettingsPage {
       .width('100%').height('100%').backgroundColor(Color.Transparent)
 
       Row().width(0).height(0).bindSheet($$this.showClearSheet, this.clearConfirmSheet(), {
-        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, preferType: SheetType.BOTTOM,
         systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
       })
     }

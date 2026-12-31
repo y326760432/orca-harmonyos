@@ -373,7 +373,7 @@ export struct V2BotReviewCards {
     .width('100%')
     .bindSheet($$this.showFeedback, this.feedbackSheet(), {
       height: SheetSize.FIT_CONTENT,
-      dragBar: true,
+      dragBar: false,
       showClose: false,
       systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
     })

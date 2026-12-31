@@ -933,7 +933,7 @@ struct FilePreviewPage {
           .width('100%')
           .padding(16)
           .backgroundEffect(ImmersiveMaterialHelper.cardGlassEffect(this.theme().isDark))
-          .borderRadius(24)
+          .borderRadius(16)
           .border({ width: 1, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
           .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
           .alignItems(HorizontalAlign.Start)

@@ -75,6 +75,6 @@ export struct DocumentFileActions {
       }
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: Math.max(24, this.navBarHeightVp + 12) })
+    .padding({ left: 16, right: 16, top: 20, bottom: Math.max(24, this.navBarHeightVp + 12) })
   }
 }

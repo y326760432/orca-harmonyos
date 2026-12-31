@@ -538,7 +538,7 @@ export struct V2AddProjectSheet {
             })
         }
         .width('100%')
-        .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.navBarHeightVp + 12) })
+        .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 12) })
       } else {
         Column({ space: 14 }) {
           Row({ space: 10 }) {
@@ -793,7 +793,7 @@ export struct V2AddProjectSheet {
             })
         }
         .width('100%')
-        .padding({ left: 18, right: 18, top: 6, bottom: Math.max(24, this.navBarHeightVp + 12) })
+        .padding({ left: 18, right: 18, top: 20, bottom: Math.max(24, this.navBarHeightVp + 12) })
       }
     }
     .width('100%')

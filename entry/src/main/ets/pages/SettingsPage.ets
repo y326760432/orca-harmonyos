@@ -199,7 +199,7 @@ struct SettingsPage {
     .width('100%')
     .padding({ left: 15, right: 15 })
     .backgroundColor(this.theme().glassCardBg)
-    .borderRadius(24)
+    .borderRadius(16)
     .border({ width: 1, color: this.theme().glassBorder })
     .shadow(ImmersiveMaterialHelper.glassShadow(this.theme().isDark, false))
   }
@@ -229,7 +229,7 @@ struct SettingsPage {
           ? [['#85C5FF', 0], ['#EBEAFF', 0.62], ['#96A4FA', 1]]
           : [['#1E4179', 0], ['#0B1535', 0.7]]
       })
-      .borderRadius(15)
+      .borderRadius(12)
       .border({ width: 2, color: this.colorScheme === scheme ? this.theme().accent : Color.Transparent })
       .clip(true)
       Row() {
@@ -338,7 +338,7 @@ struct SettingsPage {
           })
       }.width('100%')
     }
-    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+    .width('100%').padding({ left: 20, right: 20, top: 20, bottom: this.navBarHeightVp + 16 })
   }
 
   private loadHostedPrivacyInfo(): void {
@@ -427,7 +427,7 @@ struct SettingsPage {
         }.width('100%')
       }
     }
-    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+    .width('100%').padding({ left: 20, right: 20, top: 20, bottom: this.navBarHeightVp + 16 })
   }
 
   @Builder
@@ -455,7 +455,7 @@ struct SettingsPage {
           .fontSize(14).lineHeight(23).fontColor(this.theme().textSecondary)
       }
     }
-    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: this.navBarHeightVp + 16 })
+    .width('100%').padding({ left: 20, right: 20, top: 20, bottom: this.navBarHeightVp + 16 })
   }
 
   build() {
@@ -528,15 +528,15 @@ struct SettingsPage {
       .width('100%').height('100%').backgroundColor(Color.Transparent)
 
       Row().width(0).height(0).bindSheet($$this.showCache, this.cacheSheet(), {
-        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, preferType: SheetType.BOTTOM,
         systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
       })
       Row().width(0).height(0).bindSheet($$this.showPrivacy, this.privacySheet(), {
-        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, preferType: SheetType.BOTTOM,
         systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
       })
       Row().width(0).height(0).bindSheet($$this.showAbout, this.aboutSheet(), {
-        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, preferType: SheetType.BOTTOM,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false, preferType: SheetType.BOTTOM,
         systemMaterial: ImmersiveMaterialHelper.floatingSheet(this.theme().isDark)
       })
     }

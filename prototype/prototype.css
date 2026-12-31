@@ -637,15 +637,16 @@ dialog[open] { display: grid; align-items: end; }
 dialog::backdrop { background: var(--scrim); }
 .sheet { display: grid; gap: 14px; padding: 18px 20px calc(var(--nav-height) + 14px); max-height: 84%; overflow: auto; background: var(--sheet); border: 1px solid var(--border); border-bottom: 0; border-radius: 20px 20px 0 0; }
 .sheet h2 { font-size: 17px; }
-.sheet header p { margin-top: 2px; font-size: 12px; }
-.session-sheet { gap: 10px; padding: 12px 17px calc(var(--nav-height) + 16px); border-radius: 24px 24px 0 0; }
+.sheet-header { display: grid; gap: 4px; min-width: 0; }
+.sheet-header > .row { min-height: 38px; }
+.sheet header p { margin-top: 0; font-size: 12px; line-height: 1.45; }
+.session-sheet { gap: 12px; padding: 22px 20px calc(var(--nav-height) + 16px); border-radius: 24px 24px 0 0; }
 .session-sheet header { min-width: 0; padding-bottom: 4px; }
-.session-sheet h2 { font-size: 16px; }
-.sheet-handle { width: 38px; height: 4px; justify-self: center; border-radius: 2px; background: var(--border); }
+.session-sheet h2 { font-size: 18px; }
 .session-sheet .session-option { width: 100%; height: 46px; border: 1px solid var(--border); border-radius: 12px; background: var(--sub-card); color: var(--text); font-size: 15px; font-weight: 500; }
 .session-sheet .session-option.danger { border-color: transparent; background: var(--danger-soft); color: var(--danger-ink); }
 dialog[data-sheet='session-rename'], dialog[data-sheet='session-delete'], dialog[data-sheet='notification-permission'], dialog[data-sheet='voice-permission'] { place-items: center; }
-.session-modal, .permission-modal { display: grid; gap: 14px; width: 86%; max-height: calc(100% - 32px); overflow: auto; padding: 17px; border: 1px solid var(--border); border-radius: 18px; background: var(--sheet); }
+.session-modal, .permission-modal { display: grid; gap: 14px; width: 86%; max-height: calc(100% - 32px); overflow: auto; padding: 17px; border: 1px solid var(--border); border-radius: 20px; background: var(--sheet); }
 .session-modal h2, .permission-modal h2 { font-size: 17px; }
 .permission-modal .choice-row { gap: 10px; }
 .session-modal p { color: var(--text-secondary); font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
@@ -678,8 +679,8 @@ dialog[data-sheet='session-rename'], dialog[data-sheet='session-delete'], dialog
 .dir-state > * + * { margin-top: 8px; }
 .dir-footer { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .dir-footer p { overflow-wrap: anywhere; font-size: 12px; color: var(--text-secondary); }
-.attach-sheet { padding: 20px 16px calc(var(--nav-height) + 12px); border-radius: 24px 24px 0 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.attach-tile { height: 104px; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 0 2px; background: var(--tile); border: 0; border-radius: 18px; font-size: 14px; font-weight: 600; }
+.attach-sheet { padding: 22px 16px calc(var(--nav-height) + 12px); border-radius: 24px 24px 0 0; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.attach-tile { height: 104px; display: grid; place-content: center; justify-items: center; gap: 10px; padding: 0 2px; background: var(--tile); border: 0; border-radius: 14px; font-size: 14px; font-weight: 600; }
 .attach-tile svg { width: 28px; height: 28px; }
 .camera-sheet { text-align: center; }
 .camera-view { height: 180px; object-fit: contain; background: var(--code); border-radius: 12px; width: 100%; }
