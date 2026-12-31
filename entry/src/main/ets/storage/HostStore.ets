@@ -42,6 +42,8 @@ export interface PersistedProxyState {
   pendingRemoveVersions: number[];
 }
 
+export type UsageDisplayMode = 'remaining' | 'used';
+
 const PREFS_HOSTS_NAME = 'orca_hosts_store';
 const PREFS_PROXY_NAME = 'orca_network_proxy_v1';
 const PREFS_WEB_KV_NAME = 'orca_web_kv_store';
@@ -52,6 +54,7 @@ const KEY_PREFER_NATIVE_UI = 'prefer_native_ui';
 const KEY_NOTIFICATIONS_ENABLED = 'notifications_enabled';
 const KEY_BG_KEEP_ALIVE_ENABLED = 'bg_keep_alive_enabled';
 const KEY_SMART_GRIP_ENABLED = 'smart_grip_enabled';
+const KEY_USAGE_DISPLAY_MODE = 'usage_display_mode';
 const KEY_NETWORK_PROXY_JSON = 'network_proxy_v1';
 const KEY_PROXY_PENDING_REMOVE_JSON = 'network_proxy_pending_remove_v1';
 const KEY_NETWORK_PROXY_STATE_JSON = 'network_proxy_state_v1';
@@ -235,6 +238,20 @@ export class HostStore {
   async setSmartGripEnabled(enabled: boolean): Promise<void> {
     const prefs = this.ensureHostPrefs();
     prefs.putSync(KEY_SMART_GRIP_ENABLED, enabled ? '1' : '0');
+    await prefs.flush();
+  }
+
+  getUsageDisplayMode(): UsageDisplayMode {
+    if (!this.hostPrefs) {
+      return 'remaining';
+    }
+    const v = this.hostPrefs.getSync(KEY_USAGE_DISPLAY_MODE, 'remaining') as string;
+    return v === 'used' ? 'used' : 'remaining';
+  }
+
+  async setUsageDisplayMode(mode: UsageDisplayMode): Promise<void> {
+    const prefs = this.ensureHostPrefs();
+    prefs.putSync(KEY_USAGE_DISPLAY_MODE, mode);
     await prefs.flush();
   }
 

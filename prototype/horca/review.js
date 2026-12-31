@@ -16,7 +16,7 @@ const groups = {
   models: ['模型与思考', ['支持思考强度', 'start=models&modelReview=codex#chat/mac/codex'], ['不支持思考（隐藏）', 'start=models&modelReview=dsh#chat/mac/codex'], ['新建会话选思考', 'start=create&newModel=deepseek-v4-pro#chat/mac/codex']],
   pair: ['扫码配对', ['有历史会话', 'scenario=empty#pair'], ['没有历史会话', 'scenario=no-sessions#pair'], ['配对失败', 'scenario=empty&pairing=error#pair']],
   connect: ['连接状态', ['首次使用', 'scenario=empty'], ['手动配对', 'start=manual#pair'], ['主机离线', 'scenario=offline']],
-  usage: ['用量统计', ['账号用量', '#usage'], ['暂无账号', 'usage=empty#usage'], ['读取失败', 'usage=error#usage']]
+  usage: ['账号与用量', ['剩余模式（默认）', 'usageMode=remaining#usage'], ['已用模式', 'usageMode=used#usage'], ['离线缓存态', 'usage=offline&usageMode=remaining#usage']]
 };
 const query = new URLSearchParams(location.search);
 const main = document.querySelector('main');

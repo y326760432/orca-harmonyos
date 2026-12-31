@@ -27,6 +27,7 @@ export interface ThemePalette {
   greenSoftText: string;
   dangerSoftBg: string;
   dangerSoftText: string;
+  warningInk: string;
   warningCardBg: string;
   warningCardBorder: string;
   questionCardBg: string;
@@ -101,6 +102,7 @@ const DARK_PALETTE: ThemePalette = {
   greenSoftText: '#3FB950',
   dangerSoftBg: '#2A1518',
   dangerSoftText: '#F85149',
+  warningInk: '#E3B341',
   warningCardBg: '#211B11',
   warningCardBorder: '#5A4318',
   questionCardBg: '#131E2E',
@@ -174,6 +176,7 @@ const LIGHT_PALETTE: ThemePalette = {
   greenSoftText: '#1A7F37',
   dangerSoftBg: '#FDECEC',
   dangerSoftText: '#CF222E',
+  warningInk: '#D97706',
   warningCardBg: '#FFF8E6',
   warningCardBorder: '#E5B85C',
   questionCardBg: '#EFF6FF',

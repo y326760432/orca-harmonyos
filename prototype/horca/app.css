@@ -202,10 +202,15 @@ button:active:not(:disabled) { transform:scale(.98) }
 .badge { display:grid; place-items:center; width:30px; height:30px; border-radius:10px; color:var(--primary); background:var(--selection) }
 .badge svg { width:19px; height:19px }
 .usage-content { padding:8px 18px calc(var(--nav-height) + 12px) }
+.usage-mode-switch { padding:3px; background:var(--fog); border-color:var(--rim); box-shadow:inset 0 1px var(--shine) }
+.usage-mode-switch button { height:26px; min-width:48px; transition:background .16s ease, color .16s ease }
 .usage-provider-header { padding:16px }
 .usage-account { padding:0 16px 16px }
 .usage-track { height:6px }
-.usage-track i:not(.is-near-limit) { background:var(--primary) }
+.usage-track i.is-healthy { background:var(--green-ink) }
+.usage-track i.is-medium { background:#e3b341 }
+:root[data-theme=light] .usage-track i.is-medium { background:#d97706 }
+.usage-track i.is-near-limit { background:var(--danger-ink) }
 .usage-content .usage-state { min-height:36vh }
 .usage-state strong { font-size:17px }
 .usage-state span { font-size:14px; line-height:1.7 }

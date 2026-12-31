@@ -42,6 +42,17 @@ let sessionPress;
 let suppressLongPressClick = false;
 let cacheStatus = '';
 const usageScenario = params.get('usage');
+const USAGE_DISPLAY_MODE_KEY = 'orca-prototype-usage-display-mode';
+function resolveInitialUsageDisplayMode() {
+  const param = params.get('usageMode');
+  if (param === 'used' || param === 'remaining') return param;
+  try {
+    const saved = localStorage.getItem(USAGE_DISPLAY_MODE_KEY);
+    if (saved === 'used' || saved === 'remaining') return saved;
+  } catch {}
+  return 'remaining';
+}
+let usageDisplayMode = resolveInitialUsageDisplayMode();
 let usagePhase = ['loading', 'error', 'empty', 'offline'].includes(usageScenario) ? usageScenario : 'ready';
 let usageRefreshTimer;
 const usageActiveAccounts = new Map();
@@ -376,7 +387,7 @@ function renderSettings() {
       </div></section>
       ${window.initOrcaPrototypeV2 ? renderSmartGripSettings() : ''}
       <button class="card settings-usage-entry" type="button" data-action="open-usage">
-        <span class="grow"><strong>用量统计</strong><small>Agent 账号额度与余额</small></span>
+        <span class="grow"><strong>账号与用量</strong><small>Agent 账号切换、额度与余额</small></span>
         ${glyph('chevron', 'usage-entry-chevron')}
       </button>
       ${renderNotificationSettings()}
@@ -404,12 +415,22 @@ function usageUpdatedAt(timestamp) {
   return `${date.getFullYear()}-${month}-${day} ${hour}:${minute}`;
 }
 
+function formatUsagePercent(value) {
+  const clamped = Math.min(100, Math.max(0, value));
+  const rounded = Math.round(clamped * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
 function renderUsageWindow(window) {
-  const used = window.used;
-  const fill = Math.min(100, Math.max(0, used));
+  const used = Math.min(100, Math.max(0, window.used));
+  const isRemaining = usageDisplayMode === 'remaining';
+  const displayValue = isRemaining ? Math.max(0, 100 - used) : used;
+  const labelPrefix = isRemaining ? '剩余' : '已用';
+  const percentText = formatUsagePercent(displayValue);
+  const levelClass = used >= 80 ? 'is-near-limit' : used >= 50 ? 'is-medium' : 'is-healthy';
   return `<div class="usage-window">
-    <div class="row spread"><span>${escapeHtml(window.label)}</span><strong>已用 ${used}%</strong></div>
-    <span class="usage-track" aria-hidden="true"><i class="${used >= 80 ? 'is-near-limit' : ''}" style="width:${fill}%"></i></span>
+    <div class="row spread"><span>${escapeHtml(window.label)}</span><strong class="${used >= 80 ? 'is-near-limit' : ''}">${labelPrefix} ${percentText}%</strong></div>
+    <span class="usage-track" aria-hidden="true"><i class="${levelClass}" style="width:${displayValue}%"></i></span>
     ${window.resetsAt ? `<small>重置于 ${usageDate(window.resetsAt)}</small>` : ''}
   </div>`;
 }
@@ -480,8 +501,13 @@ function switchUsageAccount(key) {
 function renderAgentUsage() {
   const busy = usagePhase === 'loading' || Boolean(usageRefreshTimer);
   const showingRefresh = busy && usagePhase !== 'loading';
+  const showModeToggle = (usagePhase === 'ready' || usagePhase === 'offline') && demoUsageSnapshot.providers.length > 0;
   const source = `<div class="usage-source">
-    <strong>${escapeHtml(demoUsageSnapshot.hostName)}</strong>
+    <strong class="ellipsis">${escapeHtml(demoUsageSnapshot.hostName)}</strong>
+    ${showModeToggle ? `<div class="usage-mode-switch" role="group" aria-label="额度显示方式">
+      <button type="button" data-action="set-usage-mode" data-value="remaining" aria-pressed="${usageDisplayMode === 'remaining'}">剩余</button>
+      <button type="button" data-action="set-usage-mode" data-value="used" aria-pressed="${usageDisplayMode === 'used'}">已用</button>
+    </div>` : ''}
   </div>`;
   let content;
   if (usagePhase === 'loading') {
@@ -495,8 +521,8 @@ function renderAgentUsage() {
       ${demoUsageSnapshot.providers.map(renderUsageProvider).join('')}
       <footer class="usage-updated">更新于 <time datetime="${new Date(demoUsageSnapshot.capturedAt).toISOString()}">${usageUpdatedAt(demoUsageSnapshot.capturedAt)}</time></footer>`;
   }
-  return `${settingsHeader('用量统计')}<div class="plain-body scroll usage-content" data-scroll role="region" tabindex="0"
-    aria-label="账号用量，下拉或按 Enter 刷新" aria-keyshortcuts="Enter" aria-busy="${busy}">
+  return `${settingsHeader('账号与用量')}<div class="plain-body scroll usage-content" data-scroll role="region" tabindex="0"
+    aria-label="账号与用量，下拉或按 Enter 刷新" aria-keyshortcuts="Enter" aria-busy="${busy}">
     <div class="usage-refresh-status${showingRefresh ? ' is-refreshing' : ''}" role="status">
       ${showingRefresh ? `${spinner(true)}<span>正在刷新用量…</span>` : `${glyph('chevron')}<span class="usage-refresh-label"></span>`}
     </div>
@@ -2906,6 +2932,12 @@ const actions = {
   },
   'refresh-usage': refreshAgentUsage,
   'switch-usage-account': switchUsageAccount,
+  'set-usage-mode': mode => {
+    if ((mode !== 'remaining' && mode !== 'used') || usageDisplayMode === mode) return;
+    usageDisplayMode = mode;
+    try { localStorage.setItem(USAGE_DISPLAY_MODE_KEY, mode); } catch {}
+    if (route.page === 'usage') render({ keep: true });
+  },
   pair: () => navigate({ page: 'pair' }),
   host: id => {
     if (Date.now() < ignoreHostClickUntil) return;

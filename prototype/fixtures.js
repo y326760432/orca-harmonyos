@@ -55,8 +55,8 @@ const demoUsageSnapshot = {
     { name: 'Qwen Code', icon: 'qwen', switchScope: '主机登录', accounts: [
       { label: '账号 1', current: true, groups: [
         { label: '代码推理额度', windows: [
-          { label: '5 小时额度', used: 18, resetsAt: Date.UTC(2026, 11, 16, 6, 20) },
-          { label: '每周额度', used: 45, resetsAt: Date.UTC(2026, 11, 22, 2, 10) }
+          { label: '5 小时额度', used: 58, resetsAt: Date.UTC(2026, 11, 16, 6, 20) },
+          { label: '每周额度', used: 86, resetsAt: Date.UTC(2026, 11, 22, 2, 10) }
         ] }
       ] },
       { label: '账号 2', message: '尚未读取用量' }

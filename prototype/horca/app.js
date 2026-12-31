@@ -108,7 +108,7 @@ function preferencesView() {
       ${item('send','发送测试通知','test-notification')}
     </div>${notificationHint ? `<p role="status">${notificationHint}</p>` : ''}</section>
     <section><h2>通用</h2><div class="glass">
-      ${item('usage','用量统计','open-usage')}
+      ${item('usage','账号与用量','open-usage')}
       ${item('globe','网络代理','open-proxy',`<small>${escapeHtml(window.horcaProxy?.summaryText?.() || '未开启')}</small>${symbol('right')}`)}
       ${item('clean','清除本地缓存','clear-cache')}
       ${item('secure','隐私与协议','privacy-hub')}

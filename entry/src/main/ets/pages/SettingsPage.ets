@@ -179,7 +179,7 @@ struct SettingsPage {
     const savedId = V2DrawerStore.getInstance().getLastSelectedHostId();
     const hostId = params?.hostId || hosts.getHostById(savedId)?.id || hosts.getHosts()[0]?.id || '';
     router.pushUrl({ url: 'pages/AgentUsagePage', params: { hostId } }).catch(() => {
-      this.showToast('无法打开用量统计');
+      this.showToast('无法打开账号与用量');
     });
   }
 
@@ -498,7 +498,7 @@ struct SettingsPage {
             Row().height(16)
             this.sectionLabel('通用')
             Column() {
-              this.linkRow($r('app.media.horca_usage'), '用量统计', () => { this.openAgentUsage(); })
+              this.linkRow($r('app.media.horca_usage'), '账号与用量', () => { this.openAgentUsage(); })
               this.rule()
               this.proxyLinkRow()
               this.rule()

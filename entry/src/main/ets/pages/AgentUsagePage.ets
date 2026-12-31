@@ -5,7 +5,7 @@ import {
   AgentUsageAccount, AgentUsageBalance, AgentUsageGroup, AgentUsageProvider, AgentUsageService, AgentUsageSnapshot,
   AgentUsageWindow
 } from '../services/AgentUsageService';
-import { HostStore } from '../storage/HostStore';
+import { HostStore, UsageDisplayMode } from '../storage/HostStore';
 import { getTheme, ThemePalette } from '../theme/AppTheme';
 import { HostSessionManager } from '../transport/rpc/HostSessionManager';
 import { OrcaRpcClient } from '../transport/rpc/OrcaRpcClient';
@@ -28,6 +28,7 @@ struct AgentUsagePage {
   @State switchingKey: string = '';
   @State failedSwitchKey: string = '';
   @State switchError: string = '';
+  @State usageDisplayMode: UsageDisplayMode = 'remaining';
   private hostId: string = '';
   private mounted: boolean = false;
   private reading: boolean = false;
@@ -39,6 +40,7 @@ struct AgentUsagePage {
 
   aboutToAppear(): void {
     this.mounted = true;
+    this.usageDisplayMode = HostStore.getInstance().getUsageDisplayMode();
     const params = router.getParams() as AgentUsageRouteParams | undefined;
     const host = params?.hostId ? HostStore.getInstance().getHostById(params.hostId) : null;
     if (!host) {
@@ -191,9 +193,76 @@ struct AgentUsagePage {
     }
   }
 
+  private setUsageDisplayMode(mode: UsageDisplayMode): void {
+    if (this.usageDisplayMode === mode) {
+      return;
+    }
+    this.usageDisplayMode = mode;
+    HostStore.getInstance().setUsageDisplayMode(mode).catch(() => {
+      // Keep the updated display mode in memory if persisting fails.
+    });
+  }
+
+  private clampedUsed(window: AgentUsageWindow): number {
+    return Math.min(100, Math.max(0, window.usedPercent));
+  }
+
+  private windowDisplayValue(window: AgentUsageWindow): number {
+    const used = this.clampedUsed(window);
+    return this.usageDisplayMode === 'remaining' ? Math.max(0, 100 - used) : used;
+  }
+
+  private formatPercent(value: number): string {
+    const clamped = Math.min(100, Math.max(0, value));
+    const rounded = Math.round(clamped * 10) / 10;
+    return Number.isInteger(rounded) ? `${rounded}` : rounded.toFixed(1);
+  }
+
+  private windowDisplayLabel(window: AgentUsageWindow): string {
+    const prefix = this.usageDisplayMode === 'remaining' ? '剩余' : '已用';
+    return `${prefix} ${this.formatPercent(this.windowDisplayValue(window))}%`;
+  }
+
+  private usageBarColor(usedPercent: number): string {
+    if (usedPercent >= 80) {
+      return this.theme().dangerSoftText;
+    }
+    if (usedPercent >= 50) {
+      return this.theme().warningInk;
+    }
+    return this.theme().greenSoftText;
+  }
+
   @Builder
   private buildHeader() {
-    SettingsTitleBar({ title: '用量统计' })
+    SettingsTitleBar({ title: '账号与用量' })
+  }
+
+  @Builder
+  private buildUsageModeOption(mode: UsageDisplayMode, label: string) {
+    Button(label, { type: ButtonType.Normal })
+      .constraintSize({ minWidth: 48 })
+      .height(26)
+      .padding({ left: 10, right: 10 })
+      .fontSize(12)
+      .fontWeight(this.usageDisplayMode === mode ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.usageDisplayMode === mode ? this.theme().buttonPrimaryText : this.theme().textMuted)
+      .backgroundColor(this.usageDisplayMode === mode ? this.theme().accent : Color.Transparent)
+      .borderRadius(13)
+      .accessibilityText(`显示${label}额度${this.usageDisplayMode === mode ? '，已选中' : ''}`)
+      .onClick(() => this.setUsageDisplayMode(mode))
+  }
+
+  @Builder
+  private buildUsageModeSwitch() {
+    Row({ space: 2 }) {
+      this.buildUsageModeOption('remaining', '剩余')
+      this.buildUsageModeOption('used', '已用')
+    }
+    .padding(3)
+    .borderRadius(16)
+    .backgroundColor(this.theme().glassCardBg)
+    .border({ width: 1, color: this.theme().glassBorder })
   }
 
   @Builder
@@ -204,18 +273,18 @@ struct AgentUsagePage {
           .fontSize(12)
           .fontColor(this.theme().textSecondary)
           .layoutWeight(1)
-        Text(`已用 ${window.usedPercent}%`)
+        Text(this.windowDisplayLabel(window))
           .fontSize(12)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.theme().textPrimary)
+          .fontColor(this.clampedUsed(window) >= 80 ? this.theme().dangerSoftText : this.theme().textPrimary)
       }
       .width('100%')
-      Progress({ value: Math.min(window.usedPercent, 100), total: 100, type: ProgressType.Linear })
+      Progress({ value: this.windowDisplayValue(window), total: 100, type: ProgressType.Linear })
         .width('100%')
         .style({ strokeWidth: 6 })
-        .color(window.usedPercent >= 80 ? this.theme().dangerSoftText : this.theme().accent)
+        .color(this.usageBarColor(this.clampedUsed(window)))
         .backgroundColor(this.theme().buttonSecondaryBg)
-        .accessibilityText(`${window.label}已用 ${window.usedPercent}%`)
+        .accessibilityText(`${window.label}${this.windowDisplayLabel(window)}`)
       if (window.resetsAt > 0) {
         Text(`重置于 ${this.formatTime(window.resetsAt)}`)
           .fontSize(11)
@@ -343,11 +412,20 @@ struct AgentUsagePage {
   private buildUsage() {
     Column({ space: 12 }) {
       if (this.hostName) {
-        Text(this.hostName)
-          .width('100%')
-          .fontSize(14)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.theme().textPrimary)
+        Row({ space: 10 }) {
+          Text(this.hostName)
+            .layoutWeight(1)
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.theme().textPrimary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.snapshot && this.snapshot.providers.length > 0) {
+            this.buildUsageModeSwitch()
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
 
       if (!this.hostId && !this.loading) {
@@ -376,7 +454,7 @@ struct AgentUsagePage {
           this.buildEmptyState('暂无已配置的 Agent 账号', '在主机的桌面端设置中添加账号后，可在此查看用量。')
         } else {
           ForEach(this.snapshot.providers, (provider: AgentUsageProvider) => this.buildProvider(provider),
-            (provider: AgentUsageProvider) => `${provider.id}:${this.snapshot?.capturedAt}`)
+            (provider: AgentUsageProvider) => `${provider.id}:${this.snapshot?.capturedAt}:${this.usageDisplayMode}`)
           Text(`更新于 ${this.formatTime(this.snapshot.capturedAt, true)}`)
             .width('100%')
             .textAlign(TextAlign.Center)

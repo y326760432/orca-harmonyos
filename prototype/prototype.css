@@ -304,9 +304,21 @@ small { font-size: 12px; }
 .usage-refresh-status svg { width: 16px; height: 16px; }
 .usage-refresh-status.is-ready svg { transform: rotate(180deg); }
 .usage-source {
-  padding: 0 3px 2px; overflow-wrap: anywhere;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 30px; padding: 0 3px 2px;
 }
-.usage-source strong { font-size: 14px; }
+.usage-source strong { min-width: 0; font-size: 14px; }
+.usage-mode-switch {
+  flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: 999px; background: var(--secondary); border: 1px solid var(--border);
+}
+.usage-mode-switch button {
+  min-width: 46px; height: 24px; padding: 0 10px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.usage-mode-switch button[aria-pressed='true'] {
+  background: var(--accent); color: var(--primary-ink, #fff); font-weight: 600;
+}
 .usage-state span, .usage-account-note { color: var(--muted); }
 .usage-provider { overflow: hidden; }
 .usage-provider-header { padding: 13px 14px 10px; }
@@ -328,8 +340,12 @@ small { font-size: 12px; }
 .usage-window + .usage-window { margin-top: 8px; }
 .usage-window .row { color: var(--text-secondary); gap: 6px; font-size: 12px; }
 .usage-window strong { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-window strong.is-near-limit { color: var(--danger-ink); }
 .usage-track { display: block; height: 5px; margin-top: 4px; border-radius: 999px; background: var(--secondary); overflow: hidden; }
-.usage-track i { display: block; height: 100%; border-radius: inherit; background: var(--blue-ink); }
+.usage-track i { display: block; height: 100%; border-radius: inherit; background: var(--green-ink); }
+.usage-track .is-healthy { background: var(--green-ink); }
+.usage-track .is-medium { background: #e3b341; }
+:root[data-theme='light'] .usage-track .is-medium { background: #d97706; }
 .usage-track .is-near-limit { background: var(--danger-ink); }
 .usage-window small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
 .usage-balance { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--divider); color: var(--text-secondary); font-size: 12px; }
