@@ -44,6 +44,32 @@ export struct MarkdownView {
     this.blocks = MarkdownParser.parseBlocks(this.content);
   }
 
+  private fastHash(text: string): string {
+    let hash = 5381;
+    const len = text.length;
+    for (let i = 0; i < len; i++) {
+      hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
+    }
+    return `${len}_${hash >>> 0}`;
+  }
+
+  private codeLineKey(tokens: SyntaxToken[]): string {
+    let hash = 5381;
+    let totalLen = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      totalLen += t.text.length;
+      for (let j = 0; j < t.kind.length; j++) {
+        hash = ((hash << 5) + hash + t.kind.charCodeAt(j)) | 0;
+      }
+      hash = ((hash << 5) + hash + 31) | 0;
+      for (let j = 0; j < t.text.length; j++) {
+        hash = ((hash << 5) + hash + t.text.charCodeAt(j)) | 0;
+      }
+    }
+    return `${tokens.length}_${totalLen}_${hash >>> 0}`;
+  }
+
   private copyCode(code: string): void {
     try {
       const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, code);
@@ -171,7 +197,7 @@ export struct MarkdownView {
             .fontColor(defaultColor)
             .fontSize(fontSize)
         }
-      }, (_span: MarkdownInlineSpan, idx: number) => `${idx}_${_span.kind}_${_span.text.length}_${_span.url.length}_${this.colorScheme}`)
+      }, (span: MarkdownInlineSpan, idx: number) => `${idx}_${span.kind}_${this.fastHash(span.text)}_${this.fastHash(span.url)}_${this.colorScheme}`)
     }
     .width('100%')
     .lineHeight(Math.round(fontSize * 1.55))
@@ -180,8 +206,9 @@ export struct MarkdownView {
   }
 
   private tableWidth(columnCount: number): number {
-    // The scroll container reserves a 1 vp border on either side.
-    const viewportWidth = Math.max(0, this.contentWidth - 2);
+    // Use measured width when ready; fall back to a safe width on frame 0 so streaming tables never flash blank.
+    const measured = this.contentWidth > 2 ? this.contentWidth : 340;
+    const viewportWidth = Math.max(0, measured - 2);
     const fittedColumns = this.fullScreenTable ? 3 : 2;
     return columnCount <= fittedColumns ? viewportWidth : Math.max(viewportWidth, columnCount * 112);
   }
@@ -201,7 +228,7 @@ export struct MarkdownView {
           { left: 9, right: 9, top: 7, bottom: 7 })
         .border({ width: { left: index === 0 ? 0 : 1 }, color: this.theme().border })
         .clip(true)
-      }, (_cell: string, index: number) => `${index}`)
+      }, (cell: string, index: number) => `${index}_${this.fastHash(cell)}_${this.colorScheme}`)
     }
     .width('100%')
     .backgroundColor(header ? this.theme().tableHeaderBg :
@@ -211,54 +238,52 @@ export struct MarkdownView {
 
   @Builder
   private buildTable(block: MarkdownBlock) {
-    if (this.contentWidth > 2) {
-      Column() {
-        if (this.onTablePreview && !this.fullScreenTable) {
-          Row() {
-            Text('表格')
-              .fontSize(13)
-              .fontColor(this.theme().textSecondary)
-            Blank()
-            Button({ type: ButtonType.Normal }) {
-              SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-                .fontSize(18)
-                .rotate({ angle: 90 })
-                .fontColor([this.theme().textPrimary])
-            }
-            .width(44)
-            .height(44)
-            .padding(0)
-            .borderRadius(10)
-            .backgroundColor(Color.Transparent)
-            .accessibilityText('全屏查看表格')
-            .onClick(() => this.onTablePreview?.(block.rawText))
+    Column() {
+      if (this.onTablePreview && !this.fullScreenTable) {
+        Row() {
+          Text('表格')
+            .fontSize(13)
+            .fontColor(this.theme().textSecondary)
+          Blank()
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
+              .fontSize(18)
+              .rotate({ angle: 90 })
+              .fontColor([this.theme().textPrimary])
           }
-          .width('100%')
-          .padding({ left: 12, right: 4 })
-          .backgroundColor(this.theme().tableHeaderBg)
-          .border({ width: { bottom: 1 }, color: this.theme().border })
+          .width(44)
+          .height(44)
+          .padding(0)
+          .borderRadius(10)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText('全屏查看表格')
+          .onClick(() => this.onTablePreview?.(block.rawText))
         }
-
-        Scroll() {
-          Column() {
-            this.buildTableRow(block.tableHeaders, true)
-            ForEach(block.tableRows, (row: string[]) => {
-              this.buildTableRow(row, false)
-            }, (_row: string[], index: number) => `${index}`)
-          }
-          .width(this.tableWidth(block.tableHeaders.length))
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(this.tableWidth(block.tableHeaders.length) > this.contentWidth - 2 ? BarState.Auto : BarState.Off)
-        .align(Alignment.TopStart)
         .width('100%')
+        .padding({ left: 12, right: 4 })
+        .backgroundColor(this.theme().tableHeaderBg)
+        .border({ width: { bottom: 1 }, color: this.theme().border })
       }
+
+      Scroll() {
+        Column() {
+          this.buildTableRow(block.tableHeaders, true)
+          ForEach(block.tableRows, (row: string[]) => {
+            this.buildTableRow(row, false)
+          }, (row: string[], index: number) => `${index}_${this.fastHash(row.join('\u0001'))}_${this.colorScheme}`)
+        }
+        .width(this.tableWidth(block.tableHeaders.length))
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(this.tableWidth(block.tableHeaders.length) > (this.contentWidth > 2 ? this.contentWidth : 340) - 2 ? BarState.Auto : BarState.Off)
+      .align(Alignment.TopStart)
       .width('100%')
-      .backgroundColor(this.fullScreenTable ? this.theme().assistantBubbleBg : this.theme().codeBlockBg)
-      .borderRadius(this.fullScreenTable ? 14 : (this.onTablePreview ? 12 : 8))
-      .border({ width: 1, color: this.theme().border })
-      .clip(true)
     }
+    .width('100%')
+    .backgroundColor(this.fullScreenTable ? this.theme().assistantBubbleBg : this.theme().codeBlockBg)
+    .borderRadius(this.fullScreenTable ? 14 : (this.onTablePreview ? 12 : 8))
+    .border({ width: 1, color: this.theme().border })
+    .clip(true)
   }
 
   private resolveInlineImageUri(rawUrl: string): string {
@@ -651,14 +676,14 @@ export struct MarkdownView {
                         .fontColor(CodeSyntaxHighlighter.colorForToken(tok.kind, this.theme()))
                         .fontWeight(tok.kind === 'keyword' ? FontWeight.Medium : FontWeight.Normal)
                         .fontStyle(tok.kind === 'comment' ? FontStyle.Italic : FontStyle.Normal)
-                    }, (_tok: SyntaxToken, tIdx: number) => `cb_${bIdx}_${lIdx}_${tIdx}_${this.colorScheme}`)
+                    }, (tok: SyntaxToken, tIdx: number) => `cb_${bIdx}_${lIdx}_${tIdx}_${tok.kind}_${this.fastHash(tok.text)}_${this.colorScheme}`)
                   }
                   .fontSize(12.5)
                   .fontFamily('monospace')
                   .lineHeight(20)
                   .maxLines(1)
                   .copyOption(CopyOptions.LocalDevice)
-                }, (_line: SyntaxToken[], lIdx: number) => `cbl_${bIdx}_${lIdx}_${this.colorScheme}`)
+                }, (lineTokens: SyntaxToken[], lIdx: number) => `cbl_${bIdx}_${lIdx}_${this.codeLineKey(lineTokens)}_${this.colorScheme}`)
               }
               .constraintSize({ minWidth: '100%' })
               .alignItems(HorizontalAlign.Start)
@@ -722,7 +747,7 @@ export struct MarkdownView {
           // Normal paragraph
           this.buildRichSpans(block.spans, this.baseFontSize, this.theme().textPrimary, false)
         }
-      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.kind === 'table' ? block.rawText : block.rawText.length}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.blockVisualStateSignature(block, this.visualCacheRevision)}_${this.colorScheme}`)
+      }, (block: MarkdownBlock, bIdx: number) => `${bIdx}_${block.kind}_${block.level}_${block.language}_${this.fastHash(block.rawText)}_${block.kind === 'image' ? this.imageCacheRevision : 0}_${this.blockVisualStateSignature(block, this.visualCacheRevision)}_${this.colorScheme}`)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

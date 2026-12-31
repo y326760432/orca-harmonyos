@@ -86,7 +86,11 @@ button:active:not(:disabled) { transform:scale(.98) }
 .device .composer-card textarea { padding-inline:5px }
 .device .composer-icon-btn { width:36px; height:38px }
 .composer-icon-btn svg { width:24px; height:24px }
-.device .model-trigger { min-width:0; max-width:215px; font-size:14px; background:transparent; color:var(--text-secondary) }
+.device .model-trigger {
+  min-width:0; max-width:215px; font-size:14px; color:var(--text-secondary);
+  background:var(--selection); border:1px solid var(--rim);
+  backdrop-filter:blur(12px) saturate(140%);
+}
 .model-trigger svg:first-child { color:var(--blue-ink) }
 .composer-send { width:40px; height:40px }
 .composer-send svg { width:21px; height:21px }
@@ -94,6 +98,29 @@ button:active:not(:disabled) { transform:scale(.98) }
 .bubble .attachment-chip { background:#ffffff1c; color:inherit }
 .bubble .attachment-chip small { color:var(--user-sub) }
 .chat-history { position:relative; display:flex; flex:1; flex-direction:column; min-height:0 }
+.app:has(.chat-history:not(:has(.welcome))) .v2-chat-header {
+  position:absolute; inset:0 0 auto; z-index:3;
+  background:linear-gradient(180deg, var(--thick) 0%, color-mix(in srgb, var(--thick) 72%, transparent) 78%, transparent 100%);
+  backdrop-filter:blur(18px) saturate(150%);
+  -webkit-mask-image:linear-gradient(180deg, #000 76%, transparent 100%);
+  mask-image:linear-gradient(180deg, #000 76%, transparent 100%);
+  padding-bottom:16px;
+}
+.app:has(.chat-history:not(:has(.welcome))) .chat-history .stream {
+  padding-top:calc(var(--status-height) + 74px);
+}
+.app:has(.chat-history:not(:has(.welcome))):not(:has(.async-question-dock)) .composer {
+  position:absolute; inset:auto 0 0; z-index:3;
+  background:linear-gradient(0deg, var(--thick) 0%, color-mix(in srgb, var(--thick) 62%, transparent) 72%, transparent 100%);
+  backdrop-filter:blur(14px) saturate(140%);
+  padding-top:12px;
+}
+.app:has(.chat-history:not(:has(.welcome))):not(:has(.async-question-dock)) .chat-history .stream {
+  padding-bottom:calc(var(--nav-height) + 128px);
+}
+.app:has(.chat-history:not(:has(.welcome))):not(:has(.async-question-dock)) .chat-jump-bottom {
+  bottom:calc(var(--nav-height) + 126px);
+}
 .chat-history .messages > :is(.assistant,.process,.reasoning,.output,.approval,.question) { width:100% }
 .chat-jump-bottom {
   position:absolute; z-index:1; inset:auto auto 18px 50%; translate:-50% 0;

@@ -49,7 +49,7 @@ import { ImagePreviewCache } from '../services/ImagePreviewCache';
 import { InlineVisualCache } from '../services/InlineVisualCache';
 import { TerminalTextSegment, TerminalTranscriptParser } from '../services/TerminalTranscriptParser';
 import { MarkdownParser } from '../components/MarkdownParser';
-import { MarkdownView } from '../components/MarkdownView';
+import { LiveAssistantMarkdown, LiveAssistantTextState } from '../components/LiveAssistantMarkdown';
 import { DocumentFileActions } from '../components/DocumentFileActions';
 import { DocumentFileCard } from '../components/DocumentFileCard';
 import { VideoFileActions } from '../components/VideoFileActions';
@@ -121,6 +121,7 @@ struct NativeChatPage {
 
   @State phase: 'loading' | 'ready' | 'error' = 'loading';
   @State chatListAtEnd: boolean = true;
+  @State bottomDockHeightVp: number = 124;
   @State errorMessage: string = '';
   @State connectionState: string = 'connected';
   @State isWorking: boolean = false;
@@ -307,6 +308,10 @@ struct NativeChatPage {
 
   private listScroller: Scroller = new Scroller();
   private pendingChatBottomScrolls: number = 0;
+  private autoFollowBottom: boolean = true;
+  private isUserDraggingList: boolean = false;
+  private pendingBottomScrollTimer: number = -1;
+  private liveAssistantStates: Map<string, LiveAssistantTextState> = new Map();
   private rawScroller: Scroller = new Scroller();
   private v2NavStack: NavPathStack = new NavPathStack();
   private drawerNavStack: NavPathStack = new NavPathStack();
@@ -1148,6 +1153,10 @@ struct NativeChatPage {
     this.isSending = false;
     this.messages = [];
     this.rawAgentItems.clear();
+    this.liveAssistantStates.clear();
+    this.autoFollowBottom = true;
+    this.isUserDraggingList = false;
+    this.cancelPendingBottomScroll();
     this.expandedCardIds = [];
     this.hasOlder = false;
     this.oldestCursor = null;
@@ -1427,6 +1436,10 @@ struct NativeChatPage {
       this.activeSessionKey = '';
       this.messages = [];
       this.rawAgentItems.clear();
+      this.liveAssistantStates.clear();
+      this.autoFollowBottom = true;
+      this.isUserDraggingList = false;
+      this.cancelPendingBottomScroll();
       this.isWorking = false;
     } else {
       this.teardownSubscriptions();
@@ -1916,6 +1929,10 @@ struct NativeChatPage {
 
     this.messages = [];
     this.rawAgentItems.clear();
+    this.liveAssistantStates.clear();
+    this.autoFollowBottom = true;
+    this.isUserDraggingList = false;
+    this.cancelPendingBottomScroll();
     this.expandedCardIds = [];
     this.hasOlder = false;
     this.oldestCursor = null;
@@ -1988,6 +2005,10 @@ struct NativeChatPage {
     this.pendingSwitchAgent = '';
     this.messages = [];
     this.rawAgentItems.clear();
+    this.liveAssistantStates.clear();
+    this.autoFollowBottom = true;
+    this.isUserDraggingList = false;
+    this.cancelPendingBottomScroll();
     this.expandedCardIds = [];
     this.hasOlder = false;
     this.oldestCursor = null;
@@ -3174,7 +3195,7 @@ struct NativeChatPage {
         this.phase = 'ready';
         this.setSessionWorking(snap.isWorking, true, false);
         if (!preserveScroll) {
-          this.scrollToBottom();
+          this.scrollToBottom(true);
         }
       },
       onBatch: (
@@ -3192,7 +3213,9 @@ struct NativeChatPage {
         }
         if (batchItems.length > 0 || removedIds.length > 0) {
           this.mergeAgentBatch(batchItems, removedIds);
-          this.scrollToBottom();
+          if (this.autoFollowBottom && !this.isUserDraggingList) {
+            this.scrollToBottom(false);
+          }
         }
       },
       onConversationName: (name: string) => {
@@ -3586,8 +3609,66 @@ struct NativeChatPage {
     const folded = this.foldToolResultItems(visible);
     const hydrated = this.hydrateCachedImageUris(folded);
     const grouped = ChatActivityGrouper.groupActivityItems(hydrated);
-    this.messages = grouped;
+    this.syncLiveAssistantStates(grouped);
+    if (!this.isAssistantTextOnlyDelta(this.messages, grouped)) {
+      this.messages = grouped;
+    }
     this.prefetchRemoteImages(grouped);
+  }
+
+  private getLiveAssistantState(item: NativeChatItem): LiveAssistantTextState {
+    let existing = this.liveAssistantStates.get(item.id);
+    if (!existing) {
+      existing = new LiveAssistantTextState(item.text);
+      this.liveAssistantStates.set(item.id, existing);
+    } else if (existing.text !== item.text) {
+      existing.text = item.text;
+    }
+    return existing;
+  }
+
+  private syncLiveAssistantStates(items: NativeChatItem[]): void {
+    const activeIds = new Set<string>();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'assistant') {
+        activeIds.add(item.id);
+        this.getLiveAssistantState(item);
+      }
+    }
+    const staleIds: string[] = [];
+    this.liveAssistantStates.forEach((_state: LiveAssistantTextState, id: string) => {
+      if (!activeIds.has(id)) {
+        staleIds.push(id);
+      }
+    });
+    for (let i = 0; i < staleIds.length; i++) {
+      this.liveAssistantStates.delete(staleIds[i]);
+    }
+  }
+
+  private isAssistantTextOnlyDelta(prev: NativeChatItem[], next: NativeChatItem[]): boolean {
+    if (prev.length === 0 || prev.length !== next.length) {
+      return false;
+    }
+    for (let i = 0; i < prev.length; i++) {
+      const a = prev[i];
+      const b = next[i];
+      if (a.id !== b.id || a.kind !== b.kind) {
+        return false;
+      }
+      if (a.kind === 'assistant') {
+        if (
+          a.deliveryState !== b.deliveryState ||
+          this.attachmentsRenderKey(a.attachments) !== this.attachmentsRenderKey(b.attachments)
+        ) {
+          return false;
+        }
+      } else if (this.chatItemRenderKey(a) !== this.chatItemRenderKey(b)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private resetAsyncQuestions(): void {
@@ -4232,6 +4313,10 @@ struct NativeChatPage {
       const liveTail = this.isActivityGroupRunning(item, g) ? '1' : '0';
       return `${item.id}_${g.steps.length}_${g.runningCount}_${g.failedCount}_${g.revisionSum}_${g.contentFootprint}_${liveTail}_${exp}_${childExp}_${this.colorScheme}`;
     }
+    if (item.kind === 'assistant') {
+      const imgRev = `_i${this.imageCacheRevision}_v${this.visualCacheRevision}`;
+      return `${item.id}_assistant_${item.deliveryState}_${this.attachmentsRenderKey(item.attachments)}${imgRev}_${this.colorScheme}`;
+    }
     const tcKey = item.toolCall
       ? `${item.toolCall.state}_${item.toolCall.outputSummary.length}_${item.toolCall.inputSummary.length}`
       : '';
@@ -4239,7 +4324,7 @@ struct NativeChatPage {
     const exp = this.isCardExpanded(item.id) ? '1' : '0';
     const busy = this.respondingItemId === item.id ? '1' : '0';
     const qDraft = item.kind === 'question' ? `_${this.questionDraftRevision}` : '';
-    const imgRev = item.kind === 'assistant' || item.attachments.length > 0 ? `_i${this.imageCacheRevision}` : '';
+    const imgRev = item.attachments.length > 0 ? `_i${this.imageCacheRevision}` : '';
     return `${item.id}_${item.revision ?? 0}_${item.text.length}_${item.deliveryState}_${tcKey}_${diffLen}_${this.attachmentsRenderKey(item.attachments)}_${item.approval?.resolutionState ?? ''}_${item.question?.resolutionState ?? ''}_${busy}_${exp}${qDraft}${imgRev}_${this.colorScheme}`;
   }
 
@@ -4286,13 +4371,35 @@ struct NativeChatPage {
     }
   }
 
-  private scrollToBottom(): void {
-    const isChat = this.sessionKind === 'agent-chat';
-    if (isChat) {
-      this.pendingChatBottomScrolls += 1;
+  private cancelPendingBottomScroll(): void {
+    if (this.pendingBottomScrollTimer >= 0) {
+      clearTimeout(this.pendingBottomScrollTimer);
+      this.pendingBottomScrollTimer = -1;
     }
-    setTimeout(() => {
+    this.pendingChatBottomScrolls = 0;
+  }
+
+  private scrollToBottom(force: boolean = true): void {
+    if (force) {
+      this.autoFollowBottom = true;
+      this.chatListAtEnd = true;
+    } else if (!this.autoFollowBottom || this.isUserDraggingList) {
+      return;
+    }
+    const isChat = this.sessionKind === 'agent-chat';
+    if (this.pendingBottomScrollTimer >= 0) {
+      clearTimeout(this.pendingBottomScrollTimer);
+      this.pendingBottomScrollTimer = -1;
+    }
+    if (isChat) {
+      this.pendingChatBottomScrolls = 1;
+    }
+    this.pendingBottomScrollTimer = setTimeout(() => {
+      this.pendingBottomScrollTimer = -1;
       try {
+        if (!force && (!this.autoFollowBottom || this.isUserDraggingList)) {
+          return;
+        }
         if (this.sessionKind === 'terminal' && !this.isDraftSession) {
           this.rawScroller.scrollEdge(Edge.Bottom);
         } else if (this.messages.length > 0 || this.reviewHomeScope().length > 0) {
@@ -4302,21 +4409,34 @@ struct NativeChatPage {
         // ignore
       } finally {
         if (isChat) {
-          this.pendingChatBottomScrolls -= 1;
+          this.pendingChatBottomScrolls = 0;
         }
       }
-    }, 60);
+    }, force ? 40 : 80);
   }
 
   private updateChatListEnd(): void {
     const atEnd = this.listScroller.isAtEnd();
     // The list can lay out above the latest message before an automatic scroll runs.
-    if (!atEnd && this.pendingChatBottomScrolls > 0) {
+    if (!atEnd && this.pendingChatBottomScrolls > 0 && this.autoFollowBottom && !this.isUserDraggingList) {
       return;
+    }
+    if (!atEnd && this.isUserDraggingList) {
+      this.autoFollowBottom = false;
+      this.cancelPendingBottomScroll();
+    } else if (atEnd && !this.isUserDraggingList) {
+      this.autoFollowBottom = true;
     }
     if (this.chatListAtEnd !== atEnd) {
       this.chatListAtEnd = atEnd;
     }
+  }
+
+  private isChatListActive(): boolean {
+    return this.v2HomeState === 'chat' &&
+      this.phase === 'ready' &&
+      !(this.sessionKind === 'terminal' && !this.isDraftSession) &&
+      (this.messages.length > 0 || this.isWorking || this.hasOlder || this.reviewHomeScope().length > 0);
   }
 
   private showToast(message: string): void {
@@ -6974,37 +7094,35 @@ struct NativeChatPage {
       // Let the list's symmetric insets define the assistant card width.
       Row() {
         Column({ space: 8 }) {
-          if (item.text.length > 0) {
-            MarkdownView({
-              content: item.text,
-              baseFontSize: 15,
-              worktreePath: this.worktreePath,
-              sessionId: this.sessionId,
-              imageCacheRevision: this.imageCacheRevision,
-              visualCacheRevision: this.visualCacheRevision,
-              onLinkClick: (url: string, label: string) => {
-                this.openChatMarkdownLink(url, label);
-              },
-              onDocumentActions: (url: string, label: string) => {
-                this.openDocumentActions(url, label);
-              },
-              onTablePreview: (markdown: string) => {
-                this.openPreviewPage('', '表格', markdown);
-              },
-              onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => {
-                this.openImageViewer(rawUrl, resolvedUri, alt);
-              },
-              onImageRetry: (rawUrl: string) => {
-                this.retryRemoteImage(rawUrl);
-              },
-              onSvgRetry: (rawUrl: string) => {
-                this.retryRemoteSvg(rawUrl);
-              },
-              onVisualRetry: (file: string) => {
-                this.retryRemoteVisual(file);
-              }
-            })
-          }
+          LiveAssistantMarkdown({
+            state: this.getLiveAssistantState(item),
+            baseFontSize: 15,
+            worktreePath: this.worktreePath,
+            sessionId: this.sessionId,
+            imageCacheRevision: this.imageCacheRevision,
+            visualCacheRevision: this.visualCacheRevision,
+            onLinkClick: (url: string, label: string) => {
+              this.openChatMarkdownLink(url, label);
+            },
+            onDocumentActions: (url: string, label: string) => {
+              this.openDocumentActions(url, label);
+            },
+            onTablePreview: (markdown: string) => {
+              this.openPreviewPage('', '表格', markdown);
+            },
+            onImageClick: (rawUrl: string, resolvedUri: string, alt: string) => {
+              this.openImageViewer(rawUrl, resolvedUri, alt);
+            },
+            onImageRetry: (rawUrl: string) => {
+              this.retryRemoteImage(rawUrl);
+            },
+            onSvgRetry: (rawUrl: string) => {
+              this.retryRemoteSvg(rawUrl);
+            },
+            onVisualRetry: (file: string) => {
+              this.retryRemoteVisual(file);
+            }
+          })
           if (this.getImageAttachments(item.attachments).length > 0) {
             this.buildImagePreviews(this.getImageAttachments(item.attachments), false)
           }
@@ -7029,7 +7147,7 @@ struct NativeChatPage {
               .fontSize(11)
               .fontColor(this.theme().accentSoftText)
               .onClick(() => {
-                this.copyText(item.text);
+                this.copyText(this.liveAssistantStates.get(item.id)?.text ?? item.text);
               })
           }
           .width('100%')
@@ -7784,6 +7902,7 @@ struct NativeChatPage {
     .width('100%')
     .height('100%')
     .padding({ left: 16, right: 16, top: this.statusBarHeightVp + 6, bottom: 6 })
+    .backgroundEffect(this.isChatListActive() ? ImmersiveMaterialHelper.headerBarGlassEffect(this.theme().isDark) : undefined)
     .reverse(this.headerOnRight)
     .alignItems(VerticalAlign.Center)
   }
@@ -10619,12 +10738,14 @@ struct NativeChatPage {
     }
     .width(44)
     .height(44)
-    .margin({ bottom: 18 })
+    .margin({ bottom: this.bottomDockHeightVp + 10 })
     .padding(0)
     .backgroundColor(Color.Transparent)
     .id('chat-jump-to-bottom')
     .accessibilityText('滑到最底部')
     .onClick(() => {
+      this.autoFollowBottom = true;
+      this.chatListAtEnd = true;
       this.listScroller.scrollEdge(Edge.Bottom, { velocity: 4500 });
     })
   }
@@ -10647,18 +10768,18 @@ struct NativeChatPage {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      // Official HarmonyOS 7.0 Navigation with BarStyle.STANDARD + ImmersiveMaterial title bar
-      // Keeps real native uiMaterial.ImmersiveMaterial on header controls while ensuring
-      // scrolling messages NEVER overlap the status bar or title bar.
+      // Official HarmonyOS 7.0 Navigation with BarStyle.STACK + frosted glass header & floating glass composer
+      // Messages scroll smoothly behind both the top glass title bar and the bottom glass composer/model bar.
       Navigation(this.v2NavStack) {
-        Column() {
-        // Body: Home States OR Conversation View (strictly between header and bottom composer)
+        Stack({ alignContent: Alignment.Bottom }) {
+        // Body: Home States OR Conversation View
         if (this.v2HomeState !== 'chat') {
           Column() {
             this.buildV2HomeStateBody()
           }
           .width('100%')
-          .layoutWeight(1)
+          .height('100%')
+          .padding({ top: this.statusBarHeightVp + 66 })
         } else if (this.phase === 'loading') {
         Column({ space: 12 }) {
           LoadingProgress()
@@ -10670,7 +10791,8 @@ struct NativeChatPage {
             .fontColor(this.theme().textMuted)
         }
         .width('100%')
-        .layoutWeight(1)
+        .height('100%')
+        .padding({ top: this.statusBarHeightVp + 66, bottom: this.bottomDockHeightVp })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else if (this.phase === 'error') {
@@ -10699,7 +10821,8 @@ struct NativeChatPage {
             })
         }
         .width('100%')
-        .layoutWeight(1)
+        .height('100%')
+        .padding({ top: this.statusBarHeightVp + 66, bottom: this.bottomDockHeightVp })
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
       } else if (this.sessionKind === 'terminal' && !this.isDraftSession) {
@@ -10742,7 +10865,8 @@ struct NativeChatPage {
           }
         }
         .width('100%')
-        .layoutWeight(1)
+        .height('100%')
+        .padding({ top: this.statusBarHeightVp + 66, bottom: this.bottomDockHeightVp })
         .align(Alignment.TopStart)
         .backgroundColor(this.theme().consoleBg)
         .onClick(() => {
@@ -10756,11 +10880,12 @@ struct NativeChatPage {
             .padding({ left: 12, right: 12, bottom: this.keyboardVisible ? 0 : 32 })
         }
         .align(Alignment.Center)
-        .layoutWeight(1)
         .width('100%')
+        .height('100%')
+        .padding({ top: this.statusBarHeightVp + 66, bottom: this.bottomDockHeightVp })
         .onClick(() => { this.showAttachMenu = false; })
       } else {
-        // Native Conversational Message Stream (cleanly bounded between title bar & bottom composer)
+        // Native Conversational Message Stream (scrolls smoothly behind frosted top bar & bottom glass composer)
         Stack({ alignContent: Alignment.Bottom }) {
           List({ space: 12, scroller: this.listScroller }) {
             if (this.sessionKind === 'agent-chat' && this.hasOlder) {
@@ -10801,8 +10926,8 @@ struct NativeChatPage {
                   available: this.connectionState === 'connected',
                   foreground: this.pageIsForeground,
                   onCardsChanged: () => {
-                    if (this.chatListAtEnd) {
-                      this.scrollToBottom();
+                    if (this.autoFollowBottom && !this.isUserDraggingList) {
+                      this.scrollToBottom(false);
                     }
                   }
                 })
@@ -10831,11 +10956,40 @@ struct NativeChatPage {
           }
           .width('100%')
           .height('100%')
-          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .padding({ left: 12, right: 12 })
+          .contentStartOffset(this.statusBarHeightVp + 74)
+          .contentEndOffset(this.bottomDockHeightVp + 10)
+          .onTouch((event: TouchEvent) => {
+            if (event.type === TouchType.Down || event.type === TouchType.Move) {
+              this.isUserDraggingList = true;
+            } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+              this.isUserDraggingList = false;
+            }
+          })
+          .onWillScroll((scrollOffset: number, scrollState: ScrollState) => {
+            if (scrollState === ScrollState.Scroll && scrollOffset < -0.5) {
+              this.autoFollowBottom = false;
+              this.cancelPendingBottomScroll();
+              if (this.chatListAtEnd) {
+                this.chatListAtEnd = false;
+              }
+            }
+          })
           .onDidScroll(() => this.updateChatListEnd())
           .onScrollIndex(() => this.updateChatListEnd())
+          .onReachEnd(() => {
+            if (!this.isUserDraggingList) {
+              this.autoFollowBottom = true;
+              if (!this.chatListAtEnd) {
+                this.chatListAtEnd = true;
+              }
+            }
+          })
           .onSizeChange(() => this.updateChatListEnd())
-          .onDisAppear(() => { this.chatListAtEnd = true; })
+          .onDisAppear(() => {
+            this.chatListAtEnd = true;
+            this.isUserDraggingList = false;
+          })
           .onClick(() => {
             if (this.showAttachMenu) {
               this.showAttachMenu = false;
@@ -10847,10 +11001,10 @@ struct NativeChatPage {
           }
         }
         .width('100%')
-        .layoutWeight(1)
+        .height('100%')
       }
 
-      // Bottom Dock (cleanly anchored below message stream inside Column)
+      // Floating Bottom Dock (frosted glass overlay above message stream)
       Column() {
       // Terminal quick-action pills
       if (this.v2HomeState === 'chat' && this.phase === 'ready' && this.sessionKind === 'terminal') {
@@ -11201,8 +11355,10 @@ struct NativeChatPage {
                     .fontColor([this.theme().textMuted])
                 }
                 .height(32)
-                .padding({ left: 8, right: 10 })
+                .padding({ left: 9, right: 10 })
                 .borderRadius(16)
+                .backgroundEffect(ImmersiveMaterialHelper.modelPillGlassEffect(this.theme().isDark))
+                .border({ width: 0.8, color: ImmersiveMaterialHelper.specularBorderColor(this.theme().isDark) })
                 .alignItems(VerticalAlign.Center)
                 .onClick(() => {
                   this.openModelPicker();
@@ -11285,12 +11441,19 @@ struct NativeChatPage {
       .padding({
         left: 15,
         right: 15,
-        top: 4,
+        top: 6,
         bottom: this.keyboardVisible ? 8 : Math.max(16, this.navBarHeightVp + 11)
       })
       }
       }
       .width('100%')
+      .backgroundEffect(this.isChatListActive() ? ImmersiveMaterialHelper.bottomDockGlassEffect(this.theme().isDark) : undefined)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const h = Math.ceil(Number(newArea.height));
+        if (Number.isFinite(h) && h > 0 && Math.abs(h - this.bottomDockHeightVp) >= 1) {
+          this.bottomDockHeightVp = h;
+        }
+      })
         }
         .width('100%')
         .height('100%')
@@ -11301,7 +11464,7 @@ struct NativeChatPage {
       .title(
         { builder: this.buildV2Header(), height: this.statusBarHeightVp + 66 },
         {
-          barStyle: BarStyle.STANDARD,
+          barStyle: BarStyle.STACK,
           backgroundColor: Color.Transparent,
           paddingStart: LengthMetrics.vp(0),
           paddingEnd: LengthMetrics.vp(0),

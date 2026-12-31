@@ -120,10 +120,46 @@ export class ImmersiveMaterialHelper {
    */
   static composerGlassEffect(isDark: boolean): BackgroundEffectOptions {
     return {
-      radius: 22,
+      radius: 26,
+      saturation: 1.65,
+      brightness: isDark ? 1.12 : 1.05,
+      color: isDark ? '#9E182944' : '#8FFFFFFF'
+    };
+  }
+
+  /**
+   * Translucent frosted glass backdrop for the top chat title bar when content scrolls behind it.
+   */
+  static headerBarGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 24,
+      saturation: 1.6,
+      brightness: isDark ? 1.08 : 1.04,
+      color: isDark ? '#8C0C1526' : '#94F6F9FF'
+    };
+  }
+
+  /**
+   * Subtle frosted glass backdrop for the bottom composer dock so scrolled messages blur cleanly underneath.
+   */
+  static bottomDockGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 20,
+      saturation: 1.5,
+      brightness: isDark ? 1.06 : 1.03,
+      color: isDark ? '#660C1526' : '#73F6F9FF'
+    };
+  }
+
+  /**
+   * Translucent frosted glass pill for the model switcher trigger inside the composer.
+   */
+  static modelPillGlassEffect(isDark: boolean): BackgroundEffectOptions {
+    return {
+      radius: 16,
       saturation: 1.45,
-      brightness: isDark ? 1.14 : 1.06,
-      color: isDark ? '#B3182944' : '#A0FFFFFF'
+      brightness: isDark ? 1.1 : 1.04,
+      color: isDark ? '#38DCEBFF' : '#85FFFFFF'
     };
   }
 

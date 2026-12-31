@@ -646,13 +646,27 @@ export class MarkdownParser {
         }
       }
 
-      // 1. Fenced code block (```lang ... ```)
-      if (trimmed.startsWith('```')) {
-        const lang = trimmed.slice(3).trim();
+      // 1. Fenced code block (```lang ... ``` or ~~~lang ... ~~~, supporting nested 4+ fence lengths)
+      const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+      if (fenceMatch) {
+        const fenceSeq = fenceMatch[1];
+        const fenceChar = fenceSeq.charAt(0);
+        const fenceLen = fenceSeq.length;
+        const lang = fenceMatch[2].trim();
         const codeLines: string[] = [];
         i += 1;
         while (i < total) {
-          if (lines[i].trim().startsWith('```')) {
+          const closeTrim = lines[i].trim();
+          let isClosingFence = closeTrim.length >= fenceLen;
+          if (isClosingFence) {
+            for (let k = 0; k < closeTrim.length; k++) {
+              if (closeTrim.charAt(k) !== fenceChar) {
+                isClosingFence = false;
+                break;
+              }
+            }
+          }
+          if (isClosingFence) {
             i += 1;
             break;
           }
@@ -763,7 +777,7 @@ export class MarkdownParser {
         const nextTrim = nextLine.trim();
         if (
           nextTrim.length === 0 ||
-          nextTrim.startsWith('```') ||
+          /^(`{3,}|~{3,})/.test(nextTrim) ||
           nextTrim.startsWith('>') ||
           nextTrim.toLowerCase().startsWith('::orca-visual{') ||
           /^(#{1,6})\s+/.test(nextTrim) ||
