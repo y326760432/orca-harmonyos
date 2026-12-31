@@ -11439,15 +11439,24 @@ struct NativeChatPage {
       }
       .width('100%')
       .padding({
-        left: 15,
-        right: 15,
+        left: 12,
+        right: 12,
         top: 6,
-        bottom: this.keyboardVisible ? 8 : Math.max(16, this.navBarHeightVp + 11)
+        bottom: this.keyboardVisible ? 8 : Math.max(16, this.navBarHeightVp + 4)
       })
       }
       }
       .width('100%')
-      .backgroundEffect(this.isChatListActive() ? ImmersiveMaterialHelper.bottomDockGlassEffect(this.theme().isDark) : undefined)
+      .linearGradient(
+        this.isChatListActive()
+          ? {
+              angle: 180,
+              colors: this.theme().isDark
+                ? [['#000C1526', 0.0], ['#000C1526', 0.68], ['#EB0C1526', 0.88], ['#FF0C1526', 1.0]]
+                : [['#00F6F9FF', 0.0], ['#00F6F9FF', 0.68], ['#EBF6F9FF', 0.88], ['#FFF6F9FF', 1.0]]
+            }
+          : { angle: 180, colors: [['#00000000', 0.0], ['#00000000', 1.0]] }
+      )
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         const h = Math.ceil(Number(newArea.height));
         if (Number.isFinite(h) && h > 0 && Math.abs(h - this.bottomDockHeightVp) >= 1) {

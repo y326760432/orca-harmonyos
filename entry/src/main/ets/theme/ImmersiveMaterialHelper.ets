@@ -116,38 +116,28 @@ export class ImmersiveMaterialHelper {
   }
 
   /**
-   * Translucent frosted glass backdrop for the floating bottom WorkBuddy Composer & Voice Pill.
+   * Frosted glass backdrop for the floating bottom Composer & Voice Pill.
+   * High blur radius + balanced translucent milk/navy tint diffuses scrolling content
+   * into soft frosted mist without letting underlying text bleed sharply through.
    */
   static composerGlassEffect(isDark: boolean): BackgroundEffectOptions {
     return {
-      radius: 26,
-      saturation: 1.65,
-      brightness: isDark ? 1.12 : 1.05,
-      color: isDark ? '#9E182944' : '#8FFFFFFF'
+      radius: 36,
+      saturation: 1.5,
+      brightness: isDark ? 1.06 : 1.02,
+      color: isDark ? '#C8162339' : '#CCFFFFFF'
     };
   }
 
   /**
-   * Translucent frosted glass backdrop for the top chat title bar when content scrolls behind it.
+   * Frosted glass backdrop for the top chat title bar when content scrolls behind it.
    */
   static headerBarGlassEffect(isDark: boolean): BackgroundEffectOptions {
     return {
-      radius: 24,
+      radius: 36,
       saturation: 1.6,
-      brightness: isDark ? 1.08 : 1.04,
-      color: isDark ? '#8C0C1526' : '#94F6F9FF'
-    };
-  }
-
-  /**
-   * Subtle frosted glass backdrop for the bottom composer dock so scrolled messages blur cleanly underneath.
-   */
-  static bottomDockGlassEffect(isDark: boolean): BackgroundEffectOptions {
-    return {
-      radius: 20,
-      saturation: 1.5,
-      brightness: isDark ? 1.06 : 1.03,
-      color: isDark ? '#660C1526' : '#73F6F9FF'
+      brightness: isDark ? 1.06 : 1.02,
+      color: isDark ? '#B50C1526' : '#B8F6F9FF'
     };
   }
 
@@ -158,8 +148,8 @@ export class ImmersiveMaterialHelper {
     return {
       radius: 16,
       saturation: 1.45,
-      brightness: isDark ? 1.1 : 1.04,
-      color: isDark ? '#38DCEBFF' : '#85FFFFFF'
+      brightness: isDark ? 1.06 : 1.02,
+      color: isDark ? '#24E6F0FF' : '#40FFFFFF'
     };
   }
 
